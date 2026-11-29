@@ -93,7 +93,7 @@ pub fn closest_point(b: math.Aabb2, p: math.Vec2) -> math.Vec2 {
 }
 
 fn slab(lo: f64, hi: f64, origin: f64, inv: f64, enter: f64, leave: f64) -> Option[(f64, f64)] {
-    if !float.eq(inv, inv) || !std.float.is_finite(origin) {
+    if std.float.is_nan(inv) || !std.float.is_finite(origin) {
         return None
     }
     if !std.float.is_finite(inv) {
@@ -129,8 +129,7 @@ fn slab(lo: f64, hi: f64, origin: f64, inv: f64, enter: f64, leave: f64) -> Opti
 
 /// Intersects a ray at t >= 0. An infinite inverse component denotes a parallel axis.
 pub fn ray_hit(b: math.Aabb2, origin: math.Vec2, inv_dir: math.Vec2) -> Option[(f64, f64)] {
-    let inf = float.from_bits64(0x7ff0000000000000)
-    let Some((x_enter, x_leave)) = slab(b.min.x, b.max.x, origin.x, inv_dir.x, 0.0, inf) else {
+    let Some((x_enter, x_leave)) = slab(b.min.x, b.max.x, origin.x, inv_dir.x, 0.0, std.float.INFINITY) else {
         return None
     }
     slab(b.min.y, b.max.y, origin.y, inv_dir.y, x_enter, x_leave)

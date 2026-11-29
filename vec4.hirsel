@@ -73,7 +73,7 @@ pub fn min(a: math.Vec4, b: math.Vec4) -> math.Vec4 {
 }
 
 fn min_component(a: f64, b: f64) -> f64 {
-    if !float.eq(a, a) || float.lt(a, b) {
+    if std.float.is_nan(a) || float.lt(a, b) {
         a
     } else {
         b
@@ -86,7 +86,7 @@ pub fn max(a: math.Vec4, b: math.Vec4) -> math.Vec4 {
 }
 
 fn max_component(a: f64, b: f64) -> f64 {
-    if !float.eq(a, a) || float.gt(a, b) {
+    if std.float.is_nan(a) || float.gt(a, b) {
         a
     } else {
         b

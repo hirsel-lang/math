@@ -23,7 +23,7 @@ fn standardize(d: Normal, x: f64) -> f64 {
 
 pub fn normal_ln_pdf(d: Normal, x: f64) -> f64 {
     let z = standardize(d, x)
-    (-0.5 * z) * z - LOG_SQRT_2PI - ln(d.stddev)
+    (-0.5 * z) * z - LOG_SQRT_2PI - std.float.ln(d.stddev)
 }
 
 pub fn normal_pdf(d: Normal, x: f64) -> f64 {
@@ -79,8 +79,8 @@ fn ziggurat(mut rng: std.rand.Pcg) -> f64 {
 
 fn normal_tail(sign: f64, mut rng: std.rand.Pcg) -> f64 {
     loop {
-        let x = -ln(unit_nonzero(mut rng)) / ZIG_NORM_R
-        let y = -ln(unit_nonzero(mut rng))
+        let x = -std.float.ln(unit_nonzero(mut rng)) / ZIG_NORM_R
+        let y = -std.float.ln(unit_nonzero(mut rng))
         if float.ge(2.0 * y, x * x) {
             let total = x + ZIG_NORM_R
             return if float.lt(sign, 0.0) {

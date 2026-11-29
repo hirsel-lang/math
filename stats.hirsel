@@ -10,12 +10,8 @@ pub opaque type Moments {
     hi: f64,
 }
 
-fn nan() -> f64 {
-    float.from_bits64(0x7ff8000000000000)
-}
-
 pub fn moments() -> Moments {
-    Moments(n: 0, origin: 0.0, offset: 0.0, m2: 0.0, m3: 0.0, m4: 0.0, lo: nan(), hi: nan())
+    Moments(n: 0, origin: 0.0, offset: 0.0, m2: 0.0, m3: 0.0, m4: 0.0, lo: std.float.NAN, hi: std.float.NAN)
 }
 
 pub fn push(mut m: Moments, x: f64) {
@@ -25,9 +21,9 @@ pub fn push(mut m: Moments, x: f64) {
         m.lo = x
         m.hi = x
         if !std.float.is_finite(x) {
-            m.m2 = nan()
-            m.m3 = nan()
-            m.m4 = nan()
+            m.m2 = std.float.NAN
+            m.m3 = std.float.NAN
+            m.m4 = std.float.NAN
         }
         return
     }
@@ -47,7 +43,7 @@ pub fn push(mut m: Moments, x: f64) {
 }
 
 fn min_value(a: f64, b: f64) -> f64 {
-    if !float.eq(a, a) || float.lt(a, b) {
+    if std.float.is_nan(a) || float.lt(a, b) {
         a
     } else {
         b
@@ -55,7 +51,7 @@ fn min_value(a: f64, b: f64) -> f64 {
 }
 
 fn max_value(a: f64, b: f64) -> f64 {
-    if !float.eq(a, a) || float.gt(a, b) {
+    if std.float.is_nan(a) || float.gt(a, b) {
         a
     } else {
         b
@@ -99,7 +95,7 @@ pub fn count(m: Moments) -> u64 {
 
 pub fn mean(m: Moments) -> f64 {
     if m.n == 0 {
-        nan()
+        std.float.NAN
     } else {
         m.origin + m.offset
     }
@@ -108,7 +104,7 @@ pub fn mean(m: Moments) -> f64 {
 /// Sample variance (Bessel corrected).
 pub fn variance(m: Moments) -> f64 {
     if m.n < 2 {
-        return nan()
+        return std.float.NAN
     }
     let denominator: f64 = float.from_int(m.n - 1)
     m.m2 / denominator
@@ -116,7 +112,7 @@ pub fn variance(m: Moments) -> f64 {
 
 pub fn variance_population(m: Moments) -> f64 {
     if m.n == 0 {
-        return nan()
+        return std.float.NAN
     }
     let n: f64 = float.from_int(m.n)
     m.m2 / n
@@ -190,7 +186,7 @@ pub fn push_pair(mut p: Pair, x: f64, y: f64) {
 
 pub fn covariance(p: Pair) -> f64 {
     if p.n < 2 {
-        return nan()
+        return std.float.NAN
     }
     let d: f64 = float.from_int(p.n - 1)
     p.sxy / d
@@ -213,7 +209,7 @@ pub fn linear_fit(p: Pair) -> Option[Fit] {
         min_value(correlation * correlation, 1.0)
     }
     let residual_stddev = if p.n <= 2 {
-        nan()
+        std.float.NAN
     } else {
         let d: f64 = float.from_int(p.n - 2)
         float.sqrt(max_value(0.0, p.syy - slope * p.sxy) / d)

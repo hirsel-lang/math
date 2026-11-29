@@ -25,7 +25,7 @@ pub fn poisson_ln_pmf(d: Poisson, k: u64) -> f64 {
         return -d.rate
     }
     let x: f64 = float.from_int(k)
-    -deviance(x, d.rate) - 0.5 * ln(x) - LOG_SQRT_2PI - stirling_error(x)
+    -deviance(x, d.rate) - 0.5 * std.float.ln(x) - LOG_SQRT_2PI - stirling_error(x)
 }
 
 pub fn poisson_pmf(d: Poisson, k: u64) -> f64 {
@@ -67,8 +67,8 @@ pub fn poisson_sample(d: Poisson, mut rng: std.rand.Pcg) -> u64 {
             if float.ge(us, 0.07) && float.le(v, quick_v) {
                 fail("Poisson sample exceeds u64")
             }
-            let log_accept = ln(v * inverse_alpha / (a / (us * us) + b))
-            let log_mass = -deviance(proposal, d.rate) - 0.5 * ln(proposal) - LOG_SQRT_2PI -
+            let log_accept = std.float.ln(v * inverse_alpha / (a / (us * us) + b))
+            let log_mass = -deviance(proposal, d.rate) - 0.5 * std.float.ln(proposal) - LOG_SQRT_2PI -
                 stirling_error(proposal)
             if float.le(log_accept, log_mass) {
                 fail("Poisson sample exceeds u64")
@@ -78,7 +78,7 @@ pub fn poisson_sample(d: Poisson, mut rng: std.rand.Pcg) -> u64 {
         if float.ge(us, 0.07) && float.le(v, quick_v) {
             return k
         }
-        let log_accept = ln(v * inverse_alpha / (a / (us * us) + b))
+        let log_accept = std.float.ln(v * inverse_alpha / (a / (us * us) + b))
         if float.le(log_accept, poisson_ln_pmf(d, k)) {
             return k
         }

@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/math",
-    version: "1.0.0",
+    version: "1.0.1",
     charge: ChargeV1,
     sources: [
         ("math.hirsel", "math"),
@@ -11,7 +11,6 @@ pkg_v1.Package(
         ("mat3.hirsel", "mat3"),
         ("mat4.hirsel", "mat4"),
         ("quat.hirsel", "quat"),
-        ("quat_atan.hirsel", "quat"),
         ("aabb2.hirsel", "aabb2"),
         ("aabb3.hirsel", "aabb3"),
         ("matrix_kernel.hirsel", "matrix"),

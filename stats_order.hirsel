@@ -1,7 +1,7 @@
 fn has_nan(xs: List[f64]) -> bool {
     for i in 0u64 .. list.len(xs) {
         let value = xs[i]
-        if !float.eq(value, value) {
+        if std.float.is_nan(value) {
             return true
         }
     }
@@ -87,7 +87,7 @@ pub fn select(mut xs: List[f64], k: u64) -> f64 {
         fail("selection index out of range")
     }
     if has_nan(xs) {
-        nan()
+        std.float.NAN
     } else {
         select_finite(mut xs, k)
     }
@@ -123,7 +123,7 @@ pub fn quantile(mut xs: List[f64], q: f64) -> f64 {
     let n = list.len(xs)
     let (k, fraction) = position(n, q)
     if has_nan(xs) {
-        return nan()
+        return std.float.NAN
     }
     let lower = select_finite(mut xs, k)
     if float.eq(fraction, 0.0) {
@@ -144,7 +144,7 @@ pub fn median(mut xs: List[f64]) -> f64 {
 pub fn quantile_sorted(xs: List[f64], q: f64) -> f64 {
     let (k, fraction) = position(list.len(xs), q)
     if has_nan(xs) {
-        return nan()
+        return std.float.NAN
     }
     if float.eq(fraction, 0.0) {
         return xs[k]
@@ -201,7 +201,7 @@ pub fn spearman(x: List[f64], y: List[f64]) -> f64 {
         fail("Spearman length mismatch")
     }
     if has_nan(x) || has_nan(y) {
-        return nan()
+        return std.float.NAN
     }
     let x_rank = ranks(x)
     let y_rank = ranks(y)

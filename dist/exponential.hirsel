@@ -24,7 +24,7 @@ pub fn exponential_cdf(d: Exponential, x: f64) -> f64 {
     if float.le(x, 0.0) {
         0.0
     } else {
-        -expm1(-d.rate * x)
+        -std.float.expm1(-d.rate * x)
     }
 }
 
@@ -38,12 +38,12 @@ pub fn exponential_sf(d: Exponential, x: f64) -> f64 {
 
 pub fn exponential_quantile(d: Exponential, p: f64) -> f64 {
     if !is_probability(p) {
-        return nan()
+        return std.float.NAN
     }
     if float.eq(p, 0.0) {
         return 0.0
     }
-    -ln1p(-p) / d.rate
+    -std.float.log1p(-p) / d.rate
 }
 
 pub fn exponential_sample(d: Exponential, mut rng: std.rand.Pcg) -> f64 {

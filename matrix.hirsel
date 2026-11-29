@@ -217,7 +217,7 @@ pub fn norm_1(a: Matrix) -> f64 {
         for i in 0u64 .. a.rows {
             sum += float.abs(a.data[i * a.cols + j])
         }
-        if !float.eq(sum, sum) || float.gt(sum, largest) {
+        if std.float.is_nan(sum) || float.gt(sum, largest) {
             largest = sum
         }
     }
@@ -234,7 +234,7 @@ pub fn norm_inf(a: Matrix) -> f64 {
         for j in 0u64 .. a.cols {
             sum += float.abs(a.data[i * a.cols + j])
         }
-        if !float.eq(sum, sum) || float.gt(sum, largest) {
+        if std.float.is_nan(sum) || float.gt(sum, largest) {
             largest = sum
         }
     }
@@ -245,7 +245,7 @@ pub fn max_abs(a: Matrix) -> f64 {
     let mut largest: f64 = 0.0
     for i in 0u64 .. list.len(a.data) {
         let x = float.abs(a.data[i])
-        if !float.eq(x, x) || float.gt(x, largest) {
+        if std.float.is_nan(x) || float.gt(x, largest) {
             largest = x
         }
     }

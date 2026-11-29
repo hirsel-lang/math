@@ -14,7 +14,7 @@ pub fn uniform_new(lo: f64, hi: f64) -> Result[Uniform, ParamError] {
 }
 
 pub fn uniform_pdf(d: Uniform, x: f64) -> f64 {
-    if !float.eq(x, x) {
+    if std.float.is_nan(x) {
         return x
     }
     if float.lt(x, d.lo) || float.ge(x, d.hi) {
@@ -44,7 +44,7 @@ pub fn uniform_cdf(d: Uniform, x: f64) -> f64 {
 
 pub fn uniform_quantile(d: Uniform, p: f64) -> f64 {
     if !is_probability(p) {
-        return nan()
+        return std.float.NAN
     }
     if float.eq(p, 1.0) {
         return d.hi

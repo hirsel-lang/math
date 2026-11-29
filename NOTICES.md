@@ -2,8 +2,7 @@
 
 ## Rust libm
 
-`quat_atan.hirsel` adapts `atan` and `atan2`. `dist/kernel.hirsel`
-adapts `log` and `erfc`. Sources are from
+`dist/kernel.hirsel` adapts `erfc`. The source is from
 [rust-lang/libm at 8f7436d](https://github.com/rust-lang/libm/tree/8f7436d/libm/src/math),
 available under the MIT license.
 

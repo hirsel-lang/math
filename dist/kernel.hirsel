@@ -4,16 +4,6 @@ const LOG_SQRT_2PI: f64 = 0.91893853320467274178
 
 const INV_SQRT_2: f64 = 0.70710678118654752440
 
-const EPSILON: f64 = 2.220446049250313e-16
-
-fn nan() -> f64 {
-    float.from_bits64(0x7ff8000000000000)
-}
-
-fn infinity() -> f64 {
-    float.from_bits64(0x7ff0000000000000)
-}
-
 fn is_probability(p: f64) -> bool {
     float.ge(p, 0.0) && float.le(p, 1.0)
 }
@@ -22,79 +12,6 @@ fn unit_nonzero(mut rng: std.rand.Pcg) -> f64 {
     let bits = std.rand.next(mut rng) >> 12
     let x: f64 = float.from_int(bits)
     (x + 0.5) * 2.220446049250313e-16
-}
-
-// Port of libm's SunPro log. See NOTICES.md.
-fn ln(input: f64) -> f64 {
-    if float.eq(input, 0.0) {
-        return -infinity()
-    }
-    if float.lt(input, 0.0) {
-        return nan()
-    }
-    if !std.float.is_finite(input) {
-        return input
-    }
-    let bits = float.to_bits64(input)
-    let subnormal = bits < 0x0010000000000000
-    let normalized = if subnormal {
-        float.to_bits64(input * 18014398509481984.0)
-    } else {
-        bits
-    }
-    let high = (normalized >> 32) + (0x3ff00000 - 0x3fe6a09e)
-    let exponent: i64 = int.narrow(high >> 20)
-    let power: f64 = float.from_int(exponent - if subnormal {
-        1077
-    } else {
-        1023
-    })
-    let reduced = ((high & 0x000fffff) + 0x3fe6a09e) << 32
-    let x = float.from_bits64(reduced | (normalized & 0xffffffff))
-    let f = x - 1.0
-    let half_square = 0.5 * f * f
-    let s = f / (2.0 + f)
-    let z = s * s
-    let w = z * z
-    let even = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01 + w *
-        1.531383769920937332e-01))
-    let odd = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01 + w *
-        (1.818357216161805012e-01 + w * 1.479819860511658591e-01)))
-    let correction = s * (half_square + (odd + even)) + power * 1.90821492927058770002e-10
-    correction - half_square + f + power * 6.93147180369123816490e-01
-}
-
-fn ln1p(x: f64) -> f64 {
-    let sum = 1.0 + x
-    if float.eq(sum, 1.0) {
-        return x
-    }
-    if !float.gt(sum, 0.0) || !std.float.is_finite(sum) {
-        return ln(sum)
-    }
-    ln(sum) * (x / (sum - 1.0))
-}
-
-fn expm1(x: f64) -> f64 {
-    if !float.lt(float.abs(x), 0.5) || float.eq(x, 0.0) {
-        return if float.eq(x, 0.0) {
-            x
-        } else {
-            std.float.exp(x) - 1.0
-        }
-    }
-    let mut sum = x
-    let mut term = x
-    let mut n: f64 = 2.0
-    loop {
-        term *= x / n
-        let next = sum + term
-        if float.eq(sum, next) {
-            return sum
-        }
-        sum = next
-        n += 1.0
-    }
 }
 
 // Lanczos approximation with g = 7 and nine coefficients, for x >= 1.
@@ -108,12 +25,12 @@ fn ln_gamma(x: f64) -> f64 {
         771.32342877765313 / (z + 3.0) - 176.61502916214059 / (z + 4.0) + 12.507343278686905 / (z +
         5.0) - 0.13857109526572012 / (z + 6.0) + 9.9843695780195716e-6 / (z + 7.0) +
         1.5056327351493116e-7 / (z + 8.0)
-    LOG_SQRT_2PI + (z + 0.5) * ln(t) - t + ln(sum)
+    LOG_SQRT_2PI + (z + 0.5) * std.float.ln(t) - t + std.float.ln(sum)
 }
 
 fn stirling_error(n: f64) -> f64 {
     if float.lt(n, 16.0) {
-        return ln_gamma(n + 1.0) - ((n + 0.5) * ln(n) - n + LOG_SQRT_2PI)
+        return ln_gamma(n + 1.0) - ((n + 0.5) * std.float.ln(n) - n + LOG_SQRT_2PI)
     }
     let square = 1.0 / (n * n)
     (1.0 / 12.0 + square * (-1.0 / 360.0 + square * (1.0 / 1260.0 + square * (-1.0 / 1680.0 +
@@ -127,7 +44,7 @@ fn deviance(x: f64, target: f64) -> f64 {
         return target
     }
     if !std.float.is_finite(x) {
-        return infinity()
+        return std.float.INFINITY
     }
     let midpoint = 0.5 * x + 0.5 * target
     if float.lt(float.abs(x - target), 0.2 * midpoint) {
@@ -146,7 +63,7 @@ fn deviance(x: f64, target: f64) -> f64 {
             denominator += 2.0
         }
     }
-    x * (ln(x) - ln(target)) + target - x
+    x * (std.float.ln(x) - std.float.ln(target)) + target - x
 }
 
 fn probability(x: f64) -> f64 {
@@ -171,7 +88,7 @@ fn nonzero(x: f64) -> f64 {
 // modified Lentz continued fraction on the upper side.
 fn gamma_q(a: f64, x: f64) -> f64 {
     let dx = deviance(a, x)
-    let factor = std.float.exp(-dx + 0.5 * ln(a) - LOG_SQRT_2PI - stirling_error(a))
+    let factor = std.float.exp(-dx + 0.5 * std.float.ln(a) - LOG_SQRT_2PI - stirling_error(a))
     let difference = x - a
     if float.lt(difference, 1.0) {
         if float.eq(factor, 0.0) {
@@ -183,7 +100,7 @@ fn gamma_q(a: f64, x: f64) -> f64 {
         loop {
             term *= x / (a + step)
             let next = sum + term
-            if float.le(term, EPSILON * next) {
+            if float.le(term, std.float.EPSILON * next) {
                 return probability(1.0 - factor * next)
             }
             sum = next
@@ -205,7 +122,7 @@ fn gamma_q(a: f64, x: f64) -> f64 {
         c = nonzero(base + coefficient / c)
         let delta = d * c
         fraction *= delta
-        if float.le(float.abs(delta - 1.0), EPSILON) {
+        if float.le(float.abs(delta - 1.0), std.float.EPSILON) {
             return probability(factor * fraction)
         }
         i += 1.0
@@ -231,7 +148,7 @@ fn beta_fraction(a: f64, b: f64, x: f64) -> f64 {
         c = nonzero(1.0 + odd / c)
         let delta = d * c
         fraction *= delta
-        if float.le(float.abs(delta - 1.0), 2.0 * EPSILON) {
+        if float.le(float.abs(delta - 1.0), 2.0 * std.float.EPSILON) {
             return fraction
         }
         i += 1.0
@@ -242,7 +159,7 @@ fn beta_fraction(a: f64, b: f64, x: f64) -> f64 {
 // stays representable even when subtracting it from one rounds to one.
 fn beta_i(a: f64, b: f64, x: f64, y: f64) -> f64 {
     let total = a + b
-    let log_factor = 0.5 * (ln(a) + ln(b) - ln(total)) - LOG_SQRT_2PI + stirling_error(total) -
+    let log_factor = 0.5 * (std.float.ln(a) + std.float.ln(b) - std.float.ln(total)) - LOG_SQRT_2PI + stirling_error(total) -
         stirling_error(a) - stirling_error(b) - deviance(a, total * x) - deviance(b, total * y)
     let factor = std.float.exp(log_factor)
     if float.lt(x, (a + 1.0) / (total + 2.0)) {
@@ -259,7 +176,7 @@ fn beta_i(a: f64, b: f64, x: f64, y: f64) -> f64 {
 
 // Port of libm's SunPro erfc. The split exponent preserves relative tail accuracy.
 fn erfc(x: f64) -> f64 {
-    if !float.eq(x, x) {
+    if std.float.is_nan(x) {
         return x
     }
     let ax = float.abs(x)
@@ -330,13 +247,13 @@ fn erfc_positive_tail(x: f64) -> f64 {
 // Wichura, Algorithm AS 241 (1988), PPND16. Coefficients tabulated in the paper.
 fn standard_quantile(p: f64) -> f64 {
     if !is_probability(p) {
-        return nan()
+        return std.float.NAN
     }
     if float.eq(p, 0.0) {
-        return -infinity()
+        return std.float.NEG_INFINITY
     }
     if float.eq(p, 1.0) {
-        return infinity()
+        return std.float.INFINITY
     }
     let q = p - 0.5
     if float.le(float.abs(q), 0.425) {
@@ -356,7 +273,7 @@ fn standard_quantile(p: f64) -> f64 {
     } else {
         1.0 - p
     }
-    let log_tail = float.sqrt(-ln(tail))
+    let log_tail = float.sqrt(-std.float.ln(tail))
     let magnitude = if float.le(log_tail, 5.0) {
         let r = log_tail - 1.6
         let numerator = (1.42343711074968357734e0 + r * (4.63033784615654529590e0 + r *

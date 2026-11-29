@@ -158,7 +158,7 @@ pub fn fixed_draw_counts() -> Result[(), String] {
     Ok(())
 }
 
-/// bug: Computing ln(1-u) differently from the quantile changes deterministic sample streams.
+/// bug: Computing std.float.ln(1-u) differently from the quantile changes deterministic sample streams.
 /// oracle: Inversion maps the PCG uniform draw to the same quantile, bit for bit.
 @test
 pub fn exponential_sample_is_quantile_of_the_draw() -> Result[(), String] {
@@ -218,7 +218,7 @@ pub fn alias_table_is_exact() -> Result[(), String] {
     }
     let expected: Inline[f64, 4] =[0.1, 0.0, 0.3, 0.6]
     for k in 0u64 .. 4 {
-        if !relative(categorical_pmf(d, k), expected[k], EPSILON) {
+        if !relative(categorical_pmf(d, k), expected[k], std.float.EPSILON) {
             return Error("alias implied mass")
         }
     }
@@ -235,7 +235,7 @@ pub fn alias_table_is_exact() -> Result[(), String] {
 /// oracle: Validated parameter domains and distinct refusal categories.
 @test
 pub fn bad_parameters_are_refused() -> Result[(), String] {
-    let Error(NotFinite) = uniform_new(0.0, infinity()) else {
+    let Error(NotFinite) = uniform_new(0.0, std.float.INFINITY) else {
         return Error("uniform infinity")
     }
     let Error(OutOfRange) = uniform_new(1.0, 1.0) else {
@@ -244,13 +244,13 @@ pub fn bad_parameters_are_refused() -> Result[(), String] {
     let Error(OutOfRange) = normal_new(0.0, -1.0) else {
         return Error("negative normal deviation")
     }
-    let Error(NotFinite) = normal_new(nan(), 1.0) else {
+    let Error(NotFinite) = normal_new(std.float.NAN, 1.0) else {
         return Error("NaN normal mean")
     }
     let Error(OutOfRange) = exponential_new(0.0) else {
         return Error("zero exponential rate")
     }
-    let Error(NotFinite) = exponential_new(nan()) else {
+    let Error(NotFinite) = exponential_new(std.float.NAN) else {
         return Error("NaN exponential rate")
     }
     let Error(OutOfRange) = bernoulli_new(1.01) else {
@@ -259,13 +259,13 @@ pub fn bad_parameters_are_refused() -> Result[(), String] {
     let Error(OutOfRange) = binomial_new(9, -0.01) else {
         return Error("binomial outside unit interval")
     }
-    let Error(NotFinite) = binomial_new(9, nan()) else {
+    let Error(NotFinite) = binomial_new(9, std.float.NAN) else {
         return Error("NaN binomial probability")
     }
     let Error(OutOfRange) = poisson_new(-1.0) else {
         return Error("negative Poisson rate")
     }
-    let Error(NotFinite) = poisson_new(infinity()) else {
+    let Error(NotFinite) = poisson_new(std.float.INFINITY) else {
         return Error("infinite Poisson rate")
     }
     let mut weights: List[f64] = list.with_capacity(1)
@@ -276,7 +276,7 @@ pub fn bad_parameters_are_refused() -> Result[(), String] {
     let Error(OutOfRange) = categorical_new(weights) else {
         return Error("zero categorical mass")
     }
-    weights[0] = nan()
+    weights[0] = std.float.NAN
     let Error(NotFinite) = categorical_new(weights) else {
         return Error("NaN categorical weight")
     }
