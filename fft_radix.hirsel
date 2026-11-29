@@ -61,30 +61,12 @@ fn radix_forward(roots: Split, table_n: u64, n: u64, mut re: List[f64], mut im: 
     let exponent = option.unwrap(int.ilog2(n))
     let mut width: u64 = 1
     if exponent % 2 != 0 {
-        let mut base: u64 = 0
-        while base < n {
-            let ar = re[base]
-            let ai = im[base]
-            let br = re[base + 1]
-            let bi = im[base + 1]
-            re[base] = ar + br
-            im[base] = ai + bi
-            re[base + 1] = ar - br
-            im[base + 1] = ai - bi
-            base += 2
-        }
+        radix_two(n, mut re, mut im)
         width = 2
     }
     while width < n {
         let step = table_n / (4 * width)
-        let mut base: u64 = 0
-        while base < n {
-            for j in 0u64 .. width {
-                let k = base + j
-                radix_four(mut re, mut im, k, width, roots, j * step)
-            }
-            base += 4 * width
-        }
+        radix_four_stage(roots, step, n, width, mut re, mut im)
         width *= 4
     }
 }
@@ -113,4 +95,101 @@ fn radix_four(mut re: List[f64], mut im: List[f64], k: u64, width: u64, roots: S
     im[c] = ai + bi - sum_i
     re[d] = ar - br - diff_r
     im[d] = ai - bi - diff_i
+}
+
+fn radix_two_part(mut values: List[f64], at: u64) {
+    let first: Simd[f64, 4] = list.lanes(values, at)
+    let second: Simd[f64, 4] = list.lanes(values, at + 4)
+    let even = simd.shuffle(first, second,[0, 2, 4, 6])
+    let odd = simd.shuffle(first, second,[1, 3, 5, 7])
+    let sum = simd.add(even, odd)
+    let difference = simd.sub(even, odd)
+    list.set_lanes(mut values, at, simd.shuffle(sum, difference,[0, 4, 1, 5]))
+    list.set_lanes(mut values, at + 4, simd.shuffle(sum, difference,[2, 6, 3, 7]))
+}
+
+fn radix_two(n: u64, mut re: List[f64], mut im: List[f64]) {
+    if n == 2 {
+        let ar = re[0]
+        let ai = im[0]
+        let br = re[1]
+        let bi = im[1]
+        re[0] = ar + br
+        im[0] = ai + bi
+        re[1] = ar - br
+        im[1] = ai - bi
+        return
+    }
+    // This stage runs at odd log2(n), so n is 2 or a multiple of 8.
+    let mut at = 0u64
+    while at < n {
+        radix_two_part(mut re, at)
+        radix_two_part(mut im, at)
+        at += 8
+    }
+}
+
+fn gather_four(xs: List[f64], start: u64, step: u64) -> Simd[f64, 4] {
+    simd.from([xs[start], xs[start + step], xs[start + 2 * step], xs[start + 3 * step]])
+}
+
+fn radix_four_packet(mut re: List[f64], mut im: List[f64], k: u64, width: u64, roots: Split,
+    tw: u64, step: u64) {
+    let b = k + width
+    let c = b + width
+    let d = c + width
+    let wr = gather_four(roots.re, 2 * tw, 2 * step)
+    let wi = gather_four(roots.im, 2 * tw, 2 * step)
+    let ar: Simd[f64, 4] = list.lanes(re, k)
+    let ai: Simd[f64, 4] = list.lanes(im, k)
+    let b_re: Simd[f64, 4] = list.lanes(re, b)
+    let b_im: Simd[f64, 4] = list.lanes(im, b)
+    let br = simd.sub(simd.mul(b_re, wr), simd.mul(b_im, wi))
+    let bi = simd.add(simd.mul(b_re, wi), simd.mul(b_im, wr))
+    let cr: Simd[f64, 4] = list.lanes(re, c)
+    let ci: Simd[f64, 4] = list.lanes(im, c)
+    let d_re: Simd[f64, 4] = list.lanes(re, d)
+    let d_im: Simd[f64, 4] = list.lanes(im, d)
+    let dr = simd.sub(simd.mul(d_re, wr), simd.mul(d_im, wi))
+    let di = simd.add(simd.mul(d_re, wi), simd.mul(d_im, wr))
+    let vr = gather_four(roots.re, tw, step)
+    let vi = gather_four(roots.im, tw, step)
+    let cr_sum = simd.add(cr, dr)
+    let ci_sum = simd.add(ci, di)
+    let sum_r = simd.sub(simd.mul(cr_sum, vr), simd.mul(ci_sum, vi))
+    let sum_i = simd.add(simd.mul(cr_sum, vi), simd.mul(ci_sum, vr))
+    let cr_diff = simd.sub(cr, dr)
+    let ci_diff = simd.sub(ci, di)
+    let neg_vr = simd.neg(vr)
+    let diff_r = simd.sub(simd.mul(cr_diff, vi), simd.mul(ci_diff, neg_vr))
+    let diff_i = simd.add(simd.mul(cr_diff, neg_vr), simd.mul(ci_diff, vi))
+    let even_r = simd.add(ar, br)
+    let even_i = simd.add(ai, bi)
+    let odd_r = simd.sub(ar, br)
+    let odd_i = simd.sub(ai, bi)
+    list.set_lanes(mut re, k, simd.add(even_r, sum_r))
+    list.set_lanes(mut im, k, simd.add(even_i, sum_i))
+    list.set_lanes(mut re, b, simd.add(odd_r, diff_r))
+    list.set_lanes(mut im, b, simd.add(odd_i, diff_i))
+    list.set_lanes(mut re, c, simd.sub(even_r, sum_r))
+    list.set_lanes(mut im, c, simd.sub(even_i, sum_i))
+    list.set_lanes(mut re, d, simd.sub(odd_r, diff_r))
+    list.set_lanes(mut im, d, simd.sub(odd_i, diff_i))
+}
+
+fn radix_four_stage(roots: Split, step: u64, n: u64, width: u64, mut re: List[f64], mut im: List[
+    f64]) {
+    let mut base: u64 = 0
+    while base < n {
+        let mut j = 0u64
+        while width - j >= 4 {
+            radix_four_packet(mut re, mut im, base + j, width, roots, j * step, step)
+            j += 4
+        }
+        for tail in j .. width {
+            let k = base + tail
+            radix_four(mut re, mut im, k, width, roots, tail * step)
+        }
+        base += 4 * width
+    }
 }

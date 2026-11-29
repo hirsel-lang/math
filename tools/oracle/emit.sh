@@ -9,4 +9,4 @@ trap 'rm -rf -- "$scratch"' EXIT
 
 source "$root/tools/stage-consumer.sh"
 stage_consumer "$root" tools/oracle "$scratch"
-hirsel run "$scratch" --locked --release --limit 268435456 --grant Stdout > "$output/math.txt"
+hirsel run "$scratch" --locked --release --set build.root_limit=268435456 --grant Stdout > "$output/math.txt"

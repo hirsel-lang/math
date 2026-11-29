@@ -40,12 +40,29 @@ fn all_bits_equal(a: Matrix, b: Matrix) -> bool {
 @test
 pub fn mul_equals_textbook_loop_bitwise() -> Result[(), String] {
     for k in[0u64, 1u64, 3u64, 4u64, 5u64, 127u64, 128u64, 129u64] {
-        for n in[0u64, 1u64, 3u64, 127u64, 128u64, 129u64] {
+        for n in[0u64, 1u64, 3u64, 5u64, 6u64, 7u64, 127u64, 128u64, 129u64] {
             let a = fixture(3, k, 3)
             let b = fixture(k, n, 5)
             if !all_bits_equal(mul(a, b), textbook_mul(a, b)) {
                 return Error("blocked GEMM differs in one or more bits")
             }
+        }
+    }
+    for n in 5u64 .. 8 {
+        let mut a = fixture(5, 9, 6)
+        let mut b = fixture(9, n, 9)
+        a.data[0] = 1e18
+        a.data[1] = 1.0
+        a.data[2] = -1e18
+        a.data[9] = float.from_bits64(0x8000000000000000)
+        a.data[18] = float.from_bits64(0x7ff0000000000000)
+        a.data[27] = float.from_bits64(0xfff8000000000001)
+        b.data[0] = 1.0
+        b.data[n] = 1.0
+        b.data[2 * n] = 1.0
+        b.data[1] = 0.0
+        if !all_bits_equal(mul(a, b), textbook_mul(a, b)) {
+            return Error("odd-stride GEMM special values differ from ascending-k reference")
         }
     }
     Ok(())
@@ -96,6 +113,37 @@ pub fn dot_follows_the_contract_order() -> Result[(), String] {
         if float.to_bits64(dot(list.slice(x, 0, n), list.slice(y, 0, n))) != float.to_bits64(
             expected) {
             return Error("dot order")
+        }
+    }
+    for stride in[17u64, 19u64, 23u64] {
+        let mut a = fixture(4, stride, 23)
+        let mut backing: List[f64] = list.with_capacity(stride + 1)
+        list.push(mut backing, 99.0)
+        for k in 0u64 .. stride {
+            list.push(mut backing, 1.0)
+            a.data[k] = source[k % 19]
+        }
+        a.data[stride + 4] = float.from_bits64(0x8000000000000000)
+        a.data[2 * stride + 8] = float.from_bits64(0x7ff0000000000000)
+        a.data[3 * stride + 16] = float.from_bits64(0x7ff8000000000001)
+        let v = list.slice(backing, 1, stride + 1)
+        let mut got: List[f64] = list.with_capacity(4)
+        list.fill(mut got, 4, 0.0)
+        mul_vec_into(mut got, a, v)
+        let bulk = stride - stride % 8
+        for r in 0u64 .. 4 {
+            let mut residues: Inline[f64, 8] =[0.0; 8]
+            for k in 0u64 .. bulk {
+                residues[k % 8] += a.data[r * stride + k] * v[k]
+            }
+            let mut expected = ((residues[0] + residues[1]) + (residues[2] + residues[3])) +
+                ((residues[4] + residues[5]) + (residues[6] + residues[7]))
+            for k in bulk .. stride {
+                expected += a.data[r * stride + k] * v[k]
+            }
+            if float.to_bits64(got[r]) != float.to_bits64(expected) {
+                return Error("odd-stride GEMV differs from the ordered scalar reference")
+            }
         }
     }
     Ok(())

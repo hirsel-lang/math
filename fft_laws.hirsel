@@ -36,9 +36,10 @@ fn check_dft(n: u64) -> Result[(), String] {
 }
 
 /// bug: Bit reversal, stage order, twiddle indexing or Bluestein chirp sign shifts the result.
-/// oracle: RustFFT accuracy test structure and a direct O(n^2) DFT from its definition.
+/// oracle: Ordered scalar butterfly words at each stage and a direct O(n^2) DFT.
 @test
 pub fn matches_naive_dft() -> Result[(), String] {
+    check_stage_bits()?
     for n in 1u64 .. 131 {
         check_dft(n)?
     }
@@ -251,6 +252,102 @@ pub fn plan_fits_plan_bytes() -> Result[(), String] {
         }
         if !refused {
             return Error("one-byte-short plan failed for a cause other than Capacity")
+        }
+    }
+    Ok(())
+}
+
+fn stage_reference_two(mut r: List[f64], mut i: List[f64], n: u64) {
+    for group in 0u64 .. n / 2 {
+        let j = 2 * group
+        let lr = r[j]
+        let li = i[j]
+        let rr = r[j + 1]
+        let ri = i[j + 1]
+        r[j] = lr + rr
+        r[j + 1] = lr - rr
+        i[j] = li + ri
+        i[j + 1] = li - ri
+    }
+}
+
+fn stage_reference_four(roots: Split, step: u64, n: u64, width: u64, mut r: List[f64], mut i: List[
+    f64]) {
+    // The stored order is the composition of two radix-2 passes.
+    for base in 0u64 .. n / (4 * width) {
+        for lane in 0u64 .. width {
+            let a = 4 * width * base + lane
+            let b = a + width
+            let c = a + 2 * width
+            let d = a + 3 * width
+            let j = step * lane
+            let w0r = roots.re[2 * j]
+            let w0i = roots.im[2 * j]
+            let w1r = roots.re[j]
+            let w1i = roots.im[j]
+            let br = r[b] * w0r - i[b] * w0i
+            let bi = r[b] * w0i + i[b] * w0r
+            let dr = r[d] * w0r - i[d] * w0i
+            let di = r[d] * w0i + i[d] * w0r
+            let lo_r = r[c] + dr
+            let lo_i = i[c] + di
+            let hi_r = r[c] - dr
+            let hi_i = i[c] - di
+            let low_r = lo_r * w1r - lo_i * w1i
+            let low_i = lo_r * w1i + lo_i * w1r
+            let high_r = hi_r * w1i - hi_i * -w1r
+            let high_i = hi_r * -w1r + hi_i * w1i
+            let plus_r = r[a] + br
+            let plus_i = i[a] + bi
+            let minus_r = r[a] - br
+            let minus_i = i[a] - bi
+            r[a] = plus_r + low_r
+            i[a] = plus_i + low_i
+            r[b] = minus_r + high_r
+            i[b] = minus_i + high_i
+            r[c] = plus_r - low_r
+            i[c] = plus_i - low_i
+            r[d] = minus_r - high_r
+            i[d] = minus_i - high_i
+        }
+    }
+}
+
+fn check_stage_words(actual: Split, expected: Split) -> Result[(), String] {
+    for k in 0u64 .. list.len(actual.re) {
+        if float.to_bits64(actual.re[k]) != float.to_bits64(expected.re[k]) || float.to_bits64(
+            actual.im[k]) != float.to_bits64(expected.im[k]) {
+            return Error("FFT stage differs from the scalar butterfly words")
+        }
+    }
+    Ok(())
+}
+
+fn check_stage_bits() -> Result[(), String] {
+    for n in[2u64, 8u64, 16u64, 32u64, 64u64, 128u64, 1024u64, 2048u64] {
+        let mut actual = signal(n, n)
+        actual.re[0] = float.from_bits64(0x8000000000000000)
+        actual.re[1] = float.from_bits64(0x8000000000000000)
+        if n >= 8 {
+            actual.im[3] = float.from_bits64(0x7ff0000000000000)
+            actual.re[6] = float.from_bits64(0xfff0000000000000)
+            actual.im[7] = float.from_bits64(0x7ff8000000000001)
+        }
+        let mut expected: Split = clone(actual)
+        let mut width = 1u64
+        if option.unwrap(int.ilog2(n)) % 2 != 0 {
+            stage_reference_two(mut expected.re, mut expected.im, n)
+            radix_two(n, mut actual.re, mut actual.im)
+            check_stage_words(actual, expected)?
+            width = 2
+        }
+        let roots = twiddle_table(n)
+        while width < n {
+            let step = n / (4 * width)
+            stage_reference_four(roots, step, n, width, mut expected.re, mut expected.im)
+            radix_four_stage(roots, step, n, width, mut actual.re, mut actual.im)
+            check_stage_words(actual, expected)?
+            width *= 4
         }
     }
     Ok(())

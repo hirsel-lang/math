@@ -113,30 +113,31 @@ pub fn mul_into(mut c: Matrix, a: Matrix, b: Matrix) {
         return
     }
     list.fill_slice(mut c.data, 0, list.len(c.data), 0.0)
-    for i in 0u64 .. c.rows {
-        let dest = i * c.cols
-        let source = i * a.cols
-        let mut kk: u64 = 0
+    let mut ii = 0u64
+    let full_cols = c.cols - c.cols % 4
+    while c.rows - ii >= 4 {
+        let mut kk = 0u64
         while kk < a.cols {
-            let k_len = std.order.min(a.cols - kk, 128)
-            let k_end = kk + k_len
-            let mut jj: u64 = 0
-            while jj < c.cols {
-                let width = std.order.min(c.cols - jj, 128)
-                let mut k = kk
-                while k_end - k >= 4 {
-                    gemm_four(mut c.data, dest + jj, a.data, source + k, b.data, k * b.cols + jj,
-                        b.cols, width)
-                    k += 4
+            let k_end = kk + std.order.min(a.cols - kk, 128)
+            for j in 0u64 .. full_cols / 4 {
+                update_four_rows(mut c.data, a.data, b.data, ii, c.cols, a.cols, 4 * j, kk, k_end)
+            }
+            if full_cols != c.cols {
+                for r in ii .. ii + 4 {
+                    gemm_fringe(mut c.data, a.data, b.data, r, c.cols, a.cols, full_cols, c.cols,
+                        kk, k_end)
                 }
-                while k < k_end {
-                    axpy_at(mut c.data, dest + jj, a.data[source + k], b.data, k * b.cols + jj,
-                        width)
-                    k += 1
-                }
-                jj += width
             }
             kk = k_end
+        }
+        ii += 4
+    }
+    for r in ii .. c.rows {
+        let mut j = 0u64
+        while j < c.cols {
+            let stop = j + std.order.min(c.cols - j, 128)
+            gemm_fringe(mut c.data, a.data, b.data, r, c.cols, a.cols, j, stop, 0, a.cols)
+            j = stop
         }
     }
 }

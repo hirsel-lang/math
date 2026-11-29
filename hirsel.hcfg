@@ -53,7 +53,7 @@ pkg_v1.Package(
             ("dist_laws.hirsel", "dist"),
             ("dist_numeric_laws.hirsel", "dist"),
         ],
-        limit: 268435456,
+        root_limit: Some(268435456),
         grants: [],
         runs: [],
     )),

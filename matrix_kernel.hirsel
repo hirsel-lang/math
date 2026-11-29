@@ -59,7 +59,53 @@ fn dot_at(x: List[f64], xo: u64, y: List[f64], yo: u64, n: u64) -> f64 {
     sum
 }
 
-// Four consecutive rows in B contribute to the same tile of C.
+// Rank-one updates use two disjoint rows of one matrix.
+fn subtract_row(mut xs: List[f64], destination: u64, source: u64, coefficient: f64, width: u64) {
+    let size = list.len(xs)
+    if destination + width > size || source + width > size {
+        fail("matrix row update out of range")
+    }
+    let mut j: u64 = 0
+    while j < width {
+        xs[destination + j] = xs[destination + j] - coefficient * xs[source + j]
+        j += 1
+    }
+}
+
+fn update_four_rows(mut c: List[f64], a: List[f64], b: List[f64], row_at: u64, out_cols: u64,
+    stride: u64, j: u64, start: u64, end: u64) {
+    let c0 = (row_at + 0) * out_cols + j
+    let a0 = list.slice(a, (row_at + 0) * stride + start, (row_at + 0) * stride + end)
+    let mut acc0: Simd[f64, 4] = list.lanes(c, c0)
+    let c1 = (row_at + 1) * out_cols + j
+    let a1 = list.slice(a, (row_at + 1) * stride + start, (row_at + 1) * stride + end)
+    let mut acc1: Simd[f64, 4] = list.lanes(c, c1)
+    let c2 = (row_at + 2) * out_cols + j
+    let a2 = list.slice(a, (row_at + 2) * stride + start, (row_at + 2) * stride + end)
+    let mut acc2: Simd[f64, 4] = list.lanes(c, c2)
+    let c3 = (row_at + 3) * out_cols + j
+    let a3 = list.slice(a, (row_at + 3) * stride + start, (row_at + 3) * stride + end)
+    let mut acc3: Simd[f64, 4] = list.lanes(c, c3)
+    let mut b_at = start * out_cols + j
+    for k in 0u64 .. end - start {
+        let bv: Simd[f64, 4] = list.lanes(b, b_at)
+        let av0: Simd[f64, 4] = simd.splat(a0[k])
+        acc0 = simd.add(acc0, simd.mul(av0, bv))
+        let av1: Simd[f64, 4] = simd.splat(a1[k])
+        acc1 = simd.add(acc1, simd.mul(av1, bv))
+        let av2: Simd[f64, 4] = simd.splat(a2[k])
+        acc2 = simd.add(acc2, simd.mul(av2, bv))
+        let av3: Simd[f64, 4] = simd.splat(a3[k])
+        acc3 = simd.add(acc3, simd.mul(av3, bv))
+        b_at += out_cols
+    }
+    list.set_lanes(mut c, c0, acc0)
+    list.set_lanes(mut c, c1, acc1)
+    list.set_lanes(mut c, c2, acc2)
+    list.set_lanes(mut c, c3, acc3)
+}
+
+// Four consecutive rows in B contribute to a scalar fringe of C.
 fn gemm_four(mut c: List[f64], co: u64, a: List[f64], ao: u64, b: List[f64], bo: u64, stride: u64,
     n: u64) {
     let a0 = a[ao]
@@ -80,15 +126,18 @@ fn gemm_four(mut c: List[f64], co: u64, a: List[f64], ao: u64, b: List[f64], bo:
     }
 }
 
-// Rank-one updates use two disjoint rows of one matrix.
-fn subtract_row(mut xs: List[f64], destination: u64, source: u64, coefficient: f64, width: u64) {
-    let size = list.len(xs)
-    if destination + width > size || source + width > size {
-        fail("matrix row update out of range")
+fn gemm_fringe(mut c: List[f64], a: List[f64], b: List[f64], r: u64, out_cols: u64, stride: u64,
+    j: u64, stop: u64, start: u64, end: u64) {
+    let mut k = start
+    let ci = r * out_cols + j
+    let ai = r * stride
+    let count = stop - j
+    while end - k >= 4 {
+        gemm_four(mut c, ci, a, ai + k, b, k * out_cols + j, out_cols, count)
+        k += 4
     }
-    let mut j: u64 = 0
-    while j < width {
-        xs[destination + j] = xs[destination + j] - coefficient * xs[source + j]
-        j += 1
+    while k < end {
+        axpy_at(mut c, ci, a[ai + k], b, k * out_cols + j, count)
+        k += 1
     }
 }
