@@ -1,0 +1,63 @@
+// The half-size chirp is the square of the full-size chirp. The convolution
+// kernel is even, so its transform only needs the first m/4 + 1 bins.
+fn make_half_kernel(roots: Split, chirp: Split, n: u64, m: u64, mut work: Split) -> Split {
+    let half_m = m / 2
+    list.fill_slice(mut work.re, 0, half_m, 0.0)
+    list.fill_slice(mut work.im, 0, half_m, 0.0)
+    work.re[0] = 1.0
+    for k in 1u64 .. n / 2 {
+        let (r, i) = chirp_at(chirp, k, true)
+        work.re[k] = r
+        work.im[k] = -i
+        work.re[half_m - k] = r
+        work.im[half_m - k] = -i
+    }
+    radix_forward(roots, m, half_m, mut work.re, mut work.im)
+    let count = half_m / 2 + 1
+    let mut spectrum = make_split(count)
+    list.copy_from_slice(mut spectrum.re, 0, list.slice(work.re, 0, count))
+    list.copy_from_slice(mut spectrum.im, 0, list.slice(work.im, 0, count))
+    take spectrum
+}
+
+fn chirp_at(chirp: Split, k: u64, half_size: bool) -> (f64, f64) {
+    let r = chirp.re[k]
+    let i = chirp.im[k]
+    if half_size {
+        complex_mul(r, i, r, i)
+    } else {
+        (r, i)
+    }
+}
+
+fn bluestein_forward(roots: Split, table_n: u64, chirp: Split, kernel: Split, mut work: Split,
+    n: u64, m: u64, half_size: bool, mut re: List[f64], mut im: List[f64]) {
+    for k in 0u64 .. n {
+        let (cr, ci) = chirp_at(chirp, k, half_size)
+        let (r, i) = complex_mul(re[k], im[k], cr, ci)
+        work.re[k] = r
+        work.im[k] = i
+    }
+    list.fill_slice(mut work.re, n, m - n, 0.0)
+    list.fill_slice(mut work.im, n, m - n, 0.0)
+    radix_forward(roots, table_n, m, mut work.re, mut work.im)
+    for k in 0u64 .. m {
+        let at = if half_size && k > m / 2 {
+            m - k
+        } else {
+            k
+        }
+        let (r, i) = complex_mul(work.re[k], work.im[k], kernel.re[at], kernel.im[at])
+        work.re[k] = r
+        work.im[k] = -i
+    }
+    radix_forward(roots, table_n, m, mut work.re, mut work.im)
+    let size: f64 = float.from_int(m)
+    let factor = 1.0 / size
+    for k in 0u64 .. n {
+        let (cr, ci) = chirp_at(chirp, k, half_size)
+        let (r, i) = complex_mul(work.re[k] * factor, -work.im[k] * factor, cr, ci)
+        re[k] = r
+        im[k] = i
+    }
+}

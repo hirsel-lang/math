@@ -1,0 +1,86 @@
+pub opaque type Poisson {
+    rate: f64
+}
+
+pub fn poisson_new(rate: f64) -> Result[Poisson, ParamError] {
+    if !std.float.is_finite(rate) {
+        return Error(NotFinite)
+    }
+    if !float.gt(rate, 0.0) {
+        return Error(OutOfRange)
+    }
+    Ok(Poisson(rate: rate))
+}
+
+pub fn poisson_mean(d: Poisson) -> f64 {
+    d.rate
+}
+
+pub fn poisson_variance(d: Poisson) -> f64 {
+    d.rate
+}
+
+pub fn poisson_ln_pmf(d: Poisson, k: u64) -> f64 {
+    if k == 0 {
+        return -d.rate
+    }
+    let x: f64 = float.from_int(k)
+    -deviance(x, d.rate) - 0.5 * ln(x) - LOG_SQRT_2PI - stirling_error(x)
+}
+
+pub fn poisson_pmf(d: Poisson, k: u64) -> f64 {
+    std.float.exp(poisson_ln_pmf(d, k))
+}
+
+pub fn poisson_cdf(d: Poisson, k: u64) -> f64 {
+    let x: f64 = float.from_int(k)
+    gamma_q(x + 1.0, d.rate)
+}
+
+/// Knuth product below 10, Hörmann's PTRS at and above 10.
+/// Fails if the sampled count exceeds u64.
+pub fn poisson_sample(d: Poisson, mut rng: std.rand.Pcg) -> u64 {
+    if float.lt(d.rate, 10.0) {
+        let limit = std.float.exp(-d.rate)
+        let mut value = unit_nonzero(mut rng)
+        let mut k: u64 = 0
+        while float.gt(value, limit) {
+            value *= unit_nonzero(mut rng)
+            k += 1
+        }
+        return k
+    }
+    let b = 0.931 + 2.53 * float.sqrt(d.rate)
+    let a = -0.059 + 0.02483 * b
+    let inverse_alpha = 1.1239 + 1.1328 / (b - 3.4)
+    let quick_v = 0.9277 - 3.6224 / (b - 2.0)
+    loop {
+        let u = unit_nonzero(mut rng) - 0.5
+        let v = unit_nonzero(mut rng)
+        let us = 0.5 - float.abs(u)
+        let proposal = float.floor((2.0 * a / us + b) * u + d.rate + 0.43)
+        if float.lt(proposal, 0.0) || (float.lt(us, 0.013) && float.gt(v, us)) {
+            continue
+        }
+        let count_result: Result[u64, FloatError] = float.to_int(proposal)
+        let Ok(k) = count_result else {
+            if float.ge(us, 0.07) && float.le(v, quick_v) {
+                fail("Poisson sample exceeds u64")
+            }
+            let log_accept = ln(v * inverse_alpha / (a / (us * us) + b))
+            let log_mass = -deviance(proposal, d.rate) - 0.5 * ln(proposal) - LOG_SQRT_2PI -
+                stirling_error(proposal)
+            if float.le(log_accept, log_mass) {
+                fail("Poisson sample exceeds u64")
+            }
+            continue
+        }
+        if float.ge(us, 0.07) && float.le(v, quick_v) {
+            return k
+        }
+        let log_accept = ln(v * inverse_alpha / (a / (us * us) + b))
+        if float.le(log_accept, poisson_ln_pmf(d, k)) {
+            return k
+        }
+    }
+}

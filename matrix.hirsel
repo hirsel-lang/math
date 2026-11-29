@@ -1,0 +1,252 @@
+pub opaque type Matrix: shareable + send {
+    rows: u64,
+    cols: u64,
+    data: List[f64]
+}
+
+pub type Error = Singular(u64) | NotPositiveDefinite(u64) | RankDeficient(u64) | TooLarge
+
+fn charge(r: u64, c: u64) -> Option[u64] {
+    let Some(elements) = int.checked_mul(r, c) else {
+        return None
+    }
+    int.checked_mul(elements, 8)
+}
+
+/// Logical allocation for an r by c matrix. Fails if the size overflows.
+pub fn allocation_bytes(r: u64, c: u64) -> u64 {
+    let Some(admission) = charge(r, c) else {
+        fail("matrix byte count overflows")
+    }
+    admission
+}
+
+pub fn zeros(r: u64, c: u64) -> Result[Matrix, Error] {
+    let Some(admission) = charge(r, c) else {
+        return Error(TooLarge)
+    }
+    let n = admission / 8
+    let mut values: List[f64] = list.with_capacity_aligned(n, 64)
+    list.fill(mut values, n, 0.0)
+    Ok(Matrix(rows: r, cols: c, data: take values))
+}
+
+pub fn identity(n: u64) -> Result[Matrix, Error] {
+    let mut m = zeros(n, n)?
+    for i in 0u64 .. n {
+        m.data[i * n + i] = 1.0
+    }
+    Ok(take m)
+}
+
+/// Creates aligned storage from row-major values.
+pub fn from_rows(r: u64, c: u64, take data: List[f64]) -> Matrix {
+    if list.len(data) != allocation_bytes(r, c) / 8 {
+        fail("matrix data length mismatch")
+    }
+    let mut values: List[f64] = list.with_capacity_aligned(list.len(data), 64)
+    for i in 0u64 .. list.len(data) {
+        list.push(mut values, data[i])
+    }
+    Matrix(rows: r, cols: c, data: take values)
+}
+
+fn aligned_copy(m: Matrix) -> Matrix {
+    let mut values: List[f64] = list.with_capacity_aligned(list.len(m.data), 64)
+    for i in 0u64 .. list.len(m.data) {
+        list.push(mut values, m.data[i])
+    }
+    Matrix(rows: m.rows, cols: m.cols, data: take values)
+}
+
+pub fn into_rows(take m: Matrix) -> List[f64] {
+    let Matrix(data: take values, ..) = take m
+    take values
+}
+
+pub fn rows(m: Matrix) -> u64 {
+    m.rows
+}
+
+pub fn cols(m: Matrix) -> u64 {
+    m.cols
+}
+
+fn index(m: Matrix, i: u64, j: u64) -> u64 {
+    if i >= m.rows || j >= m.cols {
+        fail("matrix index out of range")
+    }
+    i * m.cols + j
+}
+
+pub fn get(m: Matrix, i: u64, j: u64) -> f64 {
+    m.data[index(m, i, j)]
+}
+
+pub fn set(mut m: Matrix, i: u64, j: u64, x: f64) {
+    let at = index(m, i, j)
+    m.data[at] = x
+}
+
+pub fn row(m: Matrix, i: u64) -> View[List[f64]] in m {
+    if i >= m.rows {
+        fail("matrix row out of range")
+    }
+    list.slice(m.data, i * m.cols, (i + 1) * m.cols)
+}
+
+pub fn mul_vec_into(mut y: List[f64], a: Matrix, x: List[f64]) {
+    if list.len(y) != a.rows || list.len(x) != a.cols {
+        fail("matrix vector shape mismatch")
+    }
+    for i in 0u64 .. a.rows {
+        y[i] = dot_at(a.data, i * a.cols, x, 0, a.cols)
+    }
+}
+
+/// Computes c = a*b without allocating. Each output cell sums k in ascending order.
+pub fn mul_into(mut c: Matrix, a: Matrix, b: Matrix) {
+    if a.cols != b.rows || c.rows != a.rows || c.cols != b.cols {
+        fail("matrix multiplication shape mismatch")
+    }
+    if c.cols == 0 {
+        return
+    }
+    list.fill_slice(mut c.data, 0, list.len(c.data), 0.0)
+    for i in 0u64 .. c.rows {
+        let dest = i * c.cols
+        let source = i * a.cols
+        let mut kk: u64 = 0
+        while kk < a.cols {
+            let k_len = std.order.min(a.cols - kk, 128)
+            let k_end = kk + k_len
+            let mut jj: u64 = 0
+            while jj < c.cols {
+                let width = std.order.min(c.cols - jj, 128)
+                let mut k = kk
+                while k_end - k >= 4 {
+                    gemm_four(mut c.data, dest + jj, a.data, source + k, b.data, k * b.cols + jj,
+                        b.cols, width)
+                    k += 4
+                }
+                while k < k_end {
+                    axpy_at(mut c.data, dest + jj, a.data[source + k], b.data, k * b.cols + jj,
+                        width)
+                    k += 1
+                }
+                jj += width
+            }
+            kk = k_end
+        }
+    }
+}
+
+pub fn mul(a: Matrix, b: Matrix) -> Matrix {
+    let mut c = result.unwrap(zeros(a.rows, b.cols))
+    mul_into(mut c, a, b)
+    take c
+}
+
+pub fn transpose_into(mut t: Matrix, a: Matrix) {
+    if t.rows != a.cols || t.cols != a.rows {
+        fail("matrix transpose shape mismatch")
+    }
+    if list.len(a.data) == 0 {
+        return
+    }
+    for i in 0u64 .. a.rows {
+        for j in 0u64 .. a.cols {
+            t.data[j * t.cols + i] = a.data[i * a.cols + j]
+        }
+    }
+}
+
+pub fn transpose(a: Matrix) -> Matrix {
+    let mut t = result.unwrap(zeros(a.cols, a.rows))
+    transpose_into(mut t, a)
+    take t
+}
+
+fn check_zip(c: Matrix, a: Matrix, b: Matrix) {
+    if a.rows != b.rows || a.cols != b.cols || c.rows != a.rows || c.cols != a.cols {
+        fail("matrix elementwise shape mismatch")
+    }
+}
+
+pub fn add_into(mut c: Matrix, a: Matrix, b: Matrix) {
+    check_zip(c, a, b)
+    for i in 0u64 .. list.len(c.data) {
+        c.data[i] = a.data[i] + b.data[i]
+    }
+}
+
+pub fn sub_into(mut c: Matrix, a: Matrix, b: Matrix) {
+    check_zip(c, a, b)
+    for i in 0u64 .. list.len(c.data) {
+        c.data[i] = a.data[i] - b.data[i]
+    }
+}
+
+pub fn scale(mut a: Matrix, s: f64) {
+    for i in 0u64 .. list.len(a.data) {
+        a.data[i] = a.data[i] * s
+    }
+}
+
+pub fn norm_fro(a: Matrix) -> f64 {
+    let largest = max_abs(a)
+    if !std.float.is_finite(largest) || float.eq(largest, 0.0) {
+        return largest
+    }
+    let mut sum: f64 = 0.0
+    for i in 0u64 .. list.len(a.data) {
+        let normalized = a.data[i] / largest
+        sum += normalized * normalized
+    }
+    largest * float.sqrt(sum)
+}
+
+pub fn norm_1(a: Matrix) -> f64 {
+    if list.len(a.data) == 0 {
+        return 0.0
+    }
+    let mut largest: f64 = 0.0
+    for j in 0u64 .. a.cols {
+        let mut sum: f64 = 0.0
+        for i in 0u64 .. a.rows {
+            sum += float.abs(a.data[i * a.cols + j])
+        }
+        if !float.eq(sum, sum) || float.gt(sum, largest) {
+            largest = sum
+        }
+    }
+    largest
+}
+
+pub fn norm_inf(a: Matrix) -> f64 {
+    if list.len(a.data) == 0 {
+        return 0.0
+    }
+    let mut largest: f64 = 0.0
+    for i in 0u64 .. a.rows {
+        let mut sum: f64 = 0.0
+        for j in 0u64 .. a.cols {
+            sum += float.abs(a.data[i * a.cols + j])
+        }
+        if !float.eq(sum, sum) || float.gt(sum, largest) {
+            largest = sum
+        }
+    }
+    largest
+}
+
+pub fn max_abs(a: Matrix) -> f64 {
+    let mut largest: f64 = 0.0
+    for i in 0u64 .. list.len(a.data) {
+        let x = float.abs(a.data[i])
+        if !float.eq(x, x) || float.gt(x, largest) {
+            largest = x
+        }
+    }
+    largest
+}

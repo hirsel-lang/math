@@ -1,0 +1,112 @@
+pub opaque type Categorical: shareable + send {
+    cutoff: List[f64],
+    alias: List[u32],
+}
+
+pub fn categorical_bytes(n: u64) -> u64 {
+    if n > 4294967296 {
+        fail("categorical index exceeds u32")
+    }
+    20 * n
+}
+
+/// Vose alias construction with compensated summation of scaled weights.
+pub fn categorical_new(weights: List[f64]) -> Result[Categorical, ParamError] {
+    let n = list.len(weights)
+    if n == 0 {
+        return Error(Empty)
+    }
+    if n > 4294967296 {
+        return Error(TooMany)
+    }
+    let mut largest: f64 = 0.0
+    for i in 0u64 .. n {
+        let weight = weights[i]
+        if !std.float.is_finite(weight) {
+            return Error(NotFinite)
+        }
+        if float.lt(weight, 0.0) {
+            return Error(OutOfRange)
+        }
+        if float.gt(weight, largest) {
+            largest = weight
+        }
+    }
+    if float.eq(largest, 0.0) {
+        return Error(OutOfRange)
+    }
+    let mut total: f64 = 0.0
+    let mut roundoff: f64 = 0.0
+    for i in 0u64 .. n {
+        let term = weights[i] / largest - roundoff
+        let next = total + term
+        roundoff = (next - total) - term
+        total = next
+    }
+    let count: f64 = float.from_int(n)
+    let scale = count / total
+    let mut cutoff: List[f64] = list.with_capacity(n)
+    let mut aliases: List[u32] = list.with_capacity(n)
+    let mut small: List[u32] = list.with_capacity(n)
+    let mut large: List[u32] = list.with_capacity(n)
+    for i in 0u64 .. n {
+        let mass = (weights[i] / largest) * scale
+        let at: u32 = int.narrow(i)
+        list.push(mut cutoff, mass)
+        list.push(mut aliases, at)
+        if float.lt(mass, 1.0) {
+            list.push(mut small, at)
+        } else {
+            list.push(mut large, at)
+        }
+    }
+    while list.len(small) > 0 && list.len(large) > 0 {
+        let low = option.unwrap(list.pop(mut small))
+        let high = option.unwrap(list.pop(mut large))
+        aliases[low] = high
+        let remainder = (cutoff[high] - 1.0) + cutoff[low]
+        cutoff[high] = remainder
+        if float.lt(remainder, 1.0) {
+            list.push(mut small, high)
+        } else {
+            list.push(mut large, high)
+        }
+    }
+    while let Some(at) = list.pop(mut small) {
+        cutoff[at] = 1.0
+    }
+    while let Some(at) = list.pop(mut large) {
+        cutoff[at] = 1.0
+    }
+    Ok(Categorical(cutoff: take cutoff, alias: take aliases))
+}
+
+pub fn categorical_sample(d: Categorical, mut rng: std.rand.Pcg) -> u64 {
+    let i = std.rand.below(mut rng, list.len(d.cutoff))
+    let fraction = std.rand.float64(mut rng)
+    if float.lt(fraction, d.cutoff[i]) {
+        i
+    } else {
+        int.widen(d.alias[i])
+    }
+}
+
+pub fn categorical_pmf(d: Categorical, k: u64) -> f64 {
+    let n = list.len(d.cutoff)
+    if k >= n {
+        return 0.0
+    }
+    let index: u32 = int.narrow(k)
+    let mut total = d.cutoff[k]
+    let mut roundoff: f64 = 0.0
+    for i in 0u64 .. n {
+        if d.alias[i] == index {
+            let term = (1.0 - d.cutoff[i]) - roundoff
+            let next = total + term
+            roundoff = (next - total) - term
+            total = next
+        }
+    }
+    let count: f64 = float.from_int(n)
+    total / count
+}

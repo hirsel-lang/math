@@ -1,0 +1,69 @@
+# Hirsel math
+
+`hirsel.ai/math@1.0.0` provides double-precision geometry, linear algebra,
+Fourier transforms, statistics, and probability distributions. It uses only
+`std@1` and binds with `authority: []`. The pinned toolchain is `v0.4.1-pre`.
+The packed package's authority audit reports `pure`.
+
+```hirsel
+let x = math.vec3.new(1.0, 0.0, 0.0)
+let y = math.vec3.new(0.0, 1.0, 0.0)
+let z = math.vec3.cross(x, y)
+```
+
+| Module | Contents |
+| --- | --- |
+| `vec2`, `vec3`, `vec4` | Vector arithmetic, normalization, and geometric products |
+| `mat2`, `mat3`, `mat4` | Fixed-size matrices, inversion, rotations, and camera transforms |
+| `quat`, `aabb2`, `aabb3` | Hamilton quaternions, interpolation, and axis-aligned bounds |
+| `matrix` | Dense row-major matrices, blocked multiplication, LU, Cholesky, and Householder QR |
+| `fft` | Reusable complex and real FFT plans for power-of-two and arbitrary lengths |
+| `stats` | Mergeable moments, correlation, least-squares fits, selection, and quantiles |
+| `dist` | Uniform, normal, exponential, Bernoulli, binomial, Poisson, and categorical distributions |
+
+Geometry uses right-handed coordinates, column vectors, column-major fixed-size
+matrices, radians, and a clip depth of 0 to 1. FFTs use separate real and imaginary
+lists. The forward transform is unscaled and the inverse scales by `1/n`.
+A plan owns its scratch and can perform every transform under a zero-byte bound.
+
+Shape and index violations raise checked failures. Singular and indefinite
+factorizations, deficient rank in least squares, and invalid distribution
+parameters return errors. `matrix.allocation_bytes` gives the logical allocation
+for a dense matrix. `fft.plan_bytes` gives the plan's allocation. Distribution
+sampling takes a caller-owned `std.rand.Pcg` state.
+
+## Build and verify
+
+Install the [pinned release](https://github.com/hirsel-lang/hirsel/releases/tag/v0.4.1-pre)
+and run these commands from this checkout.
+
+```sh
+hirsel test . --locked --rerun --test-timeout 300 -j 2
+hirsel laws check .
+examples/consumer/check.sh
+```
+
+The example packs the library, binds the resulting archive with empty authority,
+and checks the consumer. [Its manifest](examples/consumer/hirsel.hcfg.in) shows
+the dependency declaration to use in another package. Obtain the root digest
+by running `hirsel pack . --output math.hpkg`.
+
+The independent oracle runs a packed consumer, records binary64 bit patterns,
+and checks them with NumPy, SciPy, and mpmath. Use Python 3.12.
+
+```sh
+python -m pip install --require-hashes -r tools/oracle/requirements.txt
+tools/oracle/emit.sh oracle-out
+python -I tools/oracle/verify.py oracle-out
+```
+
+The benchmark builds native Hirsel and Rust binaries for x86-64-v2. Run the
+measurement script on a single reserved CPU with user-space perf counters
+available. It records 60 interleaved pairs per row.
+
+```sh
+tools/bench/build.sh bench-out
+python tools/bench/measure.py bench-out bench-out/pairs.jsonl
+```
+
+See [NOTICES.md](NOTICES.md) for data and algorithm provenance.

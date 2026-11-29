@@ -1,0 +1,167 @@
+pub opaque type Qr: shareable + send {
+    packed: Matrix,
+    strengths: List[f64],
+}
+
+// The diagonal and upper triangle store R. Below the diagonal each column
+// stores a reflector tail with an implicit leading 1.
+pub fn qr(take a: Matrix) -> Qr {
+    if a.rows < a.cols {
+        fail("QR requires rows >= cols")
+    }
+    let mut strengths: List[f64] = list.with_capacity(a.cols)
+    let mut work: List[f64] = list.with_capacity_aligned(a.cols, 64)
+    list.fill(mut work, a.cols, 0.0)
+    for k in 0u64 .. a.cols {
+        let diagonal = k * a.cols + k
+        let alpha = a.data[diagonal]
+        let magnitude = reflector_norm(a, k)
+        if float.eq(magnitude, 0.0) {
+            list.push(mut strengths, 0.0)
+            continue
+        }
+        let beta = if float.ge(alpha, 0.0) {
+            -magnitude
+        } else {
+            magnitude
+        }
+        let tau = 1.0 - alpha / beta
+        a.data[diagonal] = beta
+        for i in k + 1 .. a.rows {
+            let at = i * a.cols + k
+            a.data[at] = (a.data[at] / beta) / -tau
+        }
+        list.copy_from_slice(mut work, k + 1, list.slice(a.data, diagonal + 1, (k + 1) * a.cols))
+        let width = a.cols - k - 1
+        for i in k + 1 .. a.rows {
+            let at = i * a.cols + k
+            axpy_at(mut work, k + 1, a.data[at], a.data, at + 1, width)
+        }
+        axpy_at(mut a.data, diagonal + 1, -tau, work, k + 1, width)
+        for i in k + 1 .. a.rows {
+            let at = i * a.cols + k
+            axpy_at(mut a.data, at + 1, -tau * a.data[at], work, k + 1, width)
+        }
+        list.push(mut strengths, tau)
+    }
+    Qr(packed: take a, strengths: take strengths)
+}
+
+// Scaled sum of squares avoids overflow and underflow in the reflector norm.
+fn reflector_norm(a: Matrix, k: u64) -> f64 {
+    let mut largest: f64 = 0.0
+    let mut ssq: f64 = 1.0
+    for i in k .. a.rows {
+        let x = float.abs(a.data[i * a.cols + k])
+        if !std.float.is_finite(x) {
+            return x
+        }
+        if float.gt(x, largest) {
+            let ratio = largest / x
+            ssq = 1.0 + ssq * ratio * ratio
+            largest = x
+        } else if float.gt(x, 0.0) {
+            let ratio = x / largest
+            ssq += ratio * ratio
+        }
+    }
+    largest * float.sqrt(ssq)
+}
+
+fn apply_reflector(f: Qr, k: u64, mut b: Matrix) {
+    let tau = f.strengths[k]
+    if float.eq(tau, 0.0) {
+        return
+    }
+    let a = view f.packed
+    let width = b.cols
+    for j in 0u64 .. width {
+        let first = k * width + j
+        let mut weight = b.data[first]
+        for i in k + 1 .. a.rows {
+            weight += a.data[i * a.cols + k] * b.data[i * width + j]
+        }
+        weight *= tau
+        b.data[first] = b.data[first] - weight
+        for i in k + 1 .. a.rows {
+            let at = i * width + j
+            b.data[at] = b.data[at] - a.data[i * a.cols + k] * weight
+        }
+    }
+}
+
+pub fn qr_solve(f: Qr, mut b: Matrix) -> Result[(), Error] {
+    let a = view f.packed
+    if b.rows != a.rows {
+        fail("QR right-hand side row mismatch")
+    }
+    let mut largest: f64 = 0.0
+    for i in 0u64 .. a.cols {
+        let d = float.abs(a.data[i * a.cols + i])
+        if !std.float.is_finite(d) {
+            return Error(RankDeficient(i))
+        }
+        if float.gt(d, largest) {
+            largest = d
+        }
+    }
+    let m: f64 = float.from_int(a.rows)
+    let tolerance = largest * (m * 2.220446049250313e-16)
+    for i in 0u64 .. a.cols {
+        if float.le(float.abs(a.data[i * a.cols + i]), tolerance) {
+            return Error(RankDeficient(i))
+        }
+    }
+    for i in 0u64 .. a.cols {
+        apply_reflector(f, i, mut b)
+    }
+    let mut i = a.cols
+    let width = b.cols
+    while i > 0 {
+        i -= 1
+        for k in i + 1 .. a.cols {
+            let coefficient = a.data[i * a.cols + k]
+            for j in 0u64 .. width {
+                b.data[i * width + j] = b.data[i * width + j] - coefficient * b.data[k * width + j]
+            }
+        }
+        let diagonal = a.data[i * a.cols + i]
+        for j in 0u64 .. width {
+            b.data[i * width + j] = b.data[i * width + j] / diagonal
+        }
+    }
+    list.truncate(mut b.data, a.cols * width)
+    b.rows = a.cols
+    Ok(())
+}
+
+pub fn qr_r(f: Qr) -> Matrix {
+    let a = view f.packed
+    let n = a.cols
+    let mut r = result.unwrap(zeros(n, n))
+    for i in 0u64 .. n {
+        for j in i .. n {
+            r.data[i * n + j] = a.data[i * n + j]
+        }
+    }
+    take r
+}
+
+pub fn qr_q(f: Qr) -> Matrix {
+    let a = view f.packed
+    let mut q = result.unwrap(zeros(a.rows, a.cols))
+    let mut k = a.cols
+    while k > 0 {
+        k -= 1
+        q.data[k * a.cols + k] = 1.0
+        apply_reflector(f, k, mut q)
+    }
+    take q
+}
+
+pub fn lstsq(a: Matrix, b: Matrix) -> Result[Matrix, Error] {
+    let f = qr(aligned_copy(a))
+    let mut out = aligned_copy(b)
+    qr_solve(f, mut out)?
+    Ok(take out)
+}

@@ -1,0 +1,93 @@
+pub opaque type Normal {
+    mean: f64,
+    stddev: f64
+}
+
+pub fn normal_new(mean: f64, stddev: f64) -> Result[Normal, ParamError] {
+    if !std.float.is_finite(mean) || !std.float.is_finite(stddev) {
+        return Error(NotFinite)
+    }
+    if !float.gt(stddev, 0.0) {
+        return Error(OutOfRange)
+    }
+    Ok(Normal(mean: mean, stddev: stddev))
+}
+
+fn standardize(d: Normal, x: f64) -> f64 {
+    let delta = x - d.mean
+    if std.float.is_finite(delta) || !std.float.is_finite(x) {
+        return delta / d.stddev
+    }
+    (x * 0.5 - d.mean * 0.5) / (d.stddev * 0.5)
+}
+
+pub fn normal_ln_pdf(d: Normal, x: f64) -> f64 {
+    let z = standardize(d, x)
+    (-0.5 * z) * z - LOG_SQRT_2PI - ln(d.stddev)
+}
+
+pub fn normal_pdf(d: Normal, x: f64) -> f64 {
+    std.float.exp(normal_ln_pdf(d, x))
+}
+
+pub fn normal_cdf(d: Normal, x: f64) -> f64 {
+    0.5 * erfc(-standardize(d, x) * INV_SQRT_2)
+}
+
+pub fn normal_sf(d: Normal, x: f64) -> f64 {
+    0.5 * erfc(standardize(d, x) * INV_SQRT_2)
+}
+
+pub fn normal_quantile(d: Normal, p: f64) -> f64 {
+    d.mean + d.stddev * standard_quantile(p)
+}
+
+pub fn normal_mean(d: Normal) -> f64 {
+    d.mean
+}
+
+pub fn normal_variance(d: Normal) -> f64 {
+    d.stddev * d.stddev
+}
+
+// 256-layer symmetric Ziggurat. A single draw encodes the layer and abscissa.
+pub fn normal_sample(d: Normal, mut rng: std.rand.Pcg) -> f64 {
+    let z = ziggurat(mut rng)
+    d.mean + d.stddev * z
+}
+
+fn ziggurat(mut rng: std.rand.Pcg) -> f64 {
+    loop {
+        let bits = std.rand.next(mut rng)
+        let layer = bits & 255
+        let u = float.from_bits64((bits >> 12) | 0x4000000000000000) - 3.0
+        let x = u * ZIG_NORM_X[layer]
+        if float.lt(float.abs(x), ZIG_NORM_X[layer + 1]) {
+            return x
+        }
+        if layer == 0 {
+            return normal_tail(u, mut rng)
+        }
+        let f0 = ZIG_NORM_F[layer]
+        let f1 = ZIG_NORM_F[layer + 1]
+        let y = f0 + (f1 - f0) * std.rand.float64(mut rng)
+        if float.lt(y, std.float.exp((-0.5 * x) * x)) {
+            return x
+        }
+    }
+}
+
+fn normal_tail(sign: f64, mut rng: std.rand.Pcg) -> f64 {
+    loop {
+        let x = -ln(unit_nonzero(mut rng)) / ZIG_NORM_R
+        let y = -ln(unit_nonzero(mut rng))
+        if float.ge(2.0 * y, x * x) {
+            let total = x + ZIG_NORM_R
+            return if float.lt(sign, 0.0) {
+                -total
+            } else {
+                total
+            }
+        }
+    }
+}

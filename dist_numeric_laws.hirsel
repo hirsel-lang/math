@@ -1,0 +1,204 @@
+// Reference values rounded to binary64 from mpmath, 80 decimal digits.
+const NORMAL_VALUES: Inline[(f64, f64, f64, f64), 13] =[
+    (-37.0, 5.725571222524577e-300, 1.0, 2.1200065515246056e-298),
+    (-20.0, 2.7536241186062337e-89, 1.0, 5.520948362159764e-88),
+    (-8.0, 6.220960574271784e-16, 0.9999999999999993, 5.052271083536892e-15),
+    (-2.0, 0.02275013194817921, 0.9772498680518208, 0.05399096651318805),
+    (-1.2, 0.11506967022170828, 0.8849303297782917, 0.19418605498321295),
+    (-0.25, 0.4012936743170763, 0.5987063256829237, 0.3866681168028492),
+    (0.0, 0.5, 0.5, 0.3989422804014327),
+    (0.25, 0.5987063256829237, 0.4012936743170763, 0.3866681168028492),
+    (1.2, 0.8849303297782917, 0.11506967022170828, 0.19418605498321295),
+    (2.0, 0.9772498680518208, 0.02275013194817921, 0.05399096651318805),
+    (8.0, 0.9999999999999993, 6.220960574271784e-16, 5.052271083536892e-15),
+    (20.0, 1.0, 2.7536241186062337e-89, 5.520948362159764e-88),
+    (37.0, 1.0, 5.725571222524577e-300, 2.1200065515246056e-298),
+]
+
+const POISSON_VALUES: Inline[(f64, u64, f64, f64), 7] =[
+    (4.0, 0, 0.01831563888873418, 0.01831563888873418),
+    (4.0, 1, 0.07326255555493671, 0.09157819444367091),
+    (4.0, 8, 0.029770181304863176, 0.9786365655120158),
+    (100.0, 30, 1.4024640407853808e-16, 1.991790010651528e-16),
+    (100.0, 100, 0.039860996809147134, 0.5265621985299984),
+    (100.0, 150, 6.511160468786342e-07, 0.9999987669055809),
+    (1000.0, 1000, 0.012614611348721499, 0.508409367168506),
+]
+
+const BINOMIAL_VALUES: Inline[(u64, f64, u64, f64, f64), 8] =[
+    (23, 0.1, 0, 0.088629381196525, 0.088629381196525),
+    (23, 0.1, 1, 0.22649730750223057, 0.31512668869875554),
+    (23, 0.1, 9, 0.00018694686026269589, 0.999966633132838),
+    (50, 0.7, 0, 7.178979876918579e-27, 7.178979876918579e-27),
+    (50, 0.7, 13, 1.5481699292179587e-10, 1.8090229044867552e-10),
+    (50, 0.7, 35, 0.12234686183540146, 0.5531684257419576),
+    (50, 0.7, 49, 3.8538536628158717e-07, 0.9999999820153496),
+    (1000, 0.5, 500, 0.0252250181783608, 0.5126125090891804),
+]
+
+/// bug: Incorrect scalar coefficients or incomplete-function branches corrupt PMFs and CDF tails.
+/// oracle: High-precision mpmath values and exact binomial PMF formula, rounded once to f64.
+@test
+pub fn cdf_values_against_tables() -> Result[(), String] {
+    let gaussian = result.unwrap(normal_new(0.0, 1.0))
+    for (x, cdf, sf, pdf) in NORMAL_VALUES {
+        if !relative(normal_cdf(gaussian, x), cdf, 2.842170943040401e-13) || !relative(normal_sf(
+            gaussian, x), sf, 2.842170943040401e-13) || !relative(normal_pdf(gaussian, x), pdf,
+            2.842170943040401e-13) {
+            return Error("normal PDF/CDF/SF reference")
+        }
+    }
+    for (rate, k, mass, cumulative) in POISSON_VALUES {
+        let d = result.unwrap(poisson_new(rate))
+        if !relative(poisson_pmf(d, k), mass, 2.842170943040401e-13) || !relative(poisson_cdf(d, k),
+            cumulative, 2.842170943040401e-13) {
+            return Error("Poisson PMF/CDF reference")
+        }
+    }
+    for (trials, p, k, mass, cumulative) in BINOMIAL_VALUES {
+        let d = result.unwrap(binomial_new(trials, p))
+        if !relative(binomial_pmf(d, k), mass, 2.842170943040401e-13) || !relative(binomial_cdf(d,
+            k), cumulative, 2.842170943040401e-13) {
+            return Error("binomial PMF/CDF reference")
+        }
+    }
+    Ok(())
+}
+
+const BIN_INV_BOUNDS: Inline[u64, 5] =[0, 1, 2, 3, 4]
+
+const BIN_INV_MASS: Inline[f64, 6] =[0.18530201888518402, 0.32942581135143834, 0.274521509459532,
+    0.14234448638642405, 0.05140217563954208, 0.017003998277879462]
+
+const BIN_INV_CRITICAL: f64 = 20.515005652432873
+
+const BIN_BTPE_BOUNDS: Inline[u64, 13] =[63, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 77]
+
+const BIN_BTPE_MASS: Inline[f64, 14] =[0.07988004229373098, 0.08297824607805675,
+    0.05788395038595273, 0.06853920493461163, 0.07761057029360474, 0.08398438524525292,
+    0.08678386475342831, 0.08556155679915445, 0.08041201865846448, 0.07196692080848888,
+    0.061269135282902565, 0.04955992276217014, 0.06570444305590739, 0.04786573864827404]
+
+const BIN_BTPE_CRITICAL: f64 = 34.52817897487089
+
+const POIS_KNUTH_BOUNDS: Inline[u64, 7] =[1, 2, 3, 4, 5, 6, 7]
+
+const POIS_KNUTH_MASS: Inline[f64, 8] =[0.0915781944436709, 0.14652511110987348, 0.1953668148131646,
+    0.19536681481316442, 0.15629345185053178, 0.10419563456702119, 0.059540362609726394,
+    0.05113361579284725]
+
+const POIS_KNUTH_CRITICAL: f64 = 24.321886347856854
+
+const POIS_PTRS_BOUNDS: Inline[u64, 15] =[85, 89, 91, 93, 95, 97, 98, 100, 101, 103, 105, 107, 109,
+    112, 116]
+
+const POIS_PTRS_MASS: Inline[f64, 16] =[0.07075045599036481, 0.07559571870836793,
+    0.05255426838459859, 0.062067058040941925, 0.07022423291103325, 0.07618608403534205,
+    0.03946238684105563, 0.07972199361829435, 0.03946633347440309, 0.07625800204934152,
+    0.07052134836479829, 0.06278377845139915, 0.053848441221954646, 0.0633644774481148,
+    0.05497993119699829, 0.05221548926299169]
+
+const POIS_PTRS_CRITICAL: f64 = 37.69729821835383
+
+// Pool adjacent integer outcomes to give every cell expected count >= 5.
+fn discrete_fit(seed: u64, n: u64) -> Result[(), String] {
+    let b_small = result.unwrap(binomial_new(16, 0.1))
+    let b_large = result.unwrap(binomial_new(100, 0.7))
+    let p_small = result.unwrap(poisson_new(4.0))
+    let p_large = result.unwrap(poisson_new(100.0))
+    let mut rng = std.rand.new(183, seed)
+    let size: f64 = float.from_int(n)
+    {
+        let mut seen: Inline[u64, 6] =[0; 6]
+        for j in 0u64 .. n {
+            let k = binomial_sample(b_small, mut rng)
+            let mut bin_idx: u64 = 0
+            while bin_idx < 5 && k > BIN_INV_BOUNDS[bin_idx] {
+                bin_idx += 1
+            }
+            seen[bin_idx] += 1
+        }
+        let mut statistic: f64 = 0.0
+        for k in 0u64 .. 6 {
+            let expected = BIN_INV_MASS[k] * size
+            let actual: f64 = float.from_int(seen[k])
+            let delta = actual - expected
+            statistic += delta * delta / expected
+        }
+        if !float.lt(statistic, BIN_INV_CRITICAL) {
+            let mut message = string.from("BIN_INV chi-square exceeded on seed ")
+            string.push_u64(mut message, seed)
+            return Error(take message)
+        }
+    }
+    {
+        let mut seen: Inline[u64, 14] =[0; 14]
+        for j in 0u64 .. n {
+            let k = binomial_sample(b_large, mut rng)
+            let mut bin_idx: u64 = 0
+            while bin_idx < 13 && k > BIN_BTPE_BOUNDS[bin_idx] {
+                bin_idx += 1
+            }
+            seen[bin_idx] += 1
+        }
+        let mut statistic: f64 = 0.0
+        for k in 0u64 .. 14 {
+            let expected = BIN_BTPE_MASS[k] * size
+            let actual: f64 = float.from_int(seen[k])
+            let delta = actual - expected
+            statistic += delta * delta / expected
+        }
+        if !float.lt(statistic, BIN_BTPE_CRITICAL) {
+            let mut message = string.from("BIN_BTPE chi-square exceeded on seed ")
+            string.push_u64(mut message, seed)
+            return Error(take message)
+        }
+    }
+    {
+        let mut seen: Inline[u64, 8] =[0; 8]
+        for j in 0u64 .. n {
+            let k = poisson_sample(p_small, mut rng)
+            let mut bin_idx: u64 = 0
+            while bin_idx < 7 && k > POIS_KNUTH_BOUNDS[bin_idx] {
+                bin_idx += 1
+            }
+            seen[bin_idx] += 1
+        }
+        let mut statistic: f64 = 0.0
+        for k in 0u64 .. 8 {
+            let expected = POIS_KNUTH_MASS[k] * size
+            let actual: f64 = float.from_int(seen[k])
+            let delta = actual - expected
+            statistic += delta * delta / expected
+        }
+        if !float.lt(statistic, POIS_KNUTH_CRITICAL) {
+            let mut message = string.from("POIS_KNUTH chi-square exceeded on seed ")
+            string.push_u64(mut message, seed)
+            return Error(take message)
+        }
+    }
+    {
+        let mut seen: Inline[u64, 16] =[0; 16]
+        for j in 0u64 .. n {
+            let k = poisson_sample(p_large, mut rng)
+            let mut bin_idx: u64 = 0
+            while bin_idx < 15 && k > POIS_PTRS_BOUNDS[bin_idx] {
+                bin_idx += 1
+            }
+            seen[bin_idx] += 1
+        }
+        let mut statistic: f64 = 0.0
+        for k in 0u64 .. 16 {
+            let expected = POIS_PTRS_MASS[k] * size
+            let actual: f64 = float.from_int(seen[k])
+            let delta = actual - expected
+            statistic += delta * delta / expected
+        }
+        if !float.lt(statistic, POIS_PTRS_CRITICAL) {
+            let mut message = string.from("POIS_PTRS chi-square exceeded on seed ")
+            string.push_u64(mut message, seed)
+            return Error(take message)
+        }
+    }
+    Ok(())
+}

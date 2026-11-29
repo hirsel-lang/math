@@ -1,0 +1,15 @@
+/// bug: Treating a Vec4 as a Vec3 drops the fourth coordinate from normalization.
+/// oracle: (1,2,2,4) has length 5 and normalizes to (0.2,0.4,0.4,0.8).
+@test
+pub fn normalize_uses_all_four_coordinates() -> Result[(), String] {
+    let Some(unit) = try_normalize(new(1.0, 2.0, 2.0, 4.0)) else {
+        return Error("finite nonzero Vec4 must normalize")
+    }
+    if !eq(unit, new(0.2, 0.4, 0.4, 0.8)) {
+        return Error("normalized fourth coordinate")
+    }
+    if let Some(_) = try_normalize(zero()) {
+        return Error("zero cannot be normalized")
+    }
+    Ok(())
+}

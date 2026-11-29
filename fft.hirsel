@@ -1,0 +1,255 @@
+pub type Error = Empty | TooLarge
+
+type Split: shareable + send {
+    re: List[f64],
+    im: List[f64],
+}
+
+pub opaque type Plan: send {
+    n: u64,
+    m: u64,
+    twiddles: Split,
+    chirp: Split,
+    kernel: Split,
+    half_kernel: Split,
+    work: Split,
+    signal: Split,
+}
+
+fn make_split(n: u64) -> Split {
+    let mut re: List[f64] = list.with_capacity_aligned(n, 64)
+    let mut im: List[f64] = list.with_capacity_aligned(n, 64)
+    list.fill(mut re, n, 0.0)
+    list.fill(mut im, n, 0.0)
+    Split(re: take re, im: take im)
+}
+
+fn power_of_two(n: u64) -> bool {
+    n != 0 && (n & (n - 1)) == 0
+}
+
+fn convolution_size(n: u64) -> Option[u64] {
+    let Some(double) = int.checked_mul(n, 2) else {
+        return None
+    }
+    let needed = double - 1
+    let mut m: u64 = 1
+    while m < needed {
+        let Some(next) = int.checked_mul(m, 2) else {
+            return None
+        }
+        m = next
+    }
+    Some(m)
+}
+
+/// Exact logical allocation for plan(n). Empty has no allocation.
+pub fn plan_bytes(n: u64) -> Option[u64] {
+    if n == 0 {
+        return Some(0)
+    }
+    if power_of_two(n) {
+        return int.checked_add(int.checked_mul(n, 16)?, (n / 2) * 16)
+    }
+    let m = convolution_size(n)?
+    if n % 2 == 0 {
+        let base = int.checked_add(int.checked_mul(n, 24)?, int.checked_mul(m, 40)?)?
+        return int.checked_add(base, int.checked_mul(m / 4 + 1, 16)?)
+    }
+    int.checked_add(int.checked_mul(n, 32)?, int.checked_mul(m, 40)?)
+}
+
+pub fn plan(n: u64) -> Result[Plan, Error] {
+    if n == 0 {
+        return Error(Empty)
+    }
+    if let None = plan_bytes(n) {
+        return Error(TooLarge)
+    }
+    if power_of_two(n) {
+        return Ok(Plan(n: n, m: n, twiddles: twiddle_table(n), chirp: make_split(0),
+            kernel: make_split(0), half_kernel: make_split(0), work: make_split(0),
+            signal: make_split(n)))
+    }
+    let m = option.unwrap(convolution_size(n))
+    let roots = twiddle_table(m)
+    let mut chirp = make_split(n)
+    let mut kernel = make_split(m)
+    kernel.re[0] = 1.0
+    chirp.re[0] = 1.0
+    let mut square: u64 = 0
+    let denominator: f64 = float.from_int(n)
+    for j in 1u64 .. n {
+        square = (square + 2 * j - 1) % (2 * n)
+        let numerator: f64 = float.from_int(square)
+        let (s, c) = std.float.sin_cos(math.PI * (numerator / denominator))
+        chirp.re[j] = c
+        chirp.im[j] = -s
+        kernel.re[j] = c
+        kernel.im[j] = s
+        kernel.re[m - j] = c
+        kernel.im[m - j] = s
+    }
+    radix_forward(roots, m, m, mut kernel.re, mut kernel.im)
+    let mut work = make_split(m)
+    let half_kernel = if n % 2 == 0 {
+        make_half_kernel(roots, chirp, n, m, mut work)
+    } else {
+        make_split(0)
+    }
+    let signal_size = if n % 2 == 0 {
+        n / 2
+    } else {
+        n
+    }
+    Ok(Plan(n: n, m: m, twiddles: take roots, chirp: take chirp, kernel: take kernel,
+        half_kernel: take half_kernel, work: take work, signal: make_split(signal_size)))
+}
+
+pub fn len(p: Plan) -> u64 {
+    p.n
+}
+
+fn check_lengths(n: u64, real: List[f64], imag: List[f64]) {
+    if list.len(real) != n || list.len(imag) != n {
+        fail("FFT length mismatch")
+    }
+}
+
+pub fn forward(mut p: Plan, mut re: List[f64], mut im: List[f64]) {
+    check_lengths(p.n, re, im)
+    transform(p.twiddles, p.chirp, p.kernel, mut p.work, p.n, p.m, mut re, mut im)
+}
+
+pub fn inverse(mut p: Plan, mut re: List[f64], mut im: List[f64]) {
+    check_lengths(p.n, re, im)
+    negate(p.n, mut im)
+    transform(p.twiddles, p.chirp, p.kernel, mut p.work, p.n, p.m, mut re, mut im)
+    scale_inverse(p.n, mut re, mut im)
+}
+
+fn negate(n: u64, mut im: List[f64]) {
+    for j in 0u64 .. n {
+        im[j] = -im[j]
+    }
+}
+
+fn scale_inverse(n: u64, mut re: List[f64], mut im: List[f64]) {
+    let size: f64 = float.from_int(n)
+    let factor = 1.0 / size
+    for j in 0u64 .. n {
+        re[j] *= factor
+        im[j] *= -factor
+    }
+}
+
+fn transform(roots: Split, chirp: Split, kernel: Split, mut work: Split, n: u64, m: u64,
+    mut re: List[f64], mut im: List[f64]) {
+    if n == m {
+        radix_forward(roots, m, n, mut re, mut im)
+    } else {
+        bluestein_forward(roots, m, chirp, kernel, mut work, n, m, false, mut re, mut im)
+    }
+}
+
+/// Outputs the n/2 + 1 non-negative frequency bins of the real signal.
+pub fn rfft(mut p: Plan, x: List[f64], mut re: List[f64], mut im: List[f64]) {
+    let n = p.n
+    let half = n / 2
+    check_lengths(half + 1, re, im)
+    if list.len(x) != n {
+        fail("real FFT input length mismatch")
+    }
+    if n % 2 == 0 {
+        for k in 0u64 .. half {
+            p.signal.re[k] = x[2 * k]
+            p.signal.im[k] = x[2 * k + 1]
+        }
+        real_half_forward(mut p)
+        re[0] = p.signal.re[0] + p.signal.im[0]
+        re[half] = p.signal.re[0] - p.signal.im[0]
+        im[0] = 0.0
+        im[half] = 0.0
+        for k in 1u64 .. half {
+            let ar = p.signal.re[k]
+            let ai = p.signal.im[k]
+            let br = p.signal.re[half - k]
+            let bi = -p.signal.im[half - k]
+            let (wr, wi) = real_root(p, k)
+            let (or_, oi) = complex_mul((ai - bi) * 0.5, (br - ar) * 0.5, wr, wi)
+            re[k] = (ar + br) * 0.5 + or_
+            im[k] = (ai + bi) * 0.5 + oi
+        }
+        return
+    }
+    list.copy_from_slice(mut p.signal.re, 0, x)
+    list.fill_slice(mut p.signal.im, 0, n, 0.0)
+    transform(p.twiddles, p.chirp, p.kernel, mut p.work, n, p.m, mut p.signal.re, mut p.signal.im)
+    list.copy_from_slice(mut re, 0, list.slice(p.signal.re, 0, half + 1))
+    list.copy_from_slice(mut im, 0, list.slice(p.signal.im, 0, half + 1))
+    im[0] = 0.0
+}
+
+pub fn irfft(mut p: Plan, re: List[f64], im: List[f64], mut x: List[f64]) {
+    let n = p.n
+    let half = n / 2
+    check_lengths(half + 1, re, im)
+    if list.len(x) != n {
+        fail("real inverse FFT output length mismatch")
+    }
+    if n % 2 == 0 {
+        p.signal.re[0] = (re[0] + re[half]) * 0.5
+        p.signal.im[0] = (re[0] - re[half]) * 0.5
+        for k in 1u64 .. half {
+            let ar = re[k]
+            let ai = im[k]
+            let br = re[half - k]
+            let bi = -im[half - k]
+            let (wr, wi) = real_root(p, k)
+            let (or_, oi) = complex_mul((ar - br) * 0.5, (ai - bi) * 0.5, wr, -wi)
+            p.signal.re[k] = (ar + br) * 0.5 - oi
+            p.signal.im[k] = (ai + bi) * 0.5 + or_
+        }
+        negate(half, mut p.signal.im)
+        real_half_forward(mut p)
+        scale_inverse(half, mut p.signal.re, mut p.signal.im)
+        for k in 0u64 .. half {
+            x[2 * k] = p.signal.re[k]
+            x[2 * k + 1] = p.signal.im[k]
+        }
+        return
+    }
+    p.signal.re[0] = re[0]
+    p.signal.im[0] = 0.0
+    for k in 1u64 .. half + 1 {
+        p.signal.re[k] = re[k]
+        p.signal.im[k] = -im[k]
+        p.signal.re[n - k] = re[k]
+        p.signal.im[n - k] = im[k]
+    }
+    transform(p.twiddles, p.chirp, p.kernel, mut p.work, n, p.m, mut p.signal.re, mut p.signal.im)
+    let size: f64 = float.from_int(n)
+    let factor = 1.0 / size
+    for k in 0u64 .. n {
+        x[k] = p.signal.re[k] * factor
+    }
+}
+
+fn real_root(p: Plan, k: u64) -> (f64, f64) {
+    if p.n == p.m {
+        return (p.twiddles.re[k], p.twiddles.im[k])
+    }
+    let numerator: f64 = float.from_int(k)
+    let denominator: f64 = float.from_int(p.n)
+    let (s, c) = std.float.sin_cos(math.TAU * (numerator / denominator))
+    (c, -s)
+}
+
+fn real_half_forward(mut p: Plan) {
+    if p.n == p.m {
+        radix_forward(p.twiddles, p.n, p.n / 2, mut p.signal.re, mut p.signal.im)
+    } else {
+        bluestein_forward(p.twiddles, p.m, p.chirp, p.half_kernel, mut p.work, p.n / 2, p.m / 2,
+            true, mut p.signal.re, mut p.signal.im)
+    }
+}

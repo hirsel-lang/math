@@ -1,0 +1,14 @@
+/// bug: Swapping the two off-diagonal inverse entries solves the transposed system.
+/// oracle: Columns (2,3) and (1,4) map (4,1) to (9,16).
+@test
+pub fn inverse_solves_a_nonsymmetric_system() -> Result[(), String] {
+    let m = from_cols(vec2.new(2.0, 3.0), vec2.new(1.0, 4.0))
+    let Some(inv) = inverse(m) else {
+        return Error("determinant five")
+    }
+    let x = mul_vec(inv, vec2.new(9.0, 16.0))
+    if !vec2.near(x, vec2.new(4.0, 1.0), 3.552713678800501e-15) {
+        return Error("2x2 inverse off-diagonals")
+    }
+    Ok(())
+}

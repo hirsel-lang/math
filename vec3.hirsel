@@ -1,0 +1,129 @@
+pub fn new(x: f64, y: f64, z: f64) -> math.Vec3 {
+    math.Vec3(x: x, y: y, z: z)
+}
+
+pub fn splat(s: f64) -> math.Vec3 {
+    new(s, s, s)
+}
+
+pub fn zero() -> math.Vec3 {
+    splat(0.0)
+}
+
+pub fn add(a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    new(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+
+pub fn sub(a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    new(a.x - b.x, a.y - b.y, a.z - b.z)
+}
+
+pub fn mul(a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    new(a.x * b.x, a.y * b.y, a.z * b.z)
+}
+
+pub fn div(a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    new(a.x / b.x, a.y / b.y, a.z / b.z)
+}
+
+pub fn scale(a: math.Vec3, s: f64) -> math.Vec3 {
+    new(a.x * s, a.y * s, a.z * s)
+}
+
+pub fn neg(a: math.Vec3) -> math.Vec3 {
+    new(-a.x, -a.y, -a.z)
+}
+
+pub fn dot(a: math.Vec3, b: math.Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+pub fn length_squared(a: math.Vec3) -> f64 {
+    dot(a, a)
+}
+
+pub fn length(a: math.Vec3) -> f64 {
+    float.sqrt(length_squared(a))
+}
+
+pub fn distance(a: math.Vec3, b: math.Vec3) -> f64 {
+    length(sub(a, b))
+}
+
+pub fn normalize(a: math.Vec3) -> math.Vec3 {
+    div(a, splat(length(a)))
+}
+
+pub fn try_normalize(a: math.Vec3) -> Option[math.Vec3] {
+    let size = length(a)
+    if float.gt(size, 0.0) && std.float.is_finite(size) {
+        Some(div(a, splat(size)))
+    } else {
+        None
+    }
+}
+
+pub fn lerp(a: math.Vec3, b: math.Vec3, t: f64) -> math.Vec3 {
+    add(a, scale(sub(b, a), t))
+}
+
+pub fn min(a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    new(min_component(a.x, b.x), min_component(a.y, b.y), min_component(a.z, b.z))
+}
+
+fn min_component(a: f64, b: f64) -> f64 {
+    if !float.eq(a, a) || float.lt(a, b) {
+        a
+    } else {
+        b
+    }
+}
+
+pub fn max(a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    new(max_component(a.x, b.x), max_component(a.y, b.y), max_component(a.z, b.z))
+}
+
+fn max_component(a: f64, b: f64) -> f64 {
+    if !float.eq(a, a) || float.gt(a, b) {
+        a
+    } else {
+        b
+    }
+}
+
+pub fn abs(a: math.Vec3) -> math.Vec3 {
+    new(float.abs(a.x), float.abs(a.y), float.abs(a.z))
+}
+
+pub fn clamp(a: math.Vec3, lo: math.Vec3, hi: math.Vec3) -> math.Vec3 {
+    min(max(a, lo), hi)
+}
+
+pub fn eq(a: math.Vec3, b: math.Vec3) -> bool {
+    float.eq(a.x, b.x) && float.eq(a.y, b.y) && float.eq(a.z, b.z)
+}
+
+pub fn near(a: math.Vec3, b: math.Vec3, tol: f64) -> bool {
+    float.le(float.abs(a.x - b.x), tol) && float.le(float.abs(a.y - b.y), tol) && float.le(
+        float.abs(a.z - b.z), tol)
+}
+
+pub fn is_finite(a: math.Vec3) -> bool {
+    std.float.is_finite(a.x) && std.float.is_finite(a.y) && std.float.is_finite(a.z)
+}
+
+pub fn cross(a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+pub fn project_onto(a: math.Vec3, b: math.Vec3) -> math.Vec3 {
+    scale(b, dot(a, b) / length_squared(b))
+}
+
+pub fn reflect(a: math.Vec3, normal: math.Vec3) -> math.Vec3 {
+    sub(a, scale(normal, 2.0 * dot(a, normal)))
+}
+
+pub fn angle_between(a: math.Vec3, b: math.Vec3) -> f64 {
+    quat.angle_between(a, b)
+}

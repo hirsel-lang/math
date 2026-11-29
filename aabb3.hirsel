@@ -1,0 +1,142 @@
+pub fn from_min_max(lo: math.Vec3, hi: math.Vec3) -> math.Aabb3 {
+    if !ordered(lo, hi) {
+        fail("invalid box bounds")
+    }
+    math.Aabb3(min: lo, max: hi)
+}
+
+fn ordered(lo: math.Vec3, hi: math.Vec3) -> bool {
+    float.le(lo.x, hi.x) && float.le(lo.y, hi.y) && float.le(lo.z, hi.z)
+}
+
+pub fn from_points(points: List[math.Vec3]) -> Option[math.Aabb3] {
+    let n = list.len(points)
+    if n == 0 {
+        return None
+    }
+    let mut lo = points[0]
+    let mut hi = points[0]
+    for i in 1u64 .. n {
+        lo = vec3.min(lo, points[i])
+        hi = vec3.max(hi, points[i])
+    }
+    Some(from_min_max(lo, hi))
+}
+
+pub fn center(b: math.Aabb3) -> math.Vec3 {
+    vec3.add(vec3.scale(b.min, 0.5), vec3.scale(b.max, 0.5))
+}
+
+pub fn half_extents(b: math.Aabb3) -> math.Vec3 {
+    vec3.sub(vec3.scale(b.max, 0.5), vec3.scale(b.min, 0.5))
+}
+
+pub fn size(b: math.Aabb3) -> math.Vec3 {
+    vec3.sub(b.max, b.min)
+}
+
+pub fn contains_point(b: math.Aabb3, p: math.Vec3) -> bool {
+    ordered(b.min, p) && ordered(p, b.max)
+}
+
+pub fn contains(a: math.Aabb3, b: math.Aabb3) -> bool {
+    ordered(a.min, b.min) && ordered(b.max, a.max)
+}
+
+pub fn intersects(a: math.Aabb3, b: math.Aabb3) -> bool {
+    ordered(a.min, b.max) && ordered(b.min, a.max)
+}
+
+pub fn union(a: math.Aabb3, b: math.Aabb3) -> math.Aabb3 {
+    from_min_max(vec3.min(a.min, b.min), vec3.max(a.max, b.max))
+}
+
+pub fn intersection(a: math.Aabb3, b: math.Aabb3) -> Option[math.Aabb3] {
+    let lo = vec3.max(a.min, b.min)
+    let hi = vec3.min(a.max, b.max)
+    if ordered(lo, hi) {
+        Some(math.Aabb3(min: lo, max: hi))
+    } else {
+        None
+    }
+}
+
+pub fn expand(b: math.Aabb3, p: math.Vec3) -> math.Aabb3 {
+    from_min_max(vec3.min(b.min, p), vec3.max(b.max, p))
+}
+
+pub fn eq(a: math.Aabb3, b: math.Aabb3) -> bool {
+    vec3.eq(a.min, b.min) && vec3.eq(a.max, b.max)
+}
+
+pub fn near(a: math.Aabb3, b: math.Aabb3, tol: f64) -> bool {
+    vec3.near(a.min, b.min, tol) && vec3.near(a.max, b.max, tol)
+}
+
+fn projected_interval(b: math.Aabb3, coefficients: math.Vec3, translation: f64) -> (f64, f64) {
+    let a = vec3.mul(coefficients, b.min)
+    let c = vec3.mul(coefficients, b.max)
+    let lo = vec3.min(a, c)
+    let hi = vec3.max(a, c)
+    (translation + lo.x + lo.y + lo.z, translation + hi.x + hi.y + hi.z)
+}
+
+/// Tight bounds under an affine transform.
+pub fn transform(b: math.Aabb3, m: math.Mat4) -> math.Aabb3 {
+    let (x_lo, x_hi) = projected_interval(b, vec3.new(m.x.x, m.y.x, m.z.x), m.w.x)
+    let (y_lo, y_hi) = projected_interval(b, vec3.new(m.x.y, m.y.y, m.z.y), m.w.y)
+    let (z_lo, z_hi) = projected_interval(b, vec3.new(m.x.z, m.y.z, m.z.z), m.w.z)
+    from_min_max(vec3.new(x_lo, y_lo, z_lo), vec3.new(x_hi, y_hi, z_hi))
+}
+
+pub fn closest_point(b: math.Aabb3, p: math.Vec3) -> math.Vec3 {
+    vec3.clamp(p, b.min, b.max)
+}
+
+fn slab(lo: f64, hi: f64, origin: f64, inv: f64, enter: f64, leave: f64) -> Option[(f64, f64)] {
+    if !float.eq(inv, inv) || !std.float.is_finite(origin) {
+        return None
+    }
+    if !std.float.is_finite(inv) {
+        return if float.le(lo, origin) && float.le(origin, hi) {
+            Some((enter, leave))
+        } else {
+            None
+        }
+    }
+    let t0 = (lo - origin) * inv
+    let t1 = (hi - origin) * inv
+    let (a, b) = if float.lt(inv, 0.0) {
+        (t1, t0)
+    } else {
+        (t0, t1)
+    }
+    let start = if float.lt(enter, a) {
+        a
+    } else {
+        enter
+    }
+    let end = if float.lt(b, leave) {
+        b
+    } else {
+        leave
+    }
+    if float.le(start, end) {
+        Some((start, end))
+    } else {
+        None
+    }
+}
+
+/// Intersects a ray at t >= 0. An infinite inverse component denotes a parallel axis.
+pub fn ray_hit(b: math.Aabb3, origin: math.Vec3, inv_dir: math.Vec3) -> Option[(f64, f64)] {
+    let inf = float.from_bits64(0x7ff0000000000000)
+    let Some((x_enter, x_leave)) = slab(b.min.x, b.max.x, origin.x, inv_dir.x, 0.0, inf) else {
+        return None
+    }
+    let Some((y_enter, y_leave)) = slab(b.min.y, b.max.y, origin.y, inv_dir.y, x_enter,
+        x_leave) else {
+        return None
+    }
+    slab(b.min.z, b.max.z, origin.z, inv_dir.z, y_enter, y_leave)
+}

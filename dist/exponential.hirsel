@@ -1,0 +1,60 @@
+pub opaque type Exponential {
+    rate: f64
+}
+
+pub fn exponential_new(rate: f64) -> Result[Exponential, ParamError] {
+    if !std.float.is_finite(rate) {
+        return Error(NotFinite)
+    }
+    if !float.gt(rate, 0.0) {
+        return Error(OutOfRange)
+    }
+    Ok(Exponential(rate: rate))
+}
+
+pub fn exponential_pdf(d: Exponential, x: f64) -> f64 {
+    if float.lt(x, 0.0) {
+        0.0
+    } else {
+        d.rate * std.float.exp(-d.rate * x)
+    }
+}
+
+pub fn exponential_cdf(d: Exponential, x: f64) -> f64 {
+    if float.le(x, 0.0) {
+        0.0
+    } else {
+        -expm1(-d.rate * x)
+    }
+}
+
+pub fn exponential_sf(d: Exponential, x: f64) -> f64 {
+    if float.le(x, 0.0) {
+        1.0
+    } else {
+        std.float.exp(-d.rate * x)
+    }
+}
+
+pub fn exponential_quantile(d: Exponential, p: f64) -> f64 {
+    if !is_probability(p) {
+        return nan()
+    }
+    if float.eq(p, 0.0) {
+        return 0.0
+    }
+    -ln1p(-p) / d.rate
+}
+
+pub fn exponential_sample(d: Exponential, mut rng: std.rand.Pcg) -> f64 {
+    exponential_quantile(d, std.rand.float64(mut rng))
+}
+
+pub fn exponential_mean(d: Exponential) -> f64 {
+    1.0 / d.rate
+}
+
+pub fn exponential_variance(d: Exponential) -> f64 {
+    let reciprocal = exponential_mean(d)
+    reciprocal * reciprocal
+}

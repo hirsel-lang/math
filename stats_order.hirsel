@@ -1,0 +1,213 @@
+fn has_nan(xs: List[f64]) -> bool {
+    for i in 0u64 .. list.len(xs) {
+        let value = xs[i]
+        if !float.eq(value, value) {
+            return true
+        }
+    }
+    false
+}
+
+fn sift_down(mut xs: List[f64], offset: u64, start: u64, size: u64) {
+    let mut parent = start
+    while parent < size / 2 {
+        let left = 2 * parent + 1
+        let right = left + 1
+        let child = if right < size && float.lt(xs[offset + left], xs[offset + right]) {
+            right
+        } else {
+            left
+        }
+        if !float.lt(xs[offset + parent], xs[offset + child]) {
+            break
+        }
+        list.swap(mut xs, offset + parent, offset + child)
+        parent = child
+    }
+}
+
+fn heap_sort(mut xs: List[f64], offset: u64, size_total: u64) {
+    let mut start = size_total / 2
+    while start > 0 {
+        start -= 1
+        sift_down(mut xs, offset, start, size_total)
+    }
+    let mut size = size_total
+    while size > 1 {
+        size -= 1
+        list.swap(mut xs, offset, offset + size)
+        sift_down(mut xs, offset, 0, size)
+    }
+}
+
+// Three-way partition handles duplicates in one pass. Heap sort bounds the
+// work when repeated bad pivots exhaust the partition budget.
+fn select_finite(mut xs: List[f64], k: u64) -> f64 {
+    let mut lo: u64 = 0
+    let mut hi = list.len(xs)
+    let mut depth = 2 * option.unwrap(int.ilog2(hi))
+    while hi - lo > 1 {
+        if depth == 0 {
+            heap_sort(mut xs, lo, hi - lo)
+            break
+        }
+        depth -= 1
+        let a = xs[lo]
+        let b = xs[lo + (hi - lo) / 2]
+        let c = xs[hi - 1]
+        let pivot = max_value(min_value(a, c), min_value(max_value(a, c), b))
+        let mut low_end = lo
+        let mut high_start = hi
+        let mut i = lo
+        while i < high_start {
+            if float.lt(xs[i], pivot) {
+                list.swap(mut xs, i, low_end)
+                low_end += 1
+                i += 1
+            } else if float.gt(xs[i], pivot) {
+                high_start -= 1
+                list.swap(mut xs, i, high_start)
+            } else {
+                i += 1
+            }
+        }
+        if k < low_end {
+            hi = low_end
+        } else if k >= high_start {
+            lo = high_start
+        } else {
+            break
+        }
+    }
+    xs[k]
+}
+
+pub fn select(mut xs: List[f64], k: u64) -> f64 {
+    if k >= list.len(xs) {
+        fail("selection index out of range")
+    }
+    if has_nan(xs) {
+        nan()
+    } else {
+        select_finite(mut xs, k)
+    }
+}
+
+fn position(n: u64, q: f64) -> (u64, f64) {
+    if n == 0 || !float.le(0.0, q) || !float.le(q, 1.0) {
+        fail("quantile needs data and a probability in [0, 1]")
+    }
+    if float.eq(q, 1.0) {
+        return (n - 1, 0.0)
+    }
+    let end: f64 = float.from_int(n - 1)
+    let at = q * end
+    let index: u64 = result.unwrap(float.to_int(at))
+    if index >= n - 1 {
+        return (n - 1, 0.0)
+    }
+    (index, at - float.floor(at))
+}
+
+fn interpolate(a: f64, b: f64, t: f64) -> f64 {
+    if float.eq(a, b) {
+        return a
+    }
+    if !std.float.is_finite(a) || !std.float.is_finite(b) || float.lt(a, 0.0) != float.lt(b, 0.0) {
+        return (1.0 - t) * a + t * b
+    }
+    a + t * (b - a)
+}
+
+pub fn quantile(mut xs: List[f64], q: f64) -> f64 {
+    let n = list.len(xs)
+    let (k, fraction) = position(n, q)
+    if has_nan(xs) {
+        return nan()
+    }
+    let lower = select_finite(mut xs, k)
+    if float.eq(fraction, 0.0) {
+        return lower
+    }
+    let mut upper = xs[k + 1]
+    for j in k + 2 .. n {
+        upper = min_value(upper, xs[j])
+    }
+    interpolate(lower, upper, fraction)
+}
+
+pub fn median(mut xs: List[f64]) -> f64 {
+    quantile(mut xs, 0.5)
+}
+
+/// Hyndman–Fan type 7. xs must be in ascending order.
+pub fn quantile_sorted(xs: List[f64], q: f64) -> f64 {
+    let (k, fraction) = position(list.len(xs), q)
+    if has_nan(xs) {
+        return nan()
+    }
+    if float.eq(fraction, 0.0) {
+        return xs[k]
+    }
+    interpolate(xs[k], xs[k + 1], fraction)
+}
+
+type RankItem {
+    value: f64,
+    index: u64
+}
+
+fn rank_order(a: RankItem, b: RankItem) -> Order {
+    float.total_order(a.value, b.value)
+}
+
+fn ranks(xs: List[f64]) -> List[f64] {
+    let n = list.len(xs)
+    let mut sorted: List[RankItem] = list.with_capacity(n)
+    for i in 0u64 .. n {
+        list.push(mut sorted, RankItem(value: xs[i], index: i))
+    }
+    list.sort_stable(mut sorted, rank_order)
+    let mut out: List[f64] = list.with_capacity(n)
+    list.fill(mut out, n, 0.0)
+    let mut lo: u64 = 0
+    while lo < n {
+        let mut hi = lo + 1
+        while hi < n && float.eq(sorted[lo].value, sorted[hi].value) {
+            hi += 1
+        }
+        let first: f64 = float.from_int(lo)
+        let last: f64 = float.from_int(hi - 1)
+        let average = (first + last) * 0.5
+        for j in lo .. hi {
+            out[sorted[j].index] = average
+        }
+        lo = hi
+    }
+    take out
+}
+
+/// Logical allocation bound for the two rank arrays and sorting scratch.
+pub fn spearman_bytes(n: u64) -> u64 {
+    let Some(admission) = int.checked_mul(n, 80) else {
+        fail("Spearman byte count overflows")
+    }
+    admission
+}
+
+pub fn spearman(x: List[f64], y: List[f64]) -> f64 {
+    let n = list.len(x)
+    if list.len(y) != n {
+        fail("Spearman length mismatch")
+    }
+    if has_nan(x) || has_nan(y) {
+        return nan()
+    }
+    let x_rank = ranks(x)
+    let y_rank = ranks(y)
+    let mut p = pair()
+    for i in 0u64 .. n {
+        push_pair(mut p, x_rank[i], y_rank[i])
+    }
+    pearson(p)
+}

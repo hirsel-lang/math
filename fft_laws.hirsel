@@ -1,0 +1,257 @@
+fn signal(n: u64, seed: u64) -> Split {
+    let mut state = std.rand.new(49, seed)
+    let mut x = make_split(n)
+    for j in 0u64 .. n {
+        x.re[j] = 2.0 * std.rand.float64(mut state) - 1.0
+        x.im[j] = 2.0 * std.rand.float64(mut state) - 1.0
+    }
+    take x
+}
+
+fn near(actual: f64, expected: f64, tolerance: f64) -> bool {
+    float.le(float.abs(actual - expected), tolerance)
+}
+
+fn check_dft(n: u64) -> Result[(), String] {
+    let mut p = result.unwrap(plan(n))
+    let input = signal(n, n)
+    let mut output: Split = clone(input)
+    forward(mut p, mut output.re, mut output.im)
+    let size: f64 = float.from_int(n)
+    let tolerance = 7.105427357601002e-15 * size
+    for k in 0u64 .. n {
+        let mut real: f64 = 0.0
+        let mut imag: f64 = 0.0
+        for j in 0u64 .. n {
+            let phase: f64 = float.from_int((k * j) % n)
+            let (s, c) = std.float.sin_cos(-math.TAU * phase / size)
+            real += input.re[j] * c - input.im[j] * s
+            imag += input.re[j] * s + input.im[j] * c
+        }
+        if !near(output.re[k], real, tolerance) || !near(output.im[k], imag, tolerance) {
+            return Error("FFT disagrees with the quadratic DFT")
+        }
+    }
+    Ok(())
+}
+
+/// bug: Bit reversal, stage order, twiddle indexing or Bluestein chirp sign shifts the result.
+/// oracle: RustFFT accuracy test structure and a direct O(n^2) DFT from its definition.
+@test
+pub fn matches_naive_dft() -> Result[(), String] {
+    for n in 1u64 .. 131 {
+        check_dft(n)?
+    }
+    for n in[1009u64, 1024u64, 1536u64] {
+        check_dft(n)?
+    }
+    Ok(())
+}
+
+/// bug: Forgetting 1/n or conjugating the wrong side changes the inverse.
+/// oracle: A forward-and-inverse transform preserves every original sample.
+@test
+pub fn inverse_round_trips() -> Result[(), String] {
+    for n in[1u64, 2u64, 3u64, 6u64, 8u64, 63u64, 64u64, 129u64, 1009u64, 1024u64, 1536u64] {
+        let mut p = result.unwrap(plan(n))
+        let a = signal(n, 41)
+        let mut b: Split = clone(a)
+        forward(mut p, mut b.re, mut b.im)
+        inverse(mut p, mut b.re, mut b.im)
+        let bits: f64 = float.from_int(option.unwrap(int.ilog2(n)) + 1)
+        let tolerance = 3.552713678800501e-15 * bits
+        for k in 0u64 .. n {
+            if !near(b.re[k], a.re[k], tolerance) || !near(b.im[k], a.im[k], tolerance) {
+                return Error("complex FFT roundtrip")
+            }
+        }
+    }
+    Ok(())
+}
+
+fn energy(x: Split) -> f64 {
+    let mut value: f64 = 0.0
+    for k in 0u64 .. list.len(x.re) {
+        value += x.re[k] * x.re[k] + x.im[k] * x.im[k]
+    }
+    value
+}
+
+/// bug: The wrong scaling can preserve relative frequency magnitudes while changing total energy.
+/// oracle: Parseval scales frequency energy by 1/n under the forward convention.
+@test
+pub fn parseval() -> Result[(), String] {
+    for n in[7u64, 32u64, 211u64, 512u64] {
+        let mut p = result.unwrap(plan(n))
+        let mut x = signal(n, 92)
+        let initial = energy(x)
+        forward(mut p, mut x.re, mut x.im)
+        let size: f64 = float.from_int(n)
+        if !near(energy(x) / size, initial, 5.684341886080802e-14 * initial) {
+            return Error("Parseval energy")
+        }
+    }
+    Ok(())
+}
+
+/// bug: Conjugating the forward exponent moves the tone to a negative frequency.
+/// oracle: A unit impulse is all ones, and [1,i,-1,-i] has exactly one bin at +1.
+@test
+pub fn impulse_and_single_tone() -> Result[(), String] {
+    let mut p = result.unwrap(plan(4))
+    let mut x = make_split(4)
+    x.re[0] = 1.0
+    forward(mut p, mut x.re, mut x.im)
+    for k in 0u64 .. 4 {
+        if !float.eq(x.re[k], 1.0) || !float.eq(x.im[k], 0.0) {
+            return Error("unit impulse spectrum")
+        }
+    }
+    x.re[0] = 1.0
+    x.re[1] = 0.0
+    x.re[2] = -1.0
+    x.re[3] = 0.0
+    x.im[1] = 1.0
+    x.im[3] = -1.0
+    forward(mut p, mut x.re, mut x.im)
+    for k in 0u64 .. 4 {
+        let expected: f64 = if k == 1 {
+            4.0
+        } else {
+            0.0
+        }
+        if !float.eq(x.re[k], expected) || !float.eq(x.im[k], 0.0) {
+            return Error("positive frequency tone")
+        }
+    }
+    Ok(())
+}
+
+/// bug: Reused Bluestein scratch can retain signal from an earlier call.
+/// oracle: A linear combination and time shift give the corresponding phase-weighted spectra.
+@test
+pub fn linearity_and_shift() -> Result[(), String] {
+    let n: u64 = 35
+    let mut p = result.unwrap(plan(n))
+    let mut a = signal(n, 19)
+    let mut b = signal(n, 20)
+    let mut combined = make_split(n)
+    for k in 0u64 .. n {
+        let previous = (n + k - 1) % n
+        combined.re[k] = 2.0 * a.re[previous] + b.re[k]
+        combined.im[k] = 2.0 * a.im[previous] + b.im[k]
+    }
+    forward(mut p, mut a.re, mut a.im)
+    forward(mut p, mut b.re, mut b.im)
+    forward(mut p, mut combined.re, mut combined.im)
+    for k in 0u64 .. n {
+        let j: f64 = float.from_int(k)
+        let (s, c) = std.float.sin_cos(-math.TAU * j / 35.0)
+        let real = 2.0 * (a.re[k] * c - a.im[k] * s) + b.re[k]
+        let imag = 2.0 * (a.re[k] * s + a.im[k] * c) + b.im[k]
+        if !near(combined.re[k], real, 1.1368683772161603e-13) || !near(combined.im[k], imag,
+            1.1368683772161603e-13) {
+            return Error("shift and linearity with a reused plan")
+        }
+    }
+    Ok(())
+}
+
+/// bug: Real packing can swap odd bins, lose Nyquist, or normalize the inverse by the wrong size.
+/// oracle: The real spectrum is the prefix of the full complex spectrum and has the same inverse.
+@test
+pub fn rfft_is_the_half_spectrum() -> Result[(), String] {
+    for n in[1u64, 2u64, 3u64, 6u64, 30u64, 31u64, 32u64, 210u64, 511u64, 512u64] {
+        let mut p = result.unwrap(plan(n))
+        let x = signal(n, 73)
+        let mut full = make_split(n)
+        list.copy_from_slice(mut full.re, 0, x.re)
+        let mut real = make_split(n / 2 + 1)
+        rfft(mut p, x.re, mut real.re, mut real.im)
+        forward(mut p, mut full.re, mut full.im)
+        let size: f64 = float.from_int(n)
+        for k in 0u64 .. n / 2 + 1 {
+            if !near(real.re[k], full.re[k], 7.105427357601002e-15 * size) || !near(real.im[k],
+                full.im[k], 7.105427357601002e-15 * size) {
+                return Error("real transform spectrum")
+            }
+        }
+        irfft(mut p, real.re, real.im, mut full.re)
+        for k in 0u64 .. n {
+            if !near(full.re[k], x.re[k], 5.684341886080802e-14) {
+                return Error("inverse real FFT roundtrip")
+            }
+        }
+    }
+    Ok(())
+}
+
+/// bug: Allocating per call breaks consumers that reserve all scratch up front.
+/// oracle: All four transforms fit within zero logical bytes and preserve an impulse.
+@test
+pub fn transforms_admit_nothing() -> Result[(), String] {
+    for n in[15u64, 16u64, 18u64] {
+        let mut p = result.unwrap(plan(n))
+        let mut x = make_split(n)
+        let mut spectrum = make_split(n / 2 + 1)
+        x.re[0] = 1.0
+        let admission = bound bytes 0 {
+            forward(mut p, mut x.re, mut x.im)
+            inverse(mut p, mut x.re, mut x.im)
+            rfft(mut p, x.re, mut spectrum.re, mut spectrum.im)
+            irfft(mut p, spectrum.re, spectrum.im, mut x.re)
+        }
+        if let Error(_) = admission {
+            return Error("FFT transform admitted workspace")
+        }
+        if !near(x.re[0], 1.0, 3.552713678800501e-15) {
+            return Error("zero-admission impulse roundtrip")
+        }
+    }
+    Ok(())
+}
+
+/// bug: Understating or overstating admission lets the plan drift from its contract.
+/// oracle: The exact charge admits a functional plan; one byte less refuses it.
+@test
+pub fn plan_fits_plan_bytes() -> Result[(), String] {
+    for n in[1u64, 2u64, 3u64, 10u64, 64u64, 65u64, 66u64, 512u64, 1025u64, 1026u64] {
+        let charge = option.unwrap(plan_bytes(n))
+        let ceiling = if power_of_two(n) {
+            24 * n + 4096
+        } else {
+            200 * n + 4096
+        }
+        if charge > ceiling {
+            return Error("FFT plan exceeded design ceiling")
+        }
+        let planned = bound bytes charge {
+            plan(n)
+        }
+        let Ok(Ok(take p)) = planned else {
+            return Error("plan exceeds its reported charge")
+        }
+        if len(p) != n {
+            return Error("plan length")
+        }
+        let limited = isolate(scoped fn() {
+            let admitted = bound bytes (charge - 1) {
+                plan(n)
+            }
+            let _ = take admitted
+        })
+        let Ok(Error(take causes)) = limited else {
+            return Error("one byte below the plan charge must raise Capacity")
+        }
+        let mut refused = false
+        for cause in causes {
+            if let Capacity(_) = cause.kind {
+                refused = true
+            }
+        }
+        if !refused {
+            return Error("one-byte-short plan failed for a cause other than Capacity")
+        }
+    }
+    Ok(())
+}

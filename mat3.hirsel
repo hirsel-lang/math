@@ -1,0 +1,79 @@
+pub fn from_cols(x: math.Vec3, y: math.Vec3, z: math.Vec3) -> math.Mat3 {
+    math.Mat3(x: x, y: y, z: z)
+}
+
+pub fn identity() -> math.Mat3 {
+    from_cols(vec3.new(1.0, 0.0, 0.0), vec3.new(0.0, 1.0, 0.0), vec3.new(0.0, 0.0, 1.0))
+}
+
+pub fn mul_vec(m: math.Mat3, v: math.Vec3) -> math.Vec3 {
+    vec3.add(vec3.add(vec3.scale(m.x, v.x), vec3.scale(m.y, v.y)), vec3.scale(m.z, v.z))
+}
+
+pub fn mul(a: math.Mat3, b: math.Mat3) -> math.Mat3 {
+    from_cols(mul_vec(a, b.x), mul_vec(a, b.y), mul_vec(a, b.z))
+}
+
+pub fn transpose(m: math.Mat3) -> math.Mat3 {
+    from_cols(vec3.new(m.x.x, m.y.x, m.z.x), vec3.new(m.x.y, m.y.y, m.z.y), vec3.new(m.x.z, m.y.z,
+        m.z.z))
+}
+
+pub fn add(a: math.Mat3, b: math.Mat3) -> math.Mat3 {
+    from_cols(vec3.add(a.x, b.x), vec3.add(a.y, b.y), vec3.add(a.z, b.z))
+}
+
+pub fn sub(a: math.Mat3, b: math.Mat3) -> math.Mat3 {
+    from_cols(vec3.sub(a.x, b.x), vec3.sub(a.y, b.y), vec3.sub(a.z, b.z))
+}
+
+pub fn scale(a: math.Mat3, s: f64) -> math.Mat3 {
+    from_cols(vec3.scale(a.x, s), vec3.scale(a.y, s), vec3.scale(a.z, s))
+}
+
+pub fn eq(a: math.Mat3, b: math.Mat3) -> bool {
+    vec3.eq(a.x, b.x) && vec3.eq(a.y, b.y) && vec3.eq(a.z, b.z)
+}
+
+pub fn near(a: math.Mat3, b: math.Mat3, tol: f64) -> bool {
+    vec3.near(a.x, b.x, tol) && vec3.near(a.y, b.y, tol) && vec3.near(a.z, b.z, tol)
+}
+
+pub fn determinant(m: math.Mat3) -> f64 {
+    vec3.dot(m.x, vec3.cross(m.y, m.z))
+}
+
+pub fn inverse(m: math.Mat3) -> Option[math.Mat3] {
+    let x = vec3.cross(m.y, m.z)
+    let d = vec3.dot(m.x, x)
+    if !std.float.is_finite(d) || float.eq(d, 0.0) {
+        return None
+    }
+    let divisor = vec3.splat(d)
+    Some(transpose(from_cols(vec3.div(x, divisor), vec3.div(vec3.cross(m.z, m.x), divisor),
+        vec3.div(vec3.cross(m.x, m.y), divisor))))
+}
+
+pub fn from_quat(q: math.Quat) -> math.Mat3 {
+    let x = q.x + q.x
+    let y = q.y + q.y
+    let z = q.z + q.z
+    let xx = x * q.x
+    let xy = x * q.y
+    let xz = x * q.z
+    let yy = y * q.y
+    let yz = y * q.z
+    let zz = z * q.z
+    let wx = x * q.w
+    let wy = y * q.w
+    let wz = z * q.w
+    from_cols(
+        vec3.new(1.0 - (yy + zz), xy + wz, xz - wy),
+        vec3.new(xy - wz, 1.0 - (xx + zz), yz + wx),
+        vec3.new(xz + wy, yz - wx, 1.0 - (xx + yy)),
+    )
+}
+
+pub fn from_angle_axis(angle: f64, axis: math.Vec3) -> math.Mat3 {
+    from_quat(quat.from_axis_angle(axis, angle))
+}

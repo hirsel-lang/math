@@ -1,0 +1,137 @@
+pub fn from_min_max(lo: math.Vec2, hi: math.Vec2) -> math.Aabb2 {
+    if !ordered(lo, hi) {
+        fail("invalid box bounds")
+    }
+    math.Aabb2(min: lo, max: hi)
+}
+
+fn ordered(lo: math.Vec2, hi: math.Vec2) -> bool {
+    float.le(lo.x, hi.x) && float.le(lo.y, hi.y)
+}
+
+pub fn from_points(points: List[math.Vec2]) -> Option[math.Aabb2] {
+    let n = list.len(points)
+    if n == 0 {
+        return None
+    }
+    let mut lo = points[0]
+    let mut hi = points[0]
+    for i in 1u64 .. n {
+        lo = vec2.min(lo, points[i])
+        hi = vec2.max(hi, points[i])
+    }
+    Some(from_min_max(lo, hi))
+}
+
+pub fn center(b: math.Aabb2) -> math.Vec2 {
+    vec2.add(vec2.scale(b.min, 0.5), vec2.scale(b.max, 0.5))
+}
+
+pub fn half_extents(b: math.Aabb2) -> math.Vec2 {
+    vec2.sub(vec2.scale(b.max, 0.5), vec2.scale(b.min, 0.5))
+}
+
+pub fn size(b: math.Aabb2) -> math.Vec2 {
+    vec2.sub(b.max, b.min)
+}
+
+pub fn contains_point(b: math.Aabb2, p: math.Vec2) -> bool {
+    ordered(b.min, p) && ordered(p, b.max)
+}
+
+pub fn contains(a: math.Aabb2, b: math.Aabb2) -> bool {
+    ordered(a.min, b.min) && ordered(b.max, a.max)
+}
+
+pub fn intersects(a: math.Aabb2, b: math.Aabb2) -> bool {
+    ordered(a.min, b.max) && ordered(b.min, a.max)
+}
+
+pub fn union(a: math.Aabb2, b: math.Aabb2) -> math.Aabb2 {
+    from_min_max(vec2.min(a.min, b.min), vec2.max(a.max, b.max))
+}
+
+pub fn intersection(a: math.Aabb2, b: math.Aabb2) -> Option[math.Aabb2] {
+    let lo = vec2.max(a.min, b.min)
+    let hi = vec2.min(a.max, b.max)
+    if ordered(lo, hi) {
+        Some(math.Aabb2(min: lo, max: hi))
+    } else {
+        None
+    }
+}
+
+pub fn expand(b: math.Aabb2, p: math.Vec2) -> math.Aabb2 {
+    from_min_max(vec2.min(b.min, p), vec2.max(b.max, p))
+}
+
+pub fn eq(a: math.Aabb2, b: math.Aabb2) -> bool {
+    vec2.eq(a.min, b.min) && vec2.eq(a.max, b.max)
+}
+
+pub fn near(a: math.Aabb2, b: math.Aabb2, tol: f64) -> bool {
+    vec2.near(a.min, b.min, tol) && vec2.near(a.max, b.max, tol)
+}
+
+fn projected_interval(b: math.Aabb2, coefficients: math.Vec2, translation: f64) -> (f64, f64) {
+    let a = vec2.mul(coefficients, b.min)
+    let c = vec2.mul(coefficients, b.max)
+    let lo = vec2.min(a, c)
+    let hi = vec2.max(a, c)
+    (translation + lo.x + lo.y, translation + hi.x + hi.y)
+}
+
+/// Tight bounds under an affine transform.
+pub fn transform(b: math.Aabb2, m: math.Mat3) -> math.Aabb2 {
+    let (x_lo, x_hi) = projected_interval(b, vec2.new(m.x.x, m.y.x), m.z.x)
+    let (y_lo, y_hi) = projected_interval(b, vec2.new(m.x.y, m.y.y), m.z.y)
+    from_min_max(vec2.new(x_lo, y_lo), vec2.new(x_hi, y_hi))
+}
+
+pub fn closest_point(b: math.Aabb2, p: math.Vec2) -> math.Vec2 {
+    vec2.clamp(p, b.min, b.max)
+}
+
+fn slab(lo: f64, hi: f64, origin: f64, inv: f64, enter: f64, leave: f64) -> Option[(f64, f64)] {
+    if !float.eq(inv, inv) || !std.float.is_finite(origin) {
+        return None
+    }
+    if !std.float.is_finite(inv) {
+        return if float.le(lo, origin) && float.le(origin, hi) {
+            Some((enter, leave))
+        } else {
+            None
+        }
+    }
+    let t0 = (lo - origin) * inv
+    let t1 = (hi - origin) * inv
+    let (a, b) = if float.lt(inv, 0.0) {
+        (t1, t0)
+    } else {
+        (t0, t1)
+    }
+    let start = if float.lt(enter, a) {
+        a
+    } else {
+        enter
+    }
+    let end = if float.lt(b, leave) {
+        b
+    } else {
+        leave
+    }
+    if float.le(start, end) {
+        Some((start, end))
+    } else {
+        None
+    }
+}
+
+/// Intersects a ray at t >= 0. An infinite inverse component denotes a parallel axis.
+pub fn ray_hit(b: math.Aabb2, origin: math.Vec2, inv_dir: math.Vec2) -> Option[(f64, f64)] {
+    let inf = float.from_bits64(0x7ff0000000000000)
+    let Some((x_enter, x_leave)) = slab(b.min.x, b.max.x, origin.x, inv_dir.x, 0.0, inf) else {
+        return None
+    }
+    slab(b.min.y, b.max.y, origin.y, inv_dir.y, x_enter, x_leave)
+}

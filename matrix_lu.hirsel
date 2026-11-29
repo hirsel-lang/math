@@ -1,0 +1,121 @@
+pub opaque type Lu: shareable + send {
+    packed: Matrix,
+    pivots: List[u64],
+    odd: bool,
+}
+
+pub fn lu(take a: Matrix) -> Result[Lu, Error] {
+    if a.rows != a.cols {
+        fail("LU requires a square matrix")
+    }
+    let n = a.rows
+    let mut pivots: List[u64] = list.with_capacity(n)
+    let mut odd = false
+    for k in 0u64 .. n {
+        let mut pivot = k
+        let mut magnitude = float.abs(a.data[k * n + k])
+        for i in k + 1 .. n {
+            let candidate = float.abs(a.data[i * n + k])
+            if float.gt(candidate, magnitude) {
+                pivot = i
+                magnitude = candidate
+            }
+        }
+        if float.eq(magnitude, 0.0) || !std.float.is_finite(magnitude) {
+            return Error(Singular(k))
+        }
+        list.push(mut pivots, pivot)
+        if pivot != k {
+            for j in 0u64 .. n {
+                list.swap(mut a.data, k * n + j, pivot * n + j)
+            }
+            odd = !odd
+        }
+        let at = k * n + k
+        let d = a.data[at]
+        for i in k + 1 .. n {
+            let lower = i * n + k
+            let multiplier = a.data[lower] / d
+            a.data[lower] = multiplier
+            subtract_row(mut a.data, lower + 1, at + 1, multiplier, n - k - 1)
+        }
+    }
+    Ok(Lu(packed: take a, pivots: take pivots, odd: odd))
+}
+
+pub fn lu_solve(f: Lu, mut b: Matrix) {
+    let a = view f.packed
+    let n = a.rows
+    if b.rows != n {
+        fail("LU right-hand side row mismatch")
+    }
+    let width = b.cols
+    for i in 0u64 .. n {
+        let p = f.pivots[i]
+        if p != i {
+            for j in 0u64 .. width {
+                list.swap(mut b.data, i * width + j, p * width + j)
+            }
+        }
+    }
+    for i in 0u64 .. n {
+        for k in 0u64 .. i {
+            let coefficient = a.data[i * n + k]
+            for j in 0u64 .. width {
+                b.data[i * width + j] = b.data[i * width + j] - coefficient * b.data[k * width + j]
+            }
+        }
+    }
+    let mut i = n
+    while i > 0 {
+        i -= 1
+        for k in i + 1 .. n {
+            let coefficient = a.data[i * n + k]
+            for j in 0u64 .. width {
+                b.data[i * width + j] = b.data[i * width + j] - coefficient * b.data[k * width + j]
+            }
+        }
+        let diagonal = a.data[i * n + i]
+        for j in 0u64 .. width {
+            b.data[i * width + j] = b.data[i * width + j] / diagonal
+        }
+    }
+}
+
+pub fn lu_det(f: Lu) -> f64 {
+    let n = f.packed.rows
+    let mut product: f64 = if f.odd {
+        -1.0
+    } else {
+        1.0
+    }
+    for i in 0u64 .. n {
+        product *= f.packed.data[i * n + i]
+    }
+    product
+}
+
+pub fn lu_inverse(f: Lu) -> Matrix {
+    let mut out = result.unwrap(identity(f.packed.rows))
+    lu_solve(f, mut out)
+    take out
+}
+
+pub fn solve(a: Matrix, b: Matrix) -> Result[Matrix, Error] {
+    let factor = lu(aligned_copy(a))?
+    let mut out = aligned_copy(b)
+    lu_solve(factor, mut out)
+    Ok(take out)
+}
+
+pub fn det(a: Matrix) -> f64 {
+    let Ok(take factor) = lu(aligned_copy(a)) else {
+        return 0.0
+    }
+    lu_det(factor)
+}
+
+pub fn inverse(a: Matrix) -> Result[Matrix, Error] {
+    let factor = lu(aligned_copy(a))?
+    Ok(lu_inverse(factor))
+}

@@ -1,0 +1,116 @@
+fn complex_mul(ar: f64, ai: f64, br: f64, bi: f64) -> (f64, f64) {
+    (ar * br - ai * bi, ar * bi + ai * br)
+}
+
+// Compute a first-octant sin/cos and reflect it across the diagonal or the axes.
+fn unit_root(n: u64, k: u64) -> (f64, f64) {
+    let quarter = n / 4
+    if k == 0 {
+        return (1.0, 0.0)
+    }
+    let offset = k % quarter
+    let swapped = offset > quarter / 2
+    let octant = if swapped {
+        quarter - offset
+    } else {
+        offset
+    }
+    let numerator: f64 = float.from_int(octant)
+    let denominator: f64 = float.from_int(n)
+    let (sine, cosine) = std.float.sin_cos(math.TAU * (numerator / denominator))
+    let (c, s) = if swapped {
+        (sine, cosine)
+    } else {
+        (cosine, sine)
+    }
+    match k / quarter {
+        0 => (c, -s),
+        1 => (-s, -c),
+        2 => (-c, s),
+        _ => (s, c),
+    }
+}
+
+fn twiddle_table(n: u64) -> Split {
+    let mut roots = make_split(n / 2)
+    for k in 0u64 .. n / 2 {
+        let (r, i) = unit_root(n, k)
+        roots.re[k] = r
+        roots.im[k] = i
+    }
+    take roots
+}
+
+fn radix_forward(roots: Split, table_n: u64, n: u64, mut re: List[f64], mut im: List[f64]) {
+    if n <= 1 {
+        return
+    }
+    let mut reverse: u64 = 0
+    for i in 1u64 .. n {
+        let mut bit = n / 2
+        while reverse & bit != 0 {
+            reverse ^= bit
+            bit /= 2
+        }
+        reverse ^= bit
+        if i < reverse {
+            list.swap(mut re, i, reverse)
+            list.swap(mut im, i, reverse)
+        }
+    }
+    let exponent = option.unwrap(int.ilog2(n))
+    let mut width: u64 = 1
+    if exponent % 2 != 0 {
+        let mut base: u64 = 0
+        while base < n {
+            let ar = re[base]
+            let ai = im[base]
+            let br = re[base + 1]
+            let bi = im[base + 1]
+            re[base] = ar + br
+            im[base] = ai + bi
+            re[base + 1] = ar - br
+            im[base + 1] = ai - bi
+            base += 2
+        }
+        width = 2
+    }
+    while width < n {
+        let step = table_n / (4 * width)
+        let mut base: u64 = 0
+        while base < n {
+            for j in 0u64 .. width {
+                let k = base + j
+                radix_four(mut re, mut im, k, width, roots, j * step)
+            }
+            base += 4 * width
+        }
+        width *= 4
+    }
+}
+
+fn radix_four(mut re: List[f64], mut im: List[f64], k: u64, width: u64, roots: Split, tw: u64) {
+    let b = k + width
+    let c = b + width
+    let d = c + width
+    let first_r = roots.re[2 * tw]
+    let first_i = roots.im[2 * tw]
+    let (br, bi) = complex_mul(re[b], im[b], first_r, first_i)
+    let (dr, di) = complex_mul(re[d], im[d], first_r, first_i)
+    let ar = re[k]
+    let ai = im[k]
+    let cr = re[c]
+    let ci = im[c]
+    let second_r = roots.re[tw]
+    let second_i = roots.im[tw]
+    let (sum_r, sum_i) = complex_mul(cr + dr, ci + di, second_r, second_i)
+    let (diff_r, diff_i) = complex_mul(cr - dr, ci - di, second_i, -second_r)
+    re[k] = ar + br + sum_r
+    im[k] = ai + bi + sum_i
+    re[b] = ar - br + diff_r
+    im[b] = ai - bi + diff_i
+    re[c] = ar + br - sum_r
+    im[c] = ai + bi - sum_i
+    re[d] = ar - br - diff_r
+    im[d] = ai - bi - diff_i
+}

@@ -1,0 +1,142 @@
+fn sample(i: u64, salt: u64) -> f64 {
+    let digit: f64 = float.from_int((i * 17 + salt * 13) % 101)
+    (digit - 50.0) * 0.015625
+}
+
+fn vector(n: u64, salt: u64) -> List[f64] {
+    let mut values: List[f64] = list.with_capacity_aligned(n, 64)
+    for i in 0u64 .. n {
+        list.push(mut values, sample(i, salt))
+    }
+    take values
+}
+
+fn matrix(n: u64, m: u64, salt: u64) -> math.matrix.Matrix {
+    let mut values = result.unwrap(math.matrix.zeros(n, m))
+    for i in 0u64 .. n {
+        for j in 0u64 .. m {
+            math.matrix.set(mut values, i, j, sample(i * m + j, salt))
+        }
+    }
+    take values
+}
+
+fn axpy(n: u64, reps: u64) -> f64 {
+    let x = vector(n, 0)
+    let mut y = vector(n, 1)
+    for i in 0u64 .. reps {
+        math.matrix.axpy(mut y, sample(i, 2), x)
+    }
+    y[n - 1]
+}
+
+fn dot(n: u64, reps: u64) -> f64 {
+    let mut x = vector(n, 0)
+    let y = vector(n, 1)
+    let mut checksum: f64 = 0.0
+    for i in 0u64 .. reps {
+        x[0] = sample(i, 2)
+        checksum += math.matrix.dot(x, y)
+    }
+    checksum
+}
+
+fn gemv(n: u64, reps: u64) -> f64 {
+    let a = matrix(n, n, 0)
+    let mut x = vector(n, 1)
+    let mut y = vector(n, 2)
+    let mut checksum: f64 = 0.0
+    for i in 0u64 .. reps {
+        x[0] = sample(i, 3)
+        math.matrix.mul_vec_into(mut y, a, x)
+        checksum += y[n - 1]
+    }
+    checksum
+}
+
+fn gemm(n: u64, reps: u64) -> f64 {
+    let mut a = matrix(n, n, 0)
+    let b = matrix(n, n, 1)
+    let mut c = matrix(n, n, 2)
+    let mut checksum: f64 = 0.0
+    for i in 0u64 .. reps {
+        math.matrix.set(mut a, 0, 0, sample(i, 3))
+        math.matrix.mul_into(mut c, a, b)
+        checksum += math.matrix.get(c, 0, n - 1)
+    }
+    checksum
+}
+
+fn solve(n: u64, reps: u64, operation: String) -> f64 {
+    let mut a = result.unwrap(math.matrix.zeros(n, n))
+    let diagonal: f64 = float.from_int(n)
+    for i in 0u64 .. n {
+        math.matrix.set(mut a, i, i, diagonal)
+        for j in i + 1 .. n {
+            let coefficient = sample(i * n + j, 0)
+            math.matrix.set(mut a, i, j, coefficient)
+            math.matrix.set(mut a, j, i, coefficient)
+        }
+    }
+    let mut rhs = matrix(n, 2, 1)
+    let mut checksum: f64 = 0.0
+    for i in 0u64 .. reps {
+        math.matrix.set(mut a, 0, 0, diagonal + sample(i, 2))
+        math.matrix.set(mut rhs, 0, 0, sample(i, 3))
+        let mut b: math.matrix.Matrix = clone(rhs)
+        if operation == "lu" {
+            let f = result.unwrap(math.matrix.lu(clone(a)))
+            math.matrix.lu_solve(f, mut b)
+        } else if operation == "chol" {
+            let f = result.unwrap(math.matrix.cholesky(clone(a)))
+            math.matrix.cholesky_solve(f, mut b)
+        } else {
+            let f = math.matrix.qr(clone(a))
+            result.unwrap(math.matrix.qr_solve(f, mut b))
+        }
+        checksum += math.matrix.get(b, 0, 0)
+    }
+    checksum
+}
+
+pub fn main(input: Args, out: Stdout) -> Result[(), WriteError] waits {
+    let operation = option.unwrap(args.get(input, 0))
+    let size_arg = option.unwrap(args.get(input, 1))
+    let n: u64 = result.unwrap(int.parse(size_arg))
+    let reps_arg = option.unwrap(args.get(input, 2))
+    let reps: u64 = result.unwrap(int.parse(reps_arg))
+    let checksum = if operation == "axpy" {
+        axpy(n, reps)
+    } else if operation == "dot" {
+        dot(n, reps)
+    } else if operation == "gemv" {
+        gemv(n, reps)
+    } else if operation == "gemm" {
+        gemm(n, reps)
+    } else if operation == "lu" || operation == "chol" || operation == "qr" {
+        solve(n, reps, operation)
+    } else if operation == "fft" {
+        fft(n, reps)
+    } else if operation == "mat4_mul" {
+        mat4_mul(reps)
+    } else if operation == "mat4_inverse" {
+        mat4_inverse(reps)
+    } else if operation == "transform_point" {
+        transform_point(reps)
+    } else if operation == "slerp" {
+        slerp(reps)
+    } else if operation == "moments" {
+        moments(n, reps)
+    } else if operation == "quantile" {
+        quantile(n, reps)
+    } else if operation == "normal" || operation == "exponential" || operation == "poisson" ||
+        operation == "categorical" {
+        distributions(operation, reps)
+    } else {
+        fail("unknown math benchmark")
+    }
+    let mut message = string.from("")
+    string.push_u64(mut message, float.to_bits64(checksum))
+    string.push(mut message, "\n")
+    stdout.write(out, message)
+}

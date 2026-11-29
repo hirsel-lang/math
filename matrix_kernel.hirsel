@@ -1,0 +1,94 @@
+/// Adds a scaled x to y, with separate multiply and add.
+pub fn axpy(mut y: List[f64], a: f64, x: List[f64]) {
+    let n = list.len(x)
+    if list.len(y) != n {
+        fail("axpy length mismatch")
+    }
+    axpy_at(mut y, 0, a, x, 0, n)
+}
+
+fn axpy_at(mut y: List[f64], yo: u64, a: f64, x: List[f64], xo: u64, n: u64) {
+    let src = list.slice(x, xo, xo + n)
+    if yo + n > list.len(y) {
+        fail("axpy destination range")
+    }
+    let mut i: u64 = 0
+    while i < n {
+        y[yo + i] = y[yo + i] + a * src[i]
+        i += 1
+    }
+}
+
+/// Dot product with eight independent accumulators, a balanced sum, and an ordered tail.
+pub fn dot(x: List[f64], y: List[f64]) -> f64 {
+    let n = list.len(x)
+    if list.len(y) != n {
+        fail("dot length mismatch")
+    }
+    dot_at(x, 0, y, 0, n)
+}
+
+fn dot_at(x: List[f64], xo: u64, y: List[f64], yo: u64, n: u64) -> f64 {
+    let a = list.slice(x, xo, xo + n)
+    let b = list.slice(y, yo, yo + n)
+    let mut s0: f64 = 0.0
+    let mut s1: f64 = 0.0
+    let mut s2: f64 = 0.0
+    let mut s3: f64 = 0.0
+    let mut s4: f64 = 0.0
+    let mut s5: f64 = 0.0
+    let mut s6: f64 = 0.0
+    let mut s7: f64 = 0.0
+    let mut i: u64 = 0
+    while i + 7 < n {
+        s0 = s0 + a[i] * b[i]
+        s1 = s1 + a[i + 1] * b[i + 1]
+        s2 = s2 + a[i + 2] * b[i + 2]
+        s3 = s3 + a[i + 3] * b[i + 3]
+        s4 = s4 + a[i + 4] * b[i + 4]
+        s5 = s5 + a[i + 5] * b[i + 5]
+        s6 = s6 + a[i + 6] * b[i + 6]
+        s7 = s7 + a[i + 7] * b[i + 7]
+        i += 8
+    }
+    let mut sum = ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7))
+    while i < n {
+        sum = sum + a[i] * b[i]
+        i += 1
+    }
+    sum
+}
+
+// Four consecutive rows in B contribute to the same tile of C.
+fn gemm_four(mut c: List[f64], co: u64, a: List[f64], ao: u64, b: List[f64], bo: u64, stride: u64,
+    n: u64) {
+    let a0 = a[ao]
+    let a1 = a[ao + 1]
+    let a2 = a[ao + 2]
+    let a3 = a[ao + 3]
+    let b0 = list.slice(b, bo, bo + n)
+    let b1 = list.slice(b, bo + stride, bo + stride + n)
+    let b2 = list.slice(b, bo + 2 * stride, bo + 2 * stride + n)
+    let b3 = list.slice(b, bo + 3 * stride, bo + 3 * stride + n)
+    if co + n > list.len(c) {
+        fail("matrix multiply destination range")
+    }
+    let mut j: u64 = 0
+    while j < n {
+        c[co + j] = (((c[co + j] + a0 * b0[j]) + a1 * b1[j]) + a2 * b2[j]) + a3 * b3[j]
+        j += 1
+    }
+}
+
+// Rank-one updates use two disjoint rows of one matrix.
+fn subtract_row(mut xs: List[f64], destination: u64, source: u64, coefficient: f64, width: u64) {
+    let size = list.len(xs)
+    if destination + width > size || source + width > size {
+        fail("matrix row update out of range")
+    }
+    let mut j: u64 = 0
+    while j < width {
+        xs[destination + j] = xs[destination + j] - coefficient * xs[source + j]
+        j += 1
+    }
+}

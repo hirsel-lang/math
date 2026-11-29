@@ -1,0 +1,12 @@
+/// bug: An angle-axis conversion can put the sine terms on the transposed axes.
+/// oracle: A right-handed quarter turn about Z maps (x,y,z) to (-y,x,z).
+@test
+pub fn angle_axis_maps_the_oriented_basis() -> Result[(), String] {
+    let m = from_angle_axis(math.PI * 0.5, vec3.new(0.0, 0.0, 1.0))
+    let x = vec3.new(2.0, 3.0, 5.0)
+    let expected = vec3.new(-3.0, 2.0, 5.0)
+    if !vec3.near(mul_vec(m, x), expected, 3.552713678800501e-15) {
+        return Error("3x3 axis-angle orientation")
+    }
+    Ok(())
+}

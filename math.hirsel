@@ -1,0 +1,56 @@
+pub type Vec2: codec {
+    x: f64,
+    y: f64
+}
+
+pub type Vec3: codec {
+    x: f64,
+    y: f64,
+    z: f64
+}
+
+pub type Vec4: codec {
+    x: f64,
+    y: f64,
+    z: f64,
+    w: f64
+}
+
+pub type Mat2: codec {
+    x: Vec2,
+    y: Vec2
+}
+
+pub type Mat3: codec {
+    x: Vec3,
+    y: Vec3,
+    z: Vec3
+}
+
+pub type Mat4: codec {
+    x: Vec4,
+    y: Vec4,
+    z: Vec4,
+    w: Vec4
+}
+
+pub type Quat: codec {
+    x: f64,
+    y: f64,
+    z: f64,
+    w: f64
+}
+
+pub type Aabb2: codec {
+    min: Vec2,
+    max: Vec2
+}
+
+pub type Aabb3: codec {
+    min: Vec3,
+    max: Vec3
+}
+
+pub const PI: f64 = 3.141592653589793
+
+pub const TAU: f64 = 6.283185307179586

@@ -1,0 +1,388 @@
+pub type ParamError = NotFinite | OutOfRange | Empty | TooMany
+
+const LOG_SQRT_2PI: f64 = 0.91893853320467274178
+
+const INV_SQRT_2: f64 = 0.70710678118654752440
+
+const EPSILON: f64 = 2.220446049250313e-16
+
+fn nan() -> f64 {
+    float.from_bits64(0x7ff8000000000000)
+}
+
+fn infinity() -> f64 {
+    float.from_bits64(0x7ff0000000000000)
+}
+
+fn is_probability(p: f64) -> bool {
+    float.ge(p, 0.0) && float.le(p, 1.0)
+}
+
+fn unit_nonzero(mut rng: std.rand.Pcg) -> f64 {
+    let bits = std.rand.next(mut rng) >> 12
+    let x: f64 = float.from_int(bits)
+    (x + 0.5) * 2.220446049250313e-16
+}
+
+// Port of libm's SunPro log. See NOTICES.md.
+fn ln(input: f64) -> f64 {
+    if float.eq(input, 0.0) {
+        return -infinity()
+    }
+    if float.lt(input, 0.0) {
+        return nan()
+    }
+    if !std.float.is_finite(input) {
+        return input
+    }
+    let bits = float.to_bits64(input)
+    let subnormal = bits < 0x0010000000000000
+    let normalized = if subnormal {
+        float.to_bits64(input * 18014398509481984.0)
+    } else {
+        bits
+    }
+    let high = (normalized >> 32) + (0x3ff00000 - 0x3fe6a09e)
+    let exponent: i64 = int.narrow(high >> 20)
+    let power: f64 = float.from_int(exponent - if subnormal {
+        1077
+    } else {
+        1023
+    })
+    let reduced = ((high & 0x000fffff) + 0x3fe6a09e) << 32
+    let x = float.from_bits64(reduced | (normalized & 0xffffffff))
+    let f = x - 1.0
+    let half_square = 0.5 * f * f
+    let s = f / (2.0 + f)
+    let z = s * s
+    let w = z * z
+    let even = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01 + w *
+        1.531383769920937332e-01))
+    let odd = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01 + w *
+        (1.818357216161805012e-01 + w * 1.479819860511658591e-01)))
+    let correction = s * (half_square + (odd + even)) + power * 1.90821492927058770002e-10
+    correction - half_square + f + power * 6.93147180369123816490e-01
+}
+
+fn ln1p(x: f64) -> f64 {
+    let sum = 1.0 + x
+    if float.eq(sum, 1.0) {
+        return x
+    }
+    if !float.gt(sum, 0.0) || !std.float.is_finite(sum) {
+        return ln(sum)
+    }
+    ln(sum) * (x / (sum - 1.0))
+}
+
+fn expm1(x: f64) -> f64 {
+    if !float.lt(float.abs(x), 0.5) || float.eq(x, 0.0) {
+        return if float.eq(x, 0.0) {
+            x
+        } else {
+            std.float.exp(x) - 1.0
+        }
+    }
+    let mut sum = x
+    let mut term = x
+    let mut n: f64 = 2.0
+    loop {
+        term *= x / n
+        let next = sum + term
+        if float.eq(sum, next) {
+            return sum
+        }
+        sum = next
+        n += 1.0
+    }
+}
+
+// Lanczos approximation with g = 7 and nine coefficients, for x >= 1.
+fn ln_gamma(x: f64) -> f64 {
+    if float.eq(x, 1.0) || float.eq(x, 2.0) {
+        return 0.0
+    }
+    let z = x - 1.0
+    let t = z + 7.5
+    let sum = 0.99999999999980993 + 676.5203681218851 / (z + 1.0) - 1259.1392167224028 / (z + 2.0) +
+        771.32342877765313 / (z + 3.0) - 176.61502916214059 / (z + 4.0) + 12.507343278686905 / (z +
+        5.0) - 0.13857109526572012 / (z + 6.0) + 9.9843695780195716e-6 / (z + 7.0) +
+        1.5056327351493116e-7 / (z + 8.0)
+    LOG_SQRT_2PI + (z + 0.5) * ln(t) - t + ln(sum)
+}
+
+fn stirling_error(n: f64) -> f64 {
+    if float.lt(n, 16.0) {
+        return ln_gamma(n + 1.0) - ((n + 0.5) * ln(n) - n + LOG_SQRT_2PI)
+    }
+    let square = 1.0 / (n * n)
+    (1.0 / 12.0 + square * (-1.0 / 360.0 + square * (1.0 / 1260.0 + square * (-1.0 / 1680.0 +
+        square * (1.0 / 1188.0 - square * 691.0 / 360360.0))))) / n
+}
+
+// Loader's deviance part. Near the mean its series avoids subtracting
+// almost equal logarithms and losing all significant digits.
+fn deviance(x: f64, target: f64) -> f64 {
+    if float.eq(x, 0.0) {
+        return target
+    }
+    if !std.float.is_finite(x) {
+        return infinity()
+    }
+    let midpoint = 0.5 * x + 0.5 * target
+    if float.lt(float.abs(x - target), 0.2 * midpoint) {
+        let v = (0.5 * x - 0.5 * target) / midpoint
+        let square = v * v
+        let mut term = 2.0 * (x * v)
+        let mut sum = (x - target) * v
+        let mut denominator: f64 = 3.0
+        loop {
+            term *= square
+            let next = sum + term / denominator
+            if float.eq(next, sum) {
+                return sum
+            }
+            sum = next
+            denominator += 2.0
+        }
+    }
+    x * (ln(x) - ln(target)) + target - x
+}
+
+fn probability(x: f64) -> f64 {
+    if float.lt(x, 0.0) {
+        0.0
+    } else if float.gt(x, 1.0) {
+        1.0
+    } else {
+        x
+    }
+}
+
+fn nonzero(x: f64) -> f64 {
+    if float.lt(float.abs(x), 1e-300) {
+        1e-300
+    } else {
+        x
+    }
+}
+
+// Upper regularised incomplete gamma. Positive series on the lower side,
+// modified Lentz continued fraction on the upper side.
+fn gamma_q(a: f64, x: f64) -> f64 {
+    let dx = deviance(a, x)
+    let factor = std.float.exp(-dx + 0.5 * ln(a) - LOG_SQRT_2PI - stirling_error(a))
+    let difference = x - a
+    if float.lt(difference, 1.0) {
+        if float.eq(factor, 0.0) {
+            return 1.0
+        }
+        let mut term = 1.0 / a
+        let mut sum = term
+        let mut step: f64 = 1.0
+        loop {
+            term *= x / (a + step)
+            let next = sum + term
+            if float.le(term, EPSILON * next) {
+                return probability(1.0 - factor * next)
+            }
+            sum = next
+            step += 1.0
+        }
+    }
+    if float.eq(factor, 0.0) {
+        return 0.0
+    }
+    let mut base = difference + 1.0
+    let mut c: f64 = 1e300
+    let mut d = 1.0 / base
+    let mut fraction = d
+    let mut i: f64 = 1.0
+    loop {
+        let coefficient = i * (a - i)
+        base += 2.0
+        d = 1.0 / nonzero(base + coefficient * d)
+        c = nonzero(base + coefficient / c)
+        let delta = d * c
+        fraction *= delta
+        if float.le(float.abs(delta - 1.0), EPSILON) {
+            return probability(factor * fraction)
+        }
+        i += 1.0
+    }
+}
+
+fn beta_fraction(a: f64, b: f64, x: f64) -> f64 {
+    let ab = a + b
+    let ap = a + 1.0
+    let am = a - 1.0
+    let mut c: f64 = 1.0
+    let mut d = 1.0 / nonzero(1.0 - ab * x / ap)
+    let mut fraction = d
+    let mut i: f64 = 1.0
+    loop {
+        let twice = 2.0 * i
+        let even = (i / (a + twice)) * ((b - i) / (am + twice)) * x
+        d = 1.0 / nonzero(1.0 + even * d)
+        c = nonzero(1.0 + even / c)
+        fraction *= d * c
+        let odd = -((a + i) / (a + twice)) * ((ab + i) / (ap + twice)) * x
+        d = 1.0 / nonzero(1.0 + odd * d)
+        c = nonzero(1.0 + odd / c)
+        let delta = d * c
+        fraction *= delta
+        if float.le(float.abs(delta - 1.0), 2.0 * EPSILON) {
+            return fraction
+        }
+        i += 1.0
+    }
+}
+
+// The complementary argument is supplied separately so a tiny tail near one
+// stays representable even when subtracting it from one rounds to one.
+fn beta_i(a: f64, b: f64, x: f64, y: f64) -> f64 {
+    let total = a + b
+    let log_factor = 0.5 * (ln(a) + ln(b) - ln(total)) - LOG_SQRT_2PI + stirling_error(total) -
+        stirling_error(a) - stirling_error(b) - deviance(a, total * x) - deviance(b, total * y)
+    let factor = std.float.exp(log_factor)
+    if float.lt(x, (a + 1.0) / (total + 2.0)) {
+        if float.eq(factor, 0.0) {
+            return 0.0
+        }
+        return probability(factor * (beta_fraction(a, b, x) / a))
+    }
+    if float.eq(factor, 0.0) {
+        return 1.0
+    }
+    probability(1.0 - factor * (beta_fraction(b, a, y) / b))
+}
+
+// Port of libm's SunPro erfc. The split exponent preserves relative tail accuracy.
+fn erfc(x: f64) -> f64 {
+    if !float.eq(x, x) {
+        return x
+    }
+    let ax = float.abs(x)
+    if float.lt(ax, 0.84375) {
+        let z = x * x
+        let numerator = (1.28379167095512558561e-01 + z * (-3.25042107247001499370e-01 + z *
+            (-2.84817495755985104766e-02 + z * (-5.77027029648944159157e-03 + z *
+            -2.37630166566501626084e-05))))
+        let denominator = (1.0 + z * (3.97917223959155352819e-01 + z * (6.50222499887672944485e-02 +
+            z * (5.08130628187576562776e-03 + z * (1.32494738004321644526e-04 + z *
+            -3.96022827877536812320e-06)))))
+        let correction = x * (numerator / denominator)
+        return if float.lt(x, 0.25) {
+            1.0 - (x + correction)
+        } else {
+            0.5 - (x - 0.5 + correction)
+        }
+    }
+    let tail = erfc_positive_tail(ax)
+    if float.lt(x, 0.0) {
+        2.0 - tail
+    } else {
+        tail
+    }
+}
+
+fn erfc_positive_tail(x: f64) -> f64 {
+    if float.ge(x, 28.0) {
+        return 0.0
+    }
+    if float.lt(x, 1.25) {
+        let s = x - 1.0
+        let numerator = (-2.36211856075265944077e-03 + s * (4.14856118683748331666e-01 + s *
+            (-3.72207876035701323847e-01 + s * (3.18346619901161753674e-01 + s *
+            (-1.10894694282396677476e-01 + s * (3.54783043256182359371e-02 + s *
+            -2.16637559486879084300e-03))))))
+        let denominator = (1.0 + s * (1.06420880400844228286e-01 + s * (5.40397917702171048937e-01 +
+            s * (7.18286544141962662868e-02 + s * (1.26171219808761642112e-01 + s *
+            (1.36370839120290507362e-02 + s * 1.19844998467991074170e-02))))))
+        return (1.0 - 8.45062911510467529297e-01) - numerator / denominator
+    }
+    let s = 1.0 / (x * x)
+    let correction = if float.lt(x, 2.8571414947509766) {
+        let numerator = (-9.86494403484714822705e-03 + s * (-6.93858572707181764372e-01 + s *
+            (-1.05586262253232909814e+01 + s * (-6.23753324503260060396e+01 + s *
+            (-1.62396669462573470355e+02 + s * (-1.84605092906711035994e+02 + s *
+            (-8.12874355063065934246e+01 + s * -9.81432934416914548592e+00)))))))
+        let denominator = (1.0 + s * (1.96512716674392571292e+01 + s * (1.37657754143519042600e+02 +
+            s * (4.34565877475229228821e+02 + s * (6.45387271733267880336e+02 + s *
+            (4.29008140027567833386e+02 + s * (1.08635005541779435134e+02 + s *
+            (6.57024977031928170135e+00 + s * -6.04244152148580987438e-02))))))))
+        numerator / denominator
+    } else {
+        let numerator = (-9.86494292470009928597e-03 + s * (-7.99283237680523006574e-01 + s *
+            (-1.77579549177547519889e+01 + s * (-1.60636384855821916062e+02 + s *
+            (-6.37566443368389627722e+02 + s * (-1.02509513161107724954e+03 + s *
+            -4.83519191608651397019e+02))))))
+        let denominator = (1.0 + s * (3.03380607434824582924e+01 + s * (3.25792512996573918826e+02 +
+            s * (1.53672958608443695994e+03 + s * (3.19985821950859553908e+03 + s *
+            (2.55305040643316442583e+03 + s * (4.74528541206955367215e+02 + s *
+            -2.24409524465858183362e+01)))))))
+        numerator / denominator
+    }
+    let high = float.from_bits64(float.to_bits64(x) & 0xffffffff00000000)
+    std.float.exp(-high * high - 0.5625) * std.float.exp((high - x) * (high + x) + correction) / x
+}
+
+// Wichura, Algorithm AS 241 (1988), PPND16. Coefficients tabulated in the paper.
+fn standard_quantile(p: f64) -> f64 {
+    if !is_probability(p) {
+        return nan()
+    }
+    if float.eq(p, 0.0) {
+        return -infinity()
+    }
+    if float.eq(p, 1.0) {
+        return infinity()
+    }
+    let q = p - 0.5
+    if float.le(float.abs(q), 0.425) {
+        let r = 0.180625 - q * q
+        let numerator = (3.3871328727963666080e0 + r * (1.3314166789178437745e+2 + r *
+            (1.9715909503065514427e+3 + r * (1.3731693765509461125e+4 + r *
+            (4.5921953931549871457e+4 + r * (6.7265770927008700853e+4 + r *
+            (3.3430575583588128105e+4 + r * 2.5090809287301226727e+3)))))))
+        let denominator = (1.0 + r * (4.2313330701600911252e+1 + r * (6.8718700749205790830e+2 + r *
+            (5.3941960214247511077e+3 + r * (2.1213794301586595867e+4 + r *
+            (3.9307895800092710610e+4 + r * (2.8729085735721942674e+4 + r *
+            5.2264952788528545610e+3)))))))
+        return q * (numerator / denominator)
+    }
+    let tail = if float.lt(q, 0.0) {
+        p
+    } else {
+        1.0 - p
+    }
+    let log_tail = float.sqrt(-ln(tail))
+    let magnitude = if float.le(log_tail, 5.0) {
+        let r = log_tail - 1.6
+        let numerator = (1.42343711074968357734e0 + r * (4.63033784615654529590e0 + r *
+            (5.76949722146069140550e0 + r * (3.64784832476320460504e0 + r *
+            (1.27045825245236838258e0 + r * (2.41780725177450611770e-1 + r *
+            (2.27238449892691845833e-2 + r * 7.74545014278341407640e-4)))))))
+        let denominator = (1.0 + r * (2.05319162663775882187e0 + r * (1.67638483018380384940e0 + r *
+            (6.89767334985100004550e-1 + r * (1.48103976427480074590e-1 + r *
+            (1.51986665636164571966e-2 + r * (5.47593808499534494600e-4 + r *
+            1.05075007164441684324e-9)))))))
+        numerator / denominator
+    } else {
+        let r = log_tail - 5.0
+        let numerator = (6.65790464350110377720e0 + r * (5.46378491116411436990e0 + r *
+            (1.78482653991729133580e0 + r * (2.96560571828504891230e-1 + r *
+            (2.65321895265761230930e-2 + r * (1.24266094738807843860e-3 + r *
+            (2.71155556874348757815e-5 + r * 2.01033439929228813265e-7)))))))
+        let denominator = (1.0 + r * (5.99832206555887937690e-1 + r * (1.36929880922735805310e-1 +
+            r * (1.48753612908506148525e-2 + r * (7.86869131145613259100e-4 + r *
+            (1.84631831751005468180e-5 + r * (1.42151175831644588870e-7 + r *
+            2.04426310338993978564e-15)))))))
+        numerator / denominator
+    }
+    if float.lt(q, 0.0) {
+        -magnitude
+    } else {
+        magnitude
+    }
+}

@@ -1,0 +1,66 @@
+pub opaque type Cholesky: shareable + send {
+    upper: Matrix
+}
+
+/// Factors the upper triangle in place as A = R^T R.
+pub fn cholesky(take a: Matrix) -> Result[Cholesky, Error] {
+    if a.rows != a.cols {
+        fail("Cholesky requires a square matrix")
+    }
+    let n = a.rows
+    for k in 0u64 .. n {
+        let at = k * n
+        let d = a.data[at + k]
+        if !float.gt(d, 0.0) || !std.float.is_finite(d) {
+            return Error(NotPositiveDefinite(k))
+        }
+        let root = float.sqrt(d)
+        a.data[at + k] = root
+        for j in k + 1 .. n {
+            a.data[at + j] = a.data[at + j] / root
+        }
+        for i in k + 1 .. n {
+            let multiplier = a.data[at + i]
+            subtract_row(mut a.data, i * n + i, at + i, multiplier, n - i)
+        }
+        for j in 0u64 .. k {
+            a.data[at + j] = 0.0
+        }
+    }
+    Ok(Cholesky(upper: take a))
+}
+
+pub fn cholesky_solve(f: Cholesky, mut b: Matrix) {
+    let a = view f.upper
+    let n = a.rows
+    if b.rows != n {
+        fail("Cholesky right-hand side row mismatch")
+    }
+    let width = b.cols
+    for i in 0u64 .. n {
+        let diagonal = a.data[i * n + i]
+        for j in 0u64 .. width {
+            b.data[i * width + j] = b.data[i * width + j] / diagonal
+        }
+        for k in i + 1 .. n {
+            let coefficient = a.data[i * n + k]
+            for j in 0u64 .. width {
+                b.data[k * width + j] = b.data[k * width + j] - coefficient * b.data[i * width + j]
+            }
+        }
+    }
+    let mut i = n
+    while i > 0 {
+        i -= 1
+        for k in i + 1 .. n {
+            let coefficient = a.data[i * n + k]
+            for j in 0u64 .. width {
+                b.data[i * width + j] = b.data[i * width + j] - coefficient * b.data[k * width + j]
+            }
+        }
+        let diagonal = a.data[i * n + i]
+        for j in 0u64 .. width {
+            b.data[i * width + j] = b.data[i * width + j] / diagonal
+        }
+    }
+}

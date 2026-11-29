@@ -1,0 +1,145 @@
+fn fft(n: u64, reps: u64) -> f64 {
+    let mut p = result.unwrap(math.fft.plan(n))
+    let mut input = vector(n, 0)
+    let imag_input = vector(n, 1)
+    let mut real = vector(n, 2)
+    let mut imag = vector(n, 3)
+    let mut checksum: f64 = 0.0
+    for i in 0u64 .. reps {
+        input[0] = sample(i, 4)
+        list.copy_from_slice(mut real, 0, input)
+        list.copy_from_slice(mut imag, 0, imag_input)
+        math.fft.forward(mut p, mut real, mut imag)
+        checksum += real[n / 3] + imag[n / 3]
+    }
+    checksum
+}
+
+fn sum4(v: math.Vec4) -> f64 {
+    v.x + v.y + v.z + v.w
+}
+
+fn sum_matrix(v: math.Mat4) -> f64 {
+    sum4(v.x) + sum4(v.y) + sum4(v.z) + sum4(v.w)
+}
+
+fn geometry_inputs(salt: u64) -> List[math.Mat4] {
+    let mut matrices: List[math.Mat4] = list.with_capacity(64)
+    for i in 0u64 .. 64 {
+        let j = i * 16
+        let a = math.mat4.from_cols(
+            math.vec4.new(4.0 + sample(j, salt), sample(j + 1, salt), sample(j + 2, salt), sample(
+                j + 3, salt)),
+            math.vec4.new(sample(j + 4, salt), 4.0 + sample(j + 5, salt), sample(j + 6, salt),
+                sample(j + 7, salt)),
+            math.vec4.new(sample(j + 8, salt), sample(j + 9, salt), 4.0 + sample(j + 10, salt),
+                sample(j + 11, salt)),
+            math.vec4.new(sample(j + 12, salt), sample(j + 13, salt), sample(j + 14, salt), 4.0 +
+                sample(j + 15, salt)),
+        )
+        list.push(mut matrices, a)
+    }
+    take matrices
+}
+
+fn mat4_mul(reps: u64) -> f64 {
+    let a = geometry_inputs(1)
+    let b = geometry_inputs(2)
+    let mut checksum: f64 = 0.0
+    for i in 0u64 .. reps {
+        let j = i % 64
+        checksum += sum_matrix(math.mat4.mul(a[j], b[j]))
+    }
+    checksum
+}
+
+fn mat4_inverse(reps: u64) -> f64 {
+    let a = geometry_inputs(1)
+    let mut checksum: f64 = 0.0
+    for i in 0u64 .. reps {
+        checksum += sum_matrix(option.unwrap(math.mat4.inverse(a[i % 64])))
+    }
+    checksum
+}
+
+fn transform_point(reps: u64) -> f64 {
+    let a = geometry_inputs(1)
+    let mut checksum: f64 = 0.0
+    for i in 0u64 .. reps {
+        let p = math.mat4.transform_point(a[i % 64], math.vec3.new(0.25, sample(i, 4), -1.0))
+        checksum += p.x + p.y + p.z
+    }
+    checksum
+}
+
+fn slerp(reps: u64) -> f64 {
+    let a = math.quat.from_rotation_x(0.7)
+    let b = math.quat.from_rotation_y(1.4)
+    let mut checksum: f64 = 0.0
+    for i in 0u64 .. reps {
+        let t = sample(i, 4) * 0.5 + 0.5
+        let q = math.quat.slerp(a, b, t)
+        checksum += q.x + q.y + q.z + q.w
+    }
+    checksum
+}
+
+fn moments(n: u64, reps: u64) -> f64 {
+    let inputs = vector(n, 4)
+    let mut checksum: f64 = 0.0
+    for run in 0u64 .. reps {
+        let mut state = math.stats.moments()
+        math.stats.push(mut state, sample(run, 0))
+        math.stats.push_all(mut state, inputs)
+        checksum += math.stats.mean(state) + math.stats.variance(state) + math.stats.skewness(
+            state) + math.stats.kurtosis(state)
+    }
+    checksum
+}
+
+fn quantile(n: u64, reps: u64) -> f64 {
+    let mut state = std.rand.new(4048, 41)
+    let mut input = vector(n, 4)
+    let mut work = vector(n, 0)
+    for i in 0u64 .. n {
+        input[i] = std.rand.float64(mut state)
+    }
+    let mut result_sum: f64 = 0.0
+    for i in 0u64 .. reps {
+        list.copy_from_slice(mut work, 0, input)
+        work[0] = sample(i, 0)
+        result_sum += math.stats.quantile(mut work, 0.35)
+    }
+    result_sum
+}
+
+fn distributions(operation: String, reps: u64) -> f64 {
+    let mut rng = std.rand.new(4048, 41)
+    let n = result.unwrap(math.dist.normal_new(-2.0, 1.5))
+    let e = result.unwrap(math.dist.exponential_new(2.0))
+    let p = result.unwrap(math.dist.poisson_new(100.0))
+    let mut weights: List[f64] = list.with_capacity(4)
+    for value in[1.0f64, 2.0f64, 4.0f64, 8.0f64] {
+        list.push(mut weights, value)
+    }
+    let c = result.unwrap(math.dist.categorical_new(weights))
+    let mut checksum: f64 = 0.0
+    if operation == "normal" {
+        for i in 0u64 .. reps {
+            checksum += math.dist.normal_sample(n, mut rng)
+        }
+    } else if operation == "exponential" {
+        for i in 0u64 .. reps {
+            checksum += math.dist.exponential_sample(e, mut rng)
+        }
+    } else if operation == "poisson" {
+        for i in 0u64 .. reps {
+            checksum += float.from_int(math.dist.poisson_sample(p, mut rng))
+        }
+    } else {
+        for i in 0u64 .. reps {
+            checksum += float.from_int(math.dist.categorical_sample(c, mut rng))
+        }
+    }
+    checksum
+}

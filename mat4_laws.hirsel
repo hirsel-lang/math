@@ -1,0 +1,104 @@
+fn integer_matrix(seed: u64) -> math.Mat4 {
+    let mut g = std.rand.new(17, seed)
+    let mut entries: Inline[f64, 16] =[0.0; 16]
+    for i in 0u64 .. 16 {
+        let value: f64 = float.from_int(std.rand.below(mut g, 7))
+        entries[i] = value - 3.0
+        if i % 5 == 0 {
+            entries[i] += 16.0
+        }
+    }
+    from_cols(
+        vec4.new(entries[0], entries[1], entries[2], entries[3]),
+        vec4.new(entries[4], entries[5], entries[6], entries[7]),
+        vec4.new(entries[8], entries[9], entries[10], entries[11]),
+        vec4.new(entries[12], entries[13], entries[14], entries[15]),
+    )
+}
+
+fn top_left(m: math.Mat4) -> math.Mat3 {
+    mat3.from_cols(vec3.new(m.x.x, m.x.y, m.x.z), vec3.new(m.y.x, m.y.y, m.y.z), vec3.new(m.z.x,
+        m.z.y, m.z.z))
+}
+
+/// bug: A wrong cofactor sign or transpose breaks multiplication by the inverse.
+/// oracle: A diagonally dominant matrix times its inverse is the identity.
+@test
+pub fn inverse_times_matrix_is_identity() -> Result[(), String] {
+    let outcome = std.prop.check(std.prop.config(), std.prop.u64_in(0, 1000000), fn(seed: u64) ->
+        Result[(), String] {
+        let m = integer_matrix(seed)
+        let Some(inv) = inverse(m) else {
+            return Error("dominant matrix must invert")
+        }
+        let m3 = top_left(m)
+        let Some(inv3) = mat3.inverse(m3) else {
+            return Error("dominant 3x3 must invert")
+        }
+        let tolerance: f64 = 2.842170943040401e-14
+        if !near(mul(inv, m), identity(), tolerance) || !mat3.near(mat3.mul(inv3, m3),
+            mat3.identity(), tolerance) {
+            return Error("inverse by matrix did not yield identity")
+        }
+        Ok(())
+    })
+    if let Error(_) = outcome {
+        Error("inverse law")
+    } else {
+        Ok(())
+    }
+}
+
+/// bug: Evaluating the wrong determinant minor can still pass diagonal examples.
+/// oracle: Integer matrices satisfy det(A B) = det(A) det(B) exactly.
+@test
+pub fn determinant_is_multiplicative() -> Result[(), String] {
+    for seed in 0u64 .. 32 {
+        let a = integer_matrix(seed)
+        let b = integer_matrix(seed + 53)
+        if !float.eq(determinant(mul(a, b)), determinant(a) * determinant(b)) {
+            return Error("determinants must multiply")
+        }
+    }
+    Ok(())
+}
+
+/// bug: Dividing by a zero determinant returns garbage in the inverse.
+/// oracle: A repeated column has rank less than four.
+@test
+pub fn singular_inverse_is_none() -> Result[(), String] {
+    let a = identity()
+    let b = from_cols(a.x, a.y, a.z, a.z)
+    if let Some(_) = inverse(b) {
+        Error("duplicate column must be singular")
+    } else {
+        Ok(())
+    }
+}
+
+/// bug: Row/column or handedness errors move the camera in the wrong direction.
+/// oracle: The view maps its eye to the origin and a target five units away to z=-5.
+@test
+pub fn look_at_maps_eye_to_origin_and_target_to_minus_z() -> Result[(), String] {
+    let eye = vec3.new(1.0, -2.0, 3.0)
+    let target = vec3.new(4.0, 2.0, 3.0)
+    let m = look_at_rh(eye, target, vec3.new(0.0, 0.0, 1.0))
+    if !vec3.near(transform_point(m, eye), vec3.zero(), 1.7763568394002505e-15) || !vec3.near(
+        transform_point(m, target), vec3.new(0.0, 0.0, -5.0), 1.7763568394002505e-15) {
+        return Error("right-handed view coordinates")
+    }
+    Ok(())
+}
+
+/// bug: An OpenGL-style projection maps the near plane to -1.
+/// oracle: Frustum corners land at +/-1 horizontally and vertically, with depth 0 and 1.
+@test
+pub fn perspective_maps_near_far_to_0_1() -> Result[(), String] {
+    let m = perspective_rh(math.PI * 0.5, 2.0, 1.0, 17.0)
+    if !vec3.near(project_point(m, vec3.new(2.0, 1.0, -1.0)), vec3.new(1.0, 1.0, 0.0),
+        1.7763568394002505e-15) || !vec3.near(project_point(m, vec3.new(-34.0, -17.0, -17.0)),
+        vec3.new(-1.0, -1.0, 1.0), 1.7763568394002505e-15) {
+        return Error("perspective depth or framing")
+    }
+    Ok(())
+}

@@ -1,0 +1,83 @@
+pub opaque type Uniform {
+    lo: f64,
+    hi: f64
+}
+
+pub fn uniform_new(lo: f64, hi: f64) -> Result[Uniform, ParamError] {
+    if !std.float.is_finite(lo) || !std.float.is_finite(hi) {
+        return Error(NotFinite)
+    }
+    if !float.lt(lo, hi) {
+        return Error(OutOfRange)
+    }
+    Ok(Uniform(lo: lo, hi: hi))
+}
+
+pub fn uniform_pdf(d: Uniform, x: f64) -> f64 {
+    if !float.eq(x, x) {
+        return x
+    }
+    if float.lt(x, d.lo) || float.ge(x, d.hi) {
+        return 0.0
+    }
+    let width = d.hi - d.lo
+    if std.float.is_finite(width) {
+        1.0 / width
+    } else {
+        0.5 / (d.hi * 0.5 - d.lo * 0.5)
+    }
+}
+
+pub fn uniform_cdf(d: Uniform, x: f64) -> f64 {
+    if float.le(x, d.lo) {
+        return 0.0
+    }
+    if float.ge(x, d.hi) {
+        return 1.0
+    }
+    let width = d.hi - d.lo
+    if std.float.is_finite(width) {
+        return (x - d.lo) / width
+    }
+    (x * 0.5 - d.lo * 0.5) / (d.hi * 0.5 - d.lo * 0.5)
+}
+
+pub fn uniform_quantile(d: Uniform, p: f64) -> f64 {
+    if !is_probability(p) {
+        return nan()
+    }
+    if float.eq(p, 1.0) {
+        return d.hi
+    }
+    let width = d.hi - d.lo
+    if std.float.is_finite(width) {
+        return d.lo + width * p
+    }
+    (1.0 - p) * d.lo + p * d.hi
+}
+
+pub fn uniform_sample(d: Uniform, mut rng: std.rand.Pcg) -> f64 {
+    let x = uniform_quantile(d, std.rand.float64(mut rng))
+    if float.lt(x, d.hi) {
+        return x
+    }
+    // A correctly rounded interpolation can land on the excluded endpoint.
+    let bits = float.to_bits64(d.hi)
+    if float.eq(d.hi, 0.0) {
+        return float.from_bits64(0x8000000000000001)
+    }
+    float.from_bits64(if float.lt(d.hi, 0.0) {
+        bits + 1
+    } else {
+        bits - 1
+    })
+}
+
+pub fn uniform_mean(d: Uniform) -> f64 {
+    d.lo * 0.5 + d.hi * 0.5
+}
+
+pub fn uniform_variance(d: Uniform) -> f64 {
+    let scaled = (d.hi - d.lo) / 3.4641016151377545871
+    scaled * scaled
+}

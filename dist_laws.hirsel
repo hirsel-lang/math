@@ -1,0 +1,288 @@
+fn relative(actual: f64, expected: f64, ratio: f64) -> bool {
+    float.le(float.abs(actual - expected), ratio * float.abs(expected))
+}
+
+fn f64_order(a: f64, b: f64) -> Order {
+    float.total_order(a, b)
+}
+
+fn sample_buffer(n: u64) -> List[f64] {
+    let mut xs: List[f64] = list.with_capacity(n)
+    list.fill(mut xs, n, 0.0)
+    take xs
+}
+
+/// bug: A transcribed AS241 coefficient or branch threshold introduces discontinuity.
+/// oracle: CDF and quantile are inverse across both branch cuts and both tails.
+@test
+pub fn quantile_inverts_cdf() -> Result[(), String] {
+    let d = result.unwrap(normal_new(0.0, 1.0))
+    let probabilities: Inline[f64, 13] =[
+        1e-300,
+        1e-100,
+        1e-20,
+        1.3887943864964e-11,
+        1.38879438649641e-11,
+        0.0749999999999999,
+        0.075,
+        0.0750000000000001,
+        0.5,
+        0.925,
+        0.9250000000000002,
+        0.99,
+        0.9999999999999999,
+    ]
+    for p in probabilities {
+        let actual = normal_cdf(d, normal_quantile(d, p))
+        if !float.le(float.abs(actual - p), 8.881784197001252e-16) {
+            return Error("normal CDF and AS241 quantile roundtrip")
+        }
+    }
+    Ok(())
+}
+
+fn ks_distance(d: Normal, e: Exponential, u: Uniform, kind: u64, mut xs: List[f64]) -> f64 {
+    list.sort_stable(mut xs, f64_order)
+    let n = list.len(xs)
+    let size: f64 = float.from_int(n)
+    let mut distance: f64 = 0.0
+    for i in 0u64 .. n {
+        let position: f64 = float.from_int(i)
+        let x = xs[i]
+        let cdf = match kind {
+            0 => normal_cdf(d, x),
+            1 => exponential_cdf(e, x),
+            _ => uniform_cdf(u, x),
+        }
+        let left = cdf - position / size
+        let right = (position + 1.0) / size - cdf
+        if float.gt(left, distance) {
+            distance = left
+        }
+        if float.gt(right, distance) {
+            distance = right
+        }
+    }
+    distance
+}
+
+/// bug: A mistyped layer, rejection region or tail produces a systematic distribution error.
+/// oracle: 16 independent fixed PCG seeds and precomputed KS/chi-square critical values at alpha=0.001.
+@test
+pub fn sample_goodness_of_fit() -> Result[(), String] {
+    let n: u64 = 65536
+    let d = result.unwrap(normal_new(0.0, 1.0))
+    let e = result.unwrap(exponential_new(1.0))
+    let u = result.unwrap(uniform_new(-3.0, 4.0))
+    let cdf_limit: f64 = 0.0076171875
+    let mut xs = sample_buffer(n)
+    for seed in 0u64 .. 16 {
+        for kind in 0u64 .. 3 {
+            let mut rng = std.rand.new(4048 + kind, seed)
+            for i in 0u64 .. n {
+                xs[i] = match kind {
+                    0 => normal_sample(d, mut rng),
+                    1 => exponential_sample(e, mut rng),
+                    _ => uniform_sample(u, mut rng),
+                }
+            }
+            if !float.lt(ks_distance(d, e, u, kind, mut xs), cdf_limit) {
+                let mut message = string.from("KS statistic exceeded: kind ")
+                string.push_u64(mut message, kind)
+                string.push(mut message, ", seed ")
+                string.push_u64(mut message, seed)
+                return Error(take message)
+            }
+        }
+        discrete_fit(seed, n)?
+    }
+    Ok(())
+}
+
+/// bug: A sampler with incorrect location/scale can pass a test on the standard shape.
+/// oracle: Independent closed-form mean and variance, each within five standard errors.
+@test
+pub fn sample_moments_in_band() -> Result[(), String] {
+    let d = result.unwrap(normal_new(-2.0, 3.0))
+    let e = result.unwrap(exponential_new(0.25))
+    let mut rng = std.rand.new(4048, 916)
+    let mut gaussian = stats.moments()
+    let mut exponential = stats.moments()
+    for i in 0u64 .. 65536 {
+        stats.push(mut gaussian, normal_sample(d, mut rng))
+        stats.push(mut exponential, exponential_sample(e, mut rng))
+    }
+    if !float.lt(float.abs(stats.mean(gaussian) + 2.0), 0.05859375) || !float.lt(float.abs(
+        stats.variance(gaussian) - 9.0), 0.24860) || !float.lt(float.abs(stats.mean(exponential) -
+        4.0), 0.078125) || !float.lt(float.abs(stats.variance(exponential) - 16.0), 0.88389) {
+        return Error("sample moment outside five standard errors")
+    }
+    Ok(())
+}
+
+/// bug: Consuming an extra draw shifts every downstream random variate.
+/// oracle: Compare state after each call against the named primitive draws from the same seed.
+@test
+pub fn fixed_draw_counts() -> Result[(), String] {
+    let u = result.unwrap(uniform_new(-1.0, 1.0))
+    let e = result.unwrap(exponential_new(0.5))
+    let b = result.unwrap(bernoulli_new(1.0))
+    let mut weights: List[f64] = list.with_capacity(3)
+    for x in[1.0f64, 2.0f64, 3.0f64] {
+        list.push(mut weights, x)
+    }
+    let c = result.unwrap(categorical_new(weights))
+    let mut actual = std.rand.new(52, 105)
+    let mut control = actual
+    let _ = uniform_sample(u, mut actual)
+    let _ = std.rand.next(mut control)
+    if std.rand.state(actual) != std.rand.state(control) {
+        return Error("uniform draw count")
+    }
+    let _ = exponential_sample(e, mut actual)
+    let _ = std.rand.next(mut control)
+    if std.rand.state(actual) != std.rand.state(control) {
+        return Error("exponential draw count")
+    }
+    let _ = bernoulli_sample(b, mut actual)
+    let _ = std.rand.next(mut control)
+    if std.rand.state(actual) != std.rand.state(control) {
+        return Error("Bernoulli draw count")
+    }
+    let _ = categorical_sample(c, mut actual)
+    let _ = std.rand.below(mut control, 3)
+    let _ = std.rand.float64(mut control)
+    if std.rand.state(actual) != std.rand.state(control) {
+        return Error("categorical draw count")
+    }
+    Ok(())
+}
+
+/// bug: Computing ln(1-u) differently from the quantile changes deterministic sample streams.
+/// oracle: Inversion maps the PCG uniform draw to the same quantile, bit for bit.
+@test
+pub fn exponential_sample_is_quantile_of_the_draw() -> Result[(), String] {
+    let e = result.unwrap(exponential_new(3.0))
+    let mut actual = std.rand.new(410, 7)
+    let mut control = actual
+    for i in 0u64 .. 1024 {
+        let sample = exponential_sample(e, mut actual)
+        let expected = exponential_quantile(e, std.rand.float64(mut control))
+        if float.to_bits64(sample) != float.to_bits64(expected) {
+            return Error("exponential sampler is not inversion")
+        }
+    }
+    Ok(())
+}
+
+/// bug: A u64 threshold can wrap for p=1 or round p=2^-64 to zero.
+/// oracle: Compare the next raw draw directly against 0, 1, and 2^63.
+@test
+pub fn bernoulli_edges() -> Result[(), String] {
+    let d0 = result.unwrap(bernoulli_new(0.0))
+    let d1 = result.unwrap(bernoulli_new(1.0))
+    let d_half = result.unwrap(bernoulli_new(0.5))
+    let d_min = result.unwrap(bernoulli_new(5.421010862427522e-20))
+    for seed in 0u64 .. 128 {
+        let mut rng = std.rand.new(7, seed)
+        if bernoulli_sample(d0, mut rng) || !bernoulli_sample(d1, mut rng) {
+            return Error("Bernoulli endpoints")
+        }
+        let mut twin = rng
+        let raw = std.rand.next(mut twin)
+        if bernoulli_sample(d_half, mut rng) != (raw < 0x8000000000000000) {
+            return Error("Bernoulli half threshold")
+        }
+        let rare = std.rand.next(mut twin)
+        if bernoulli_sample(d_min, mut rng) != (rare == 0) {
+            return Error("Bernoulli minimum positive threshold")
+        }
+    }
+    Ok(())
+}
+
+/// bug: Misclassifying a residual bucket changes the aggregate alias probability.
+/// oracle: Rational weights 1/10, 0, 3/10, 6/10, including zero support.
+@test
+pub fn alias_table_is_exact() -> Result[(), String] {
+    let mut weights: List[f64] = list.with_capacity(4)
+    for w in[1.0f64, 0.0f64, 3.0f64, 6.0f64] {
+        list.push(mut weights, w)
+    }
+    let allowance = categorical_bytes(4)
+    let allocation = bound bytes allowance {
+        categorical_new(weights)
+    }
+    let Ok(Ok(take d)) = allocation else {
+        return Error("alias allocation bound")
+    }
+    let expected: Inline[f64, 4] =[0.1, 0.0, 0.3, 0.6]
+    for k in 0u64 .. 4 {
+        if !relative(categorical_pmf(d, k), expected[k], EPSILON) {
+            return Error("alias implied mass")
+        }
+    }
+    let mut rng = std.rand.new(91, 7)
+    for i in 0u64 .. 4096 {
+        if categorical_sample(d, mut rng) == 1 {
+            return Error("zero-weight alias was sampled")
+        }
+    }
+    Ok(())
+}
+
+/// bug: A malformed parameter can make rejection loops diverge or return nonsense.
+/// oracle: Validated parameter domains and distinct refusal categories.
+@test
+pub fn bad_parameters_are_refused() -> Result[(), String] {
+    let Error(NotFinite) = uniform_new(0.0, infinity()) else {
+        return Error("uniform infinity")
+    }
+    let Error(OutOfRange) = uniform_new(1.0, 1.0) else {
+        return Error("uniform equal bounds")
+    }
+    let Error(OutOfRange) = normal_new(0.0, -1.0) else {
+        return Error("negative normal deviation")
+    }
+    let Error(NotFinite) = normal_new(nan(), 1.0) else {
+        return Error("NaN normal mean")
+    }
+    let Error(OutOfRange) = exponential_new(0.0) else {
+        return Error("zero exponential rate")
+    }
+    let Error(NotFinite) = exponential_new(nan()) else {
+        return Error("NaN exponential rate")
+    }
+    let Error(OutOfRange) = bernoulli_new(1.01) else {
+        return Error("Bernoulli outside unit interval")
+    }
+    let Error(OutOfRange) = binomial_new(9, -0.01) else {
+        return Error("binomial outside unit interval")
+    }
+    let Error(NotFinite) = binomial_new(9, nan()) else {
+        return Error("NaN binomial probability")
+    }
+    let Error(OutOfRange) = poisson_new(-1.0) else {
+        return Error("negative Poisson rate")
+    }
+    let Error(NotFinite) = poisson_new(infinity()) else {
+        return Error("infinite Poisson rate")
+    }
+    let mut weights: List[f64] = list.with_capacity(1)
+    let Error(Empty) = categorical_new(weights) else {
+        return Error("empty categorical weights")
+    }
+    list.push(mut weights, 0.0)
+    let Error(OutOfRange) = categorical_new(weights) else {
+        return Error("zero categorical mass")
+    }
+    weights[0] = nan()
+    let Error(NotFinite) = categorical_new(weights) else {
+        return Error("NaN categorical weight")
+    }
+    weights[0] = -1.0
+    let Error(OutOfRange) = categorical_new(weights) else {
+        return Error("negative categorical weight")
+    }
+    Ok(())
+}

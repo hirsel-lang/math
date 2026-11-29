@@ -1,0 +1,324 @@
+fn fixture(r: u64, c: u64, seed: u64) -> Matrix {
+    let mut state = std.rand.new(3, seed)
+    let mut m = result.unwrap(zeros(r, c))
+    for i in 0u64 .. r {
+        for j in 0u64 .. c {
+            let value: f64 = float.from_int(std.rand.below(mut state, 31))
+            m.data[i * c + j] = (value - 15.0) / 7.0
+        }
+    }
+    take m
+}
+
+fn textbook_mul(a: Matrix, b: Matrix) -> Matrix {
+    let mut c = result.unwrap(zeros(a.rows, b.cols))
+    for i in 0u64 .. a.rows {
+        for k in 0u64 .. a.cols {
+            for j in 0u64 .. b.cols {
+                let old = get(c, i, j)
+                set(mut c, i, j, old + get(a, i, k) * get(b, k, j))
+            }
+        }
+    }
+    take c
+}
+
+fn all_bits_equal(a: Matrix, b: Matrix) -> bool {
+    if a.rows != b.rows || a.cols != b.cols {
+        return false
+    }
+    for i in 0u64 .. list.len(a.data) {
+        if float.to_bits64(a.data[i]) != float.to_bits64(b.data[i]) {
+            return false
+        }
+    }
+    true
+}
+
+/// bug: Reordering terms, losing a remainder or applying a tile twice changes the result.
+/// oracle: An untiled i-k-j loop with independently indexed cells.
+@test
+pub fn mul_equals_textbook_loop_bitwise() -> Result[(), String] {
+    for k in[0u64, 1u64, 3u64, 4u64, 5u64, 127u64, 128u64, 129u64] {
+        for n in[0u64, 1u64, 3u64, 127u64, 128u64, 129u64] {
+            let a = fixture(3, k, 3)
+            let b = fixture(k, n, 5)
+            if !all_bits_equal(mul(a, b), textbook_mul(a, b)) {
+                return Error("blocked GEMM differs in one or more bits")
+            }
+        }
+    }
+    Ok(())
+}
+
+/// bug: A changed reduction tree loses small terms in counterexamples with cancellation.
+/// oracle: An indexed reference with one lane per residue class, a fixed merge and a scalar tail.
+@test
+pub fn dot_follows_the_contract_order() -> Result[(), String] {
+    let source: Inline[f64, 19] =[
+        1e18,
+        -1e18,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        8.0,
+        -9.0,
+        1.0,
+        1.0,
+        2.0,
+        -1.0,
+        0.5,
+        -3.0,
+        -2.0,
+        3.0,
+        0.125,
+        -16.0,
+        0.5,
+    ]
+    let mut x: List[f64] = list.with_capacity(19)
+    let mut y: List[f64] = list.with_capacity(19)
+    for i in 0u64 .. 19 {
+        list.push(mut x, source[i])
+        list.push(mut y, 1.0)
+    }
+    for n in 0u64 .. 20 {
+        let mut lanes: Inline[f64, 8] =[0.0; 8]
+        let bulk = n - n % 8
+        for i in 0u64 .. bulk {
+            lanes[i % 8] += source[i]
+        }
+        let mut expected = ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3])) + ((lanes[4] +
+            lanes[5]) + (lanes[6] + lanes[7]))
+        for i in bulk .. n {
+            expected += source[i]
+        }
+        if float.to_bits64(dot(list.slice(x, 0, n), list.slice(y, 0, n))) != float.to_bits64(
+            expected) {
+            return Error("dot order")
+        }
+    }
+    Ok(())
+}
+
+fn from_fixture(r: u64, c: u64, values: Inline[f64, 9]) -> Matrix {
+    let mut m = result.unwrap(zeros(r, c))
+    for i in 0u64 .. r * c {
+        m.data[i] = values[i]
+    }
+    take m
+}
+
+/// bug: A missing row pivot, incorrect lower factor, or pivot order corrupts LU.
+/// oracle: P*A = L*U for an input whose first pivot is zero and needs two row swaps.
+@test
+pub fn lu_reconstructs_and_pivots() -> Result[(), String] {
+    let a = from_fixture(3, 3,[0.0, 1.0, 2.0, 1.0, 0.0, 3.0, 2.0, 5.0, 1.0])
+    let f = result.unwrap(lu(aligned_copy(a)))
+    let mut pa = aligned_copy(a)
+    for i in 0u64 .. 3 {
+        let p = f.pivots[i]
+        if i != p {
+            for j in 0u64 .. 3 {
+                list.swap(mut pa.data, i * 3 + j, p * 3 + j)
+            }
+        }
+    }
+    for i in 0u64 .. 3 {
+        for j in 0u64 .. 3 {
+            let mut reconstruction: f64 = 0.0
+            for k in 0u64 .. std.order.min(i, j) + 1 {
+                let l: f64 = if k == i {
+                    1.0
+                } else {
+                    get(f.packed, i, k)
+                }
+                if float.gt(float.abs(l), 1.0) {
+                    return Error("partial pivot bound")
+                }
+                reconstruction += l * get(f.packed, k, j)
+            }
+            if !float.le(float.abs(reconstruction - get(pa, i, j)), 7.105427357601002e-15) {
+                return Error("P*A != L*U")
+            }
+        }
+    }
+    Ok(())
+}
+
+/// bug: Applying pivots to the matrix but not the right-hand side spoils the solution.
+/// oracle: Backward residual on a pivoted system and rational Hilbert matrices with known solution.
+@test
+pub fn solve_residual_is_backward_stable() -> Result[(), String] {
+    let a = from_fixture(3, 3,[0.0, 1.0, 2.0, 1.0, 0.0, 3.0, 2.0, 5.0, 1.0])
+    let b = from_fixture(3, 2,[1.0, 0.0, 1.0, 2.0, -1.0, -1.0, 0.0, 0.0, 0.0])
+    let x = result.unwrap(solve(a, b))
+    let mut residual = result.unwrap(zeros(3, 2))
+    sub_into(mut residual, textbook_mul(a, x), b)
+    let scale_term = norm_inf(a) * norm_inf(x) + norm_inf(b)
+    if !float.le(norm_inf(residual), 5.329070518200751e-15 * scale_term) {
+        return Error("pivoted solve backward residual")
+    }
+    for n in[3u64, 4u64] {
+        let mut h = result.unwrap(zeros(n, n))
+        let mut rhs = result.unwrap(zeros(n, 1))
+        for i in 0u64 .. n {
+            let mut total: f64 = 0.0
+            for j in 0u64 .. n {
+                let divisor: f64 = float.from_int(i + j + 1)
+                let coefficient: f64 = float.from_int(j + 1)
+                set(mut h, i, j, 1.0 / divisor)
+                total += coefficient / divisor
+            }
+            set(mut rhs, i, 0, total)
+        }
+        let solution = result.unwrap(solve(h, rhs))
+        for i in 0u64 .. n {
+            let expected: f64 = float.from_int(i + 1)
+            if !float.le(float.abs(get(solution, i, 0) - expected), 3.637978807091713e-12) {
+                return Error("Hilbert system known solution")
+            }
+        }
+    }
+    Ok(())
+}
+
+/// bug: Reading the lower triangle or accepting a nonpositive pivot breaks the factor.
+/// oracle: R^T R = A with junk below A's supplied upper triangle.
+@test
+pub fn cholesky_factor_and_refusal() -> Result[(), String] {
+    let a = from_fixture(3, 3,[4.0, 2.0, -2.0, 99.0, 5.0, 2.0, 99.0, 99.0, 6.0])
+    let f = result.unwrap(cholesky(take a))
+    let actual = textbook_mul(transpose(f.upper), f.upper)
+    let expected = from_fixture(3, 3,[4.0, 2.0, -2.0, 2.0, 5.0, 2.0, -2.0, 2.0, 6.0])
+    let mut delta = result.unwrap(zeros(3, 3))
+    sub_into(mut delta, actual, expected)
+    if !float.le(max_abs(delta), 7.105427357601002e-15) {
+        return Error("upper Cholesky reconstruction")
+    }
+    let bad = from_fixture(2, 2,[1.0, 2.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    match cholesky(take bad) {
+        Error(NotPositiveDefinite(1)) => Ok(()),
+        _ => Error("indefinite Schur complement must refuse at row one"),
+    }
+}
+
+/// bug: Reflector order or tau errors can break Q and the least-squares solution independently.
+/// oracle: Q^T Q = I, Q R = A and A^T(A x - b) = 0.
+@test
+pub fn qr_is_orthogonal_and_solves_least_squares() -> Result[(), String] {
+    let a = fixture(7, 3, 89)
+    let b = fixture(7, 2, 71)
+    let f = qr(aligned_copy(a))
+    let q = qr_q(f)
+    let r = qr_r(f)
+    let mut delta = result.unwrap(zeros(3, 3))
+    sub_into(mut delta, textbook_mul(transpose(q), q), result.unwrap(identity(3)))
+    if !float.le(max_abs(delta), 7.105427357601002e-15) {
+        return Error("Q^T Q != I")
+    }
+    let mut reconstruction = result.unwrap(zeros(7, 3))
+    sub_into(mut reconstruction, textbook_mul(q, r), a)
+    if !float.le(max_abs(reconstruction), 1.4210854715202004e-14) {
+        return Error("Q R != A")
+    }
+    let mut x = aligned_copy(b)
+    let Ok(()) = qr_solve(f, mut x) else {
+        return Error("full rank QR solve")
+    }
+    let mut residual = result.unwrap(zeros(7, 2))
+    sub_into(mut residual, textbook_mul(a, x), b)
+    let normal_equation = textbook_mul(transpose(a), residual)
+    if !float.le(max_abs(normal_equation), 5.684341886080802e-14) {
+        return Error("least-squares normal equation")
+    }
+    let bad = from_fixture(3, 2,[1.0, 1.0, 2.0, 2.0, 4.0, 4.0, 0.0, 0.0, 0.0])
+    let f_bad = qr(take bad)
+    let mut rhs = fixture(3, 1, 0)
+    match qr_solve(f_bad, mut rhs) {
+        Error(RankDeficient(1)) => Ok(()),
+        _ => Error("duplicate column must refuse at column one"),
+    }
+}
+
+/// bug: A zero pivot must stop before a division produces infinity.
+/// oracle: A 2x2 matrix with proportional rows is singular at the second pivot.
+@test
+pub fn singular_is_an_error_not_infinity() -> Result[(), String] {
+    let a = from_fixture(2, 2,[2.0, 4.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    match lu(take a) {
+        Error(Singular(1)) => Ok(()),
+        _ => Error("proportional rows have one pivot"),
+    }
+}
+
+/// bug: Overflowing element or byte counts can allocate the wrong storage.
+/// oracle: Exact 128-bit multiplication shows both specified shapes exceed u64 bytes.
+@test
+pub fn hostile_shapes_are_refused() -> Result[(), String] {
+    if let Error(TooLarge) = zeros(1099511627776, 1099511627776) {
+        if let Error(TooLarge) = zeros(1, 2305843009213693952) {
+            return Ok(())
+        }
+    }
+    Error("overflowing shape was accepted")
+}
+
+/// bug: An in-place operation that allocates workspace breaks restricted consumers.
+/// oracle: Zero logical admission with the same numerical results as the hand-computed values.
+@test
+pub fn in_place_operations_admit_nothing() -> Result[(), String] {
+    let a = from_fixture(2, 2,[4.0, 0.0, 0.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    let f = result.unwrap(lu(aligned_copy(a)))
+    let g = result.unwrap(cholesky(aligned_copy(a)))
+    let mut c = result.unwrap(zeros(2, 2))
+    let mut x = from_fixture(2, 1,[8.0, 27.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    let mut y = aligned_copy(x)
+    let input = from_fixture(2, 1,[2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    let mut output: List[f64] = list.with_capacity(2)
+    list.fill(mut output, 2, 0.0)
+    let admission = bound bytes 0 {
+        mul_into(mut c, a, a)
+        lu_solve(f, mut x)
+        cholesky_solve(g, mut y)
+        mul_vec_into(mut output, a, input.data)
+    }
+    if let Error(_) = admission {
+        return Error("in-place matrix operation admitted bytes")
+    }
+    if !all_bits_equal(x, input) || !all_bits_equal(y, input) || !float.eq(get(c, 1, 1), 81.0) ||
+        !float.eq(output[1], 27.0) {
+        return Error("in-place matrix results")
+    }
+    Ok(())
+}
+
+/// bug: Geometric capacity growth exceeds the stated workspace.
+/// oracle: One exact matrix allocation, one pivot array, and two QR work rows.
+@test
+pub fn allocating_operations_fit_their_stated_bytes() -> Result[(), String] {
+    let a = fixture(5, 5, 47)
+    let result = bound bytes allocation_bytes(5, 5) {
+        mul(a, a)
+    }
+    let Ok(take c) = result else {
+        return Error("GEMM allocation exceeded")
+    }
+    let alloc_lu = bound bytes 40 {
+        lu(take c)
+    }
+    let Ok(Ok(take _factor)) = alloc_lu else {
+        return Error("LU pivot allocation exceeded")
+    }
+    let b = fixture(9, 5, 83)
+    let alloc_qr = bound bytes 80 {
+        qr(take b)
+    }
+    let Ok(take q) = alloc_qr else {
+        return Error("QR workspace allocation exceeded")
+    }
+    if q.packed.rows != 9 {
+        return Error("QR shape")
+    }
+    Ok(())
+}

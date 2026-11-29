@@ -1,0 +1,51 @@
+pub fn from_cols(x: math.Vec2, y: math.Vec2) -> math.Mat2 {
+    math.Mat2(x: x, y: y)
+}
+
+pub fn identity() -> math.Mat2 {
+    from_cols(vec2.new(1.0, 0.0), vec2.new(0.0, 1.0))
+}
+
+pub fn mul_vec(m: math.Mat2, v: math.Vec2) -> math.Vec2 {
+    vec2.add(vec2.scale(m.x, v.x), vec2.scale(m.y, v.y))
+}
+
+pub fn mul(a: math.Mat2, b: math.Mat2) -> math.Mat2 {
+    from_cols(mul_vec(a, b.x), mul_vec(a, b.y))
+}
+
+pub fn transpose(m: math.Mat2) -> math.Mat2 {
+    from_cols(vec2.new(m.x.x, m.y.x), vec2.new(m.x.y, m.y.y))
+}
+
+pub fn add(a: math.Mat2, b: math.Mat2) -> math.Mat2 {
+    from_cols(vec2.add(a.x, b.x), vec2.add(a.y, b.y))
+}
+
+pub fn sub(a: math.Mat2, b: math.Mat2) -> math.Mat2 {
+    from_cols(vec2.sub(a.x, b.x), vec2.sub(a.y, b.y))
+}
+
+pub fn scale(a: math.Mat2, s: f64) -> math.Mat2 {
+    from_cols(vec2.scale(a.x, s), vec2.scale(a.y, s))
+}
+
+pub fn eq(a: math.Mat2, b: math.Mat2) -> bool {
+    vec2.eq(a.x, b.x) && vec2.eq(a.y, b.y)
+}
+
+pub fn near(a: math.Mat2, b: math.Mat2, tol: f64) -> bool {
+    vec2.near(a.x, b.x, tol) && vec2.near(a.y, b.y, tol)
+}
+
+pub fn determinant(m: math.Mat2) -> f64 {
+    vec2.perp_dot(m.x, m.y)
+}
+
+pub fn inverse(m: math.Mat2) -> Option[math.Mat2] {
+    let d = determinant(m)
+    if !std.float.is_finite(d) || float.eq(d, 0.0) {
+        return None
+    }
+    Some(from_cols(vec2.new(m.y.y / d, -m.x.y / d), vec2.new(-m.y.x / d, m.x.x / d)))
+}

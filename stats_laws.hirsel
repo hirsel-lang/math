@@ -1,0 +1,148 @@
+fn close(actual: f64, expected: f64, absolute: f64) -> bool {
+    float.le(float.abs(actual - expected), absolute)
+}
+
+/// bug: Omitting a cross term in the combination gives incorrect higher central moments.
+/// oracle: Two passes around the exact rational mean of a small integer dataset.
+@test
+pub fn merge_equals_one_stream() -> Result[(), String] {
+    let data: Inline[f64, 8] =[-2.0, 6.0, -4.0, 0.0, 1.0, 1.0, 4.0, 2.0]
+    let mut stream = moments()
+    let mut a = moments()
+    let mut b = moments()
+    let mut v2: f64 = 0.0
+    let mut v3: f64 = 0.0
+    let mut v4: f64 = 0.0
+    for i in 0u64 .. 8 {
+        push(mut stream, data[i])
+        if i < 3 {
+            push(mut a, data[i])
+        } else {
+            push(mut b, data[i])
+        }
+        let d = data[i] - 1.0
+        v2 += d * d
+        v3 += d * d * d
+        v4 += d * d * d * d
+    }
+    let combined = merge(a, b)
+    let tol: f64 = 1.4210854715202004e-14
+    if !close(mean(combined), 1.0, tol) || !close(mean(combined), mean(stream), tol) || !close(
+        variance_population(combined), v2 / 8.0, tol) || !close(skewness(combined), v3 * float.sqrt(
+        8.0) / (v2 * float.sqrt(v2)), tol) || !close(kurtosis(combined), 8.0 * v4 / (v2 * v2) - 3.0,
+        tol) {
+        return Error("parallel central moments disagree with two-pass values")
+    }
+    Ok(())
+}
+
+/// bug: Computing raw kurtosis or dropping the one-pass M3/M4 correction changes the known shapes.
+/// oracle: An equal-weight two-point distribution has excess kurtosis -2; a p=1/4 Bernoulli has skewness 2/sqrt(3).
+@test
+pub fn skewness_and_kurtosis_of_known_shapes() -> Result[(), String] {
+    let mut symmetric = moments()
+    for x in[-1.0f64, 1.0f64, -1.0f64, 1.0f64] {
+        push(mut symmetric, x)
+    }
+    let mut skewed = moments()
+    for x in[0.0f64, 0.0f64, 0.0f64, 1.0f64] {
+        push(mut skewed, x)
+    }
+    let tol: f64 = 3.552713678800501e-15
+    if !close(skewness(symmetric), 0.0, tol) || !close(kurtosis(symmetric), -2.0, tol) || !close(
+        skewness(skewed), 2.0 / float.sqrt(3.0f64), tol) || !close(kurtosis(skewed), -2.0 / 3.0,
+        tol) {
+        return Error("standardized third and fourth moments")
+    }
+    Ok(())
+}
+
+/// bug: Using n instead of n-1 when interpolating chooses a different sample rank.
+/// oracle: Type 7 gives 0.25*(n-1) on the ordered table 0..n-1, for n=1..5.
+@test
+pub fn quantile_type_7_and_order_invariance() -> Result[(), String] {
+    for n in 1u64 .. 6 {
+        let mut ordered: List[f64] = list.with_capacity(n)
+        let mut permuted: List[f64] = list.with_capacity(n)
+        for j in 0u64 .. n {
+            list.push(mut ordered, float.from_int(j))
+            list.push(mut permuted, float.from_int(n - 1 - j))
+        }
+        let end: f64 = float.from_int(n - 1)
+        for q in[0.0f64, 0.25f64, 0.5f64, 0.75f64, 1.0f64] {
+            let expected = end * q
+            if !float.eq(quantile(mut permuted, q), expected) || !float.eq(quantile_sorted(ordered,
+                q), expected) {
+                return Error("Type 7 reproducibility across ordering")
+            }
+        }
+    }
+    Ok(())
+}
+
+/// bug: Partitioning only by a single endpoint can reduce the input by one per pass.
+/// oracle: Sorted, reverse, organ-pipe and all-equal data have known selected values under an n log n budget.
+@test
+pub fn select_is_bounded_on_hostile_orders() -> Result[(), String] {
+    let n: u64 = 65536
+    let mut xs: List[f64] = list.with_capacity(n)
+    list.fill(mut xs, n, 0.0)
+    for order in 0u64 .. 4 {
+        for i in 0u64 .. n {
+            let x = match order {
+                0 => i,
+                1 => n - 1 - i,
+                2 => std.order.min(i, n - 1 - i),
+                _ => 31,
+            }
+            xs[i] = float.from_int(x)
+        }
+        let output = bound steps 67108864 {
+            let mut local: List[f64] = clone(xs)
+            select(mut local, n / 2)
+        }
+        let Ok(value) = output else {
+            return Error("selection step bound")
+        }
+        let expected: f64 = match order {
+            0 => 32768.0,
+            1 => 32768.0,
+            2 => 16384.0,
+            _ => 31.0,
+        }
+        if !float.eq(value, expected) {
+            return Error("selection rank on hostile order")
+        }
+    }
+    Ok(())
+}
+
+/// bug: Giving distinct ranks to ties changes the covariance of ranks.
+/// oracle: The centered average ranks are (-0.5,-0.5,1) and (0.5,0.5,-1) in the first case.
+/// The second case has hand-calculated rank correlation sqrt(9/10).
+@test
+pub fn spearman_with_ties() -> Result[(), String] {
+    let mut x: List[f64] = list.with_capacity(4)
+    let mut y: List[f64] = list.with_capacity(4)
+    for value in[0.0f64, 0.0f64, 7.0f64] {
+        list.push(mut x, value)
+    }
+    for value in[2.0f64, 2.0f64, -1.0f64] {
+        list.push(mut y, value)
+    }
+    if !close(spearman(x, y), -1.0, 3.552713678800501e-15) {
+        return Error("reversed tied ranking")
+    }
+    list.clear(mut x)
+    list.clear(mut y)
+    for value in[1.0f64, 2.0f64, 2.0f64, 3.0f64] {
+        list.push(mut x, value)
+    }
+    for value in[1.0f64, 3.0f64, 2.0f64, 4.0f64] {
+        list.push(mut y, value)
+    }
+    if !close(spearman(x, y), 0.9486832980505138, 3.552713678800501e-15) {
+        return Error("different tie structure")
+    }
+    Ok(())
+}

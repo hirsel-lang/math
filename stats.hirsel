@@ -1,0 +1,223 @@
+// Pébay's one-pass and parallel updates for the central moments.
+pub opaque type Moments {
+    n: u64,
+    origin: f64,
+    offset: f64,
+    m2: f64,
+    m3: f64,
+    m4: f64,
+    lo: f64,
+    hi: f64,
+}
+
+fn nan() -> f64 {
+    float.from_bits64(0x7ff8000000000000)
+}
+
+pub fn moments() -> Moments {
+    Moments(n: 0, origin: 0.0, offset: 0.0, m2: 0.0, m3: 0.0, m4: 0.0, lo: nan(), hi: nan())
+}
+
+pub fn push(mut m: Moments, x: f64) {
+    if m.n == 0 {
+        m.n = 1
+        m.origin = x
+        m.lo = x
+        m.hi = x
+        if !std.float.is_finite(x) {
+            m.m2 = nan()
+            m.m3 = nan()
+            m.m4 = nan()
+        }
+        return
+    }
+    let previous: f64 = float.from_int(m.n)
+    m.n += 1
+    let n: f64 = float.from_int(m.n)
+    let delta = (x - m.origin) - m.offset
+    let step = delta / n
+    let square = step * step
+    let term = delta * step * previous
+    m.m4 += term * square * (n * (n - 3.0) + 3.0) + 6.0 * square * m.m2 - 4.0 * step * m.m3
+    m.m3 += term * step * (n - 2.0) - 3.0 * step * m.m2
+    m.m2 += term
+    m.offset += step
+    m.lo = min_value(m.lo, x)
+    m.hi = max_value(m.hi, x)
+}
+
+fn min_value(a: f64, b: f64) -> f64 {
+    if !float.eq(a, a) || float.lt(a, b) {
+        a
+    } else {
+        b
+    }
+}
+
+fn max_value(a: f64, b: f64) -> f64 {
+    if !float.eq(a, a) || float.gt(a, b) {
+        a
+    } else {
+        b
+    }
+}
+
+pub fn push_all(mut m: Moments, xs: List[f64]) {
+    for i in 0u64 .. list.len(xs) {
+        push(mut m, xs[i])
+    }
+}
+
+pub fn merge(a: Moments, b: Moments) -> Moments {
+    if a.n == 0 {
+        return b
+    }
+    if b.n == 0 {
+        return a
+    }
+    let n_total = a.n + b.n
+    let n: f64 = float.from_int(n_total)
+    let na: f64 = float.from_int(a.n)
+    let nb: f64 = float.from_int(b.n)
+    let delta = (b.origin - a.origin) + (b.offset - a.offset)
+    let d2 = delta * delta
+    let wb = nb / n
+    let wa = na / n
+    let pair_weight = na * wb
+    let m2 = a.m2 + b.m2 + d2 * pair_weight
+    let m3 = a.m3 + b.m3 + d2 * delta * pair_weight * (wa - wb) + 3.0 * delta * (wa * b.m2 - wb *
+        a.m2)
+    let m4 = a.m4 + b.m4 + d2 * d2 * pair_weight * (wa * wa - wa * wb + wb * wb) + 6.0 * d2 * (wa *
+        wa * b.m2 + wb * wb * a.m2) + 4.0 * delta * (wa * b.m3 - wb * a.m3)
+    Moments(n: n_total, origin: a.origin, offset: a.offset + delta * wb, m2: m2, m3: m3, m4: m4,
+        lo: min_value(a.lo, b.lo), hi: max_value(a.hi, b.hi))
+}
+
+pub fn count(m: Moments) -> u64 {
+    m.n
+}
+
+pub fn mean(m: Moments) -> f64 {
+    if m.n == 0 {
+        nan()
+    } else {
+        m.origin + m.offset
+    }
+}
+
+/// Sample variance (Bessel corrected).
+pub fn variance(m: Moments) -> f64 {
+    if m.n < 2 {
+        return nan()
+    }
+    let denominator: f64 = float.from_int(m.n - 1)
+    m.m2 / denominator
+}
+
+pub fn variance_population(m: Moments) -> f64 {
+    if m.n == 0 {
+        return nan()
+    }
+    let n: f64 = float.from_int(m.n)
+    m.m2 / n
+}
+
+pub fn stddev(m: Moments) -> f64 {
+    float.sqrt(variance(m))
+}
+
+/// Skewness of the empirical distribution.
+pub fn skewness(m: Moments) -> f64 {
+    let n: f64 = float.from_int(m.n)
+    (m.m3 / m.m2) * (float.sqrt(n) / float.sqrt(m.m2))
+}
+
+/// Excess kurtosis of the empirical distribution.
+pub fn kurtosis(m: Moments) -> f64 {
+    let n: f64 = float.from_int(m.n)
+    (m.m4 / m.m2) * (n / m.m2) - 3.0
+}
+
+pub fn min(m: Moments) -> f64 {
+    m.lo
+}
+
+pub fn max(m: Moments) -> f64 {
+    m.hi
+}
+
+pub opaque type Pair {
+    n: u64,
+    x0: f64,
+    y0: f64,
+    mx: f64,
+    my: f64,
+    sxx: f64,
+    syy: f64,
+    sxy: f64,
+}
+
+pub type Fit {
+    slope: f64,
+    intercept: f64,
+    r_squared: f64,
+    residual_stddev: f64
+}
+
+pub fn pair() -> Pair {
+    Pair(n: 0, x0: 0.0, y0: 0.0, mx: 0.0, my: 0.0, sxx: 0.0, syy: 0.0, sxy: 0.0)
+}
+
+pub fn push_pair(mut p: Pair, x: f64, y: f64) {
+    if p.n == 0 {
+        p.n = 1
+        p.x0 = x
+        p.y0 = y
+        return
+    }
+    p.n += 1
+    let n: f64 = float.from_int(p.n)
+    let centered_x = x - p.x0
+    let centered_y = y - p.y0
+    let dx = centered_x - p.mx
+    let dy = centered_y - p.my
+    p.mx += dx / n
+    p.my += dy / n
+    p.sxx += dx * (centered_x - p.mx)
+    p.syy += dy * (centered_y - p.my)
+    p.sxy += dx * (centered_y - p.my)
+}
+
+pub fn covariance(p: Pair) -> f64 {
+    if p.n < 2 {
+        return nan()
+    }
+    let d: f64 = float.from_int(p.n - 1)
+    p.sxy / d
+}
+
+pub fn pearson(p: Pair) -> f64 {
+    (p.sxy / float.sqrt(p.sxx)) / float.sqrt(p.syy)
+}
+
+pub fn linear_fit(p: Pair) -> Option[Fit] {
+    if p.n < 2 || float.eq(p.sxx, 0.0) {
+        return None
+    }
+    let slope = p.sxy / p.sxx
+    let intercept = (p.y0 - slope * p.x0) + (p.my - slope * p.mx)
+    let correlation = pearson(p)
+    let r_squared: f64 = if float.eq(p.syy, 0.0) {
+        1.0
+    } else {
+        min_value(correlation * correlation, 1.0)
+    }
+    let residual_stddev = if p.n <= 2 {
+        nan()
+    } else {
+        let d: f64 = float.from_int(p.n - 2)
+        float.sqrt(max_value(0.0, p.syy - slope * p.sxy) / d)
+    }
+    Some(Fit(slope: slope, intercept: intercept, r_squared: r_squared,
+        residual_stddev: residual_stddev))
+}

@@ -1,0 +1,157 @@
+fn make(v: math.Vec3, w: f64) -> math.Quat {
+    math.Quat(x: v.x, y: v.y, z: v.z, w: w)
+}
+
+fn xyz(q: math.Quat) -> math.Vec3 {
+    vec3.new(q.x, q.y, q.z)
+}
+
+fn as_vec(q: math.Quat) -> math.Vec4 {
+    vec4.new(q.x, q.y, q.z, q.w)
+}
+
+fn from_vec(v: math.Vec4) -> math.Quat {
+    math.Quat(x: v.x, y: v.y, z: v.z, w: v.w)
+}
+
+pub fn identity() -> math.Quat {
+    make(vec3.zero(), 1.0)
+}
+
+/// Builds a rotation about a unit axis.
+pub fn from_axis_angle(axis: math.Vec3, angle: f64) -> math.Quat {
+    let (s, c) = std.float.sin_cos(angle * 0.5)
+    make(vec3.scale(axis, s), c)
+}
+
+pub fn from_rotation_x(a: f64) -> math.Quat {
+    from_axis_angle(vec3.new(1.0, 0.0, 0.0), a)
+}
+
+pub fn from_rotation_y(a: f64) -> math.Quat {
+    from_axis_angle(vec3.new(0.0, 1.0, 0.0), a)
+}
+
+pub fn from_rotation_z(a: f64) -> math.Quat {
+    from_axis_angle(vec3.new(0.0, 0.0, 1.0), a)
+}
+
+pub fn from_euler_yxz(yaw: f64, pitch: f64, roll: f64) -> math.Quat {
+    mul(mul(from_rotation_y(yaw), from_rotation_x(pitch)), from_rotation_z(roll))
+}
+
+pub fn to_euler_yxz(q: math.Quat) -> (f64, f64, f64) {
+    let m = mat3.from_quat(q)
+    let cos_pitch = float.sqrt(m.z.x * m.z.x + m.z.z * m.z.z)
+    let pitch = atan2(-m.z.y, cos_pitch)
+    if float.le(cos_pitch, 8.881784197001252e-16) {
+        return (atan2(-m.x.z, m.x.x), pitch, 0.0)
+    }
+    (atan2(m.z.x, m.z.z), pitch, atan2(m.x.y, m.y.y))
+}
+
+pub fn to_axis_angle(q: math.Quat) -> (math.Vec3, f64) {
+    let axis = xyz(q)
+    let size = vec3.length(axis)
+    if float.eq(size, 0.0) {
+        return (vec3.new(1.0, 0.0, 0.0), 2.0 * atan2(0.0, q.w))
+    }
+    (vec3.div(axis, vec3.splat(size)), 2.0 * atan2(size, q.w))
+}
+
+/// Converts an orthonormal rotation matrix. The largest component sets the scale.
+pub fn from_mat3(m: math.Mat3) -> math.Quat {
+    let trace = m.x.x + m.y.y + m.z.z
+    if float.gt(trace, 0.0) {
+        let s = 2.0 * float.sqrt(1.0 + trace)
+        return math.Quat(x: (m.y.z - m.z.y) / s, y: (m.z.x - m.x.z) / s, z: (m.x.y - m.y.x) / s,
+            w: s * 0.25)
+    }
+    if float.ge(m.x.x, m.y.y) && float.ge(m.x.x, m.z.z) {
+        let s = 2.0 * float.sqrt(1.0 + m.x.x - m.y.y - m.z.z)
+        return math.Quat(x: s * 0.25, y: (m.y.x + m.x.y) / s, z: (m.z.x + m.x.z) / s, w: (m.y.z -
+            m.z.y) / s)
+    }
+    if float.ge(m.y.y, m.z.z) {
+        let s = 2.0 * float.sqrt(1.0 + m.y.y - m.x.x - m.z.z)
+        return math.Quat(x: (m.y.x + m.x.y) / s, y: s * 0.25, z: (m.z.y + m.y.z) / s, w: (m.z.x -
+            m.x.z) / s)
+    }
+    let s = 2.0 * float.sqrt(1.0 + m.z.z - m.x.x - m.y.y)
+    math.Quat(x: (m.z.x + m.x.z) / s, y: (m.z.y + m.y.z) / s, z: s * 0.25, w: (m.x.y - m.y.x) / s)
+}
+
+pub fn mul(a: math.Quat, b: math.Quat) -> math.Quat {
+    let u = xyz(a)
+    let v = xyz(b)
+    make(vec3.add(vec3.add(vec3.scale(v, a.w), vec3.scale(u, b.w)), vec3.cross(u, v)), a.w * b.w -
+        vec3.dot(u, v))
+}
+
+pub fn conjugate(q: math.Quat) -> math.Quat {
+    make(vec3.neg(xyz(q)), q.w)
+}
+
+pub fn inverse(q: math.Quat) -> math.Quat {
+    from_vec(vec4.div(as_vec(conjugate(q)), vec4.splat(dot(q, q))))
+}
+
+pub fn normalize(q: math.Quat) -> math.Quat {
+    from_vec(vec4.normalize(as_vec(q)))
+}
+
+pub fn dot(a: math.Quat, b: math.Quat) -> f64 {
+    vec4.dot(as_vec(a), as_vec(b))
+}
+
+pub fn length(q: math.Quat) -> f64 {
+    vec4.length(as_vec(q))
+}
+
+pub fn eq(a: math.Quat, b: math.Quat) -> bool {
+    vec4.eq(as_vec(a), as_vec(b))
+}
+
+pub fn near(a: math.Quat, b: math.Quat, tolerance: f64) -> bool {
+    vec4.near(as_vec(a), as_vec(b), tolerance)
+}
+
+/// Rotates v with a unit quaternion.
+pub fn rotate(q: math.Quat, v: math.Vec3) -> math.Vec3 {
+    let u = xyz(q)
+    let t = vec3.scale(vec3.cross(u, v), 2.0)
+    vec3.add(vec3.add(v, vec3.scale(t, q.w)), vec3.cross(u, t))
+}
+
+pub fn nlerp(a: math.Quat, b: math.Quat, t: f64) -> math.Quat {
+    let end = if float.lt(dot(a, b), 0.0) {
+        vec4.neg(as_vec(b))
+    } else {
+        as_vec(b)
+    }
+    from_vec(vec4.normalize(vec4.lerp(as_vec(a), end, t)))
+}
+
+pub fn slerp(a: math.Quat, b: math.Quat, t: f64) -> math.Quat {
+    let cosine = dot(a, b)
+    let distance = float.abs(cosine)
+    if float.gt(distance, 0.9995) {
+        return nlerp(a, b, t)
+    }
+    let end = if float.lt(cosine, 0.0) {
+        vec4.neg(as_vec(b))
+    } else {
+        as_vec(b)
+    }
+    let sine = float.sqrt((1.0 - distance) * (1.0 + distance))
+    let angle = atan2(sine, distance)
+    let start_weight = std.float.sin((1.0 - t) * angle) / sine
+    let end_weight = std.float.sin(t * angle) / sine
+    from_vec(vec4.add(vec4.scale(as_vec(a), start_weight), vec4.scale(end, end_weight)))
+}
+
+pub fn angle_between(a: math.Vec3, b: math.Vec3) -> f64 {
+    let u = vec3.normalize(a)
+    let v = vec3.normalize(b)
+    atan2(vec3.length(vec3.cross(u, v)), vec3.dot(u, v))
+}

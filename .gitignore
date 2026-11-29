@@ -1,0 +1,6 @@
+.hirsel-core/
+.hirsel-debug/
+*.hpkg
+__pycache__/
+oracle-out/
+bench-out/

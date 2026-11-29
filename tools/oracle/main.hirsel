@@ -1,0 +1,235 @@
+const HEX: String = "0123456789abcdef"
+
+fn hex(mut row: String, value: f64) {
+    string.push(mut row, " ")
+    let bits = float.to_bits64(value)
+    let chars = string.as_bytes(HEX)
+    for i in 0u64 .. 16 {
+        let digit = (bits >> (60 - 4 * i)) & 15
+        string.push_char(mut row, option.unwrap(char.from_u32(int.widen(chars[digit]))))
+    }
+}
+
+fn natural(mut row: String, n: u64) {
+    string.push(mut row, " ")
+    string.push_u64(mut row, n)
+}
+
+fn vector(mut row: String, x: List[f64]) {
+    for i in 0u64 .. list.len(x) {
+        hex(mut row, x[i])
+    }
+}
+
+fn matrix_data(mut row: String, a: math.matrix.Matrix) {
+    for i in 0u64 .. math.matrix.rows(a) {
+        vector(mut row, math.matrix.row(a, i))
+    }
+}
+
+fn values(n: u64) -> List[f64] {
+    let mut x: List[f64] = list.with_capacity(n)
+    list.fill(mut x, n, 0.0)
+    take x
+}
+
+fn send(out: Stdout, mut row: String) -> Result[(), WriteError] waits {
+    string.push(mut row, "\n")
+    stdout.write(out, row)
+}
+
+fn fft_cases(out: Stdout) -> Result[(), WriteError] waits {
+    for n in[1u64, 2u64, 6u64, 17u64, 64u64, 127u64, 256u64, 1009u64] {
+        let mut plan = result.unwrap(math.fft.plan(n))
+        let mut real = values(n)
+        let mut imag = values(n)
+        let mut rng = std.rand.new(40, n)
+        for i in 0u64 .. n {
+            real[i] = 2.0 * std.rand.float64(mut rng) - 1.0
+            imag[i] = 2.0 * std.rand.float64(mut rng) - 1.0
+        }
+        let mut row = string.from("fft")
+        natural(mut row, n)
+        vector(mut row, real)
+        vector(mut row, imag)
+        let mut half_real = values(n / 2 + 1)
+        let mut half_imag = values(n / 2 + 1)
+        math.fft.rfft(mut plan, real, mut half_real, mut half_imag)
+        math.fft.forward(mut plan, mut real, mut imag)
+        vector(mut row, real)
+        vector(mut row, imag)
+        vector(mut row, half_real)
+        vector(mut row, half_imag)
+        send(out, mut row)?
+    }
+    Ok(())
+}
+
+fn random_matrix(r: u64, c: u64, mut rng: std.rand.Pcg) -> math.matrix.Matrix {
+    let mut a = result.unwrap(math.matrix.zeros(r, c))
+    for i in 0u64 .. r {
+        for j in 0u64 .. c {
+            math.matrix.set(mut a, i, j, std.rand.float64(mut rng) - 0.5)
+        }
+    }
+    take a
+}
+
+fn solve_cases(out: Stdout) -> Result[(), WriteError] waits {
+    for n in[1u64, 2u64, 5u64, 9u64, 24u64] {
+        let m = n + 3
+        let mut rng = std.rand.new(51, n)
+        let mut a = random_matrix(n, n, mut rng)
+        let width: f64 = float.from_int(n)
+        for i in 0u64 .. n {
+            let d = math.matrix.get(a, i, i)
+            math.matrix.set(mut a, i, i, d + width)
+        }
+        for j in 0u64 .. n {
+            let high = math.matrix.get(a, 0, j)
+            let low = math.matrix.get(a, n - 1, j)
+            math.matrix.set(mut a, 0, j, low)
+            math.matrix.set(mut a, n - 1, j, high)
+        }
+        let b = random_matrix(n, 2, mut rng)
+        let mut spd = math.matrix.mul(math.matrix.transpose(a), a)
+        for i in 0u64 .. n {
+            let d = math.matrix.get(spd, i, i)
+            math.matrix.set(mut spd, i, i, d + 1.0)
+        }
+        let fit_x = random_matrix(m, n, mut rng)
+        let fit_y = random_matrix(m, 2, mut rng)
+        let lu = result.unwrap(math.matrix.solve(a, b))
+        let chol = result.unwrap(math.matrix.cholesky(take spd))
+        let mut chol_x: math.matrix.Matrix = clone(b)
+        math.matrix.cholesky_solve(chol, mut chol_x)
+        let qr = result.unwrap(math.matrix.lstsq(fit_x, fit_y))
+        let mut row = string.from("solve")
+        natural(mut row, n)
+        matrix_data(mut row, a)
+        matrix_data(mut row, b)
+        matrix_data(mut row, fit_x)
+        matrix_data(mut row, fit_y)
+        matrix_data(mut row, lu)
+        matrix_data(mut row, chol_x)
+        matrix_data(mut row, qr)
+        send(out, mut row)?
+    }
+    Ok(())
+}
+
+fn statistics(out: Stdout) -> Result[(), WriteError] waits {
+    let n: u64 = 103
+    let mut x = values(n)
+    let mut y = values(n)
+    let mut rng = std.rand.new(52, 89)
+    let mut moments = math.stats.moments()
+    let mut pair = math.stats.pair()
+    for i in 0u64 .. n {
+        x[i] = float.from_int(std.rand.below(mut rng, 17))
+        y[i] = float.from_int(std.rand.below(mut rng, 23))
+        math.stats.push(mut moments, x[i])
+        math.stats.push_pair(mut pair, x[i], y[i])
+    }
+    let mut row = string.from("stats")
+    natural(mut row, n)
+    vector(mut row, x)
+    vector(mut row, y)
+    let fit = option.unwrap(math.stats.linear_fit(pair))
+    let mut xs: List[f64] = clone(x)
+    for value in[
+        math.stats.mean(moments),
+        math.stats.variance(moments),
+        math.stats.variance_population(moments),
+        math.stats.stddev(moments),
+        math.stats.skewness(moments),
+        math.stats.kurtosis(moments),
+        math.stats.min(moments),
+        math.stats.max(moments),
+        math.stats.covariance(pair),
+        math.stats.pearson(pair),
+        math.stats.spearman(x, y),
+        fit.slope,
+        fit.intercept,
+        fit.r_squared,
+        fit.residual_stddev,
+        math.stats.quantile(mut xs, 0.25),
+        math.stats.median(mut xs),
+    ] {
+        hex(mut row, value)
+    }
+    send(out, mut row)
+}
+
+fn distributions(out: Stdout) -> Result[(), WriteError] waits {
+    let u = result.unwrap(math.dist.uniform_new(-2.0, 5.0))
+    let e = result.unwrap(math.dist.exponential_new(0.7))
+    let n = result.unwrap(math.dist.normal_new(0.0, 1.0))
+    for i in 0u64 .. 81 {
+        let j: f64 = float.from_int(i)
+        let x = (j - 40.0) * 0.25
+        let mut row = string.from("continuous")
+        for value in[
+            x,
+            math.dist.uniform_pdf(u, x),
+            math.dist.uniform_cdf(u, x),
+            math.dist.exponential_pdf(e, x),
+            math.dist.exponential_cdf(e, x),
+            math.dist.exponential_sf(e, x),
+            math.dist.normal_pdf(n, x),
+            math.dist.normal_ln_pdf(n, x),
+            math.dist.normal_cdf(n, x),
+            math.dist.normal_sf(n, x),
+        ] {
+            hex(mut row, value)
+        }
+        send(out, mut row)?
+    }
+    for p in[0.0f64, 1e-300f64, 1e-150f64, 1e-25f64, 0.025f64, 0.071f64, 0.075f64, 0.18f64, 0.5f64,
+        0.82f64, 0.925f64, 0.975f64, 0.9999999999999999f64, 1.0f64] {
+        let mut row = string.from("quantile")
+        for value in[p, math.dist.uniform_quantile(u, p), math.dist.exponential_quantile(e, p),
+            math.dist.normal_quantile(n, p)] {
+            hex(mut row, value)
+        }
+        send(out, mut row)?
+    }
+    let b = result.unwrap(math.dist.bernoulli_new(0.27))
+    let bn = result.unwrap(math.dist.binomial_new(81, 0.71))
+    let po = result.unwrap(math.dist.poisson_new(63.0))
+    let mut weights: List[f64] = list.with_capacity(4)
+    for w in[0.0f64, 1.0f64, 3.0f64, 7.0f64] {
+        list.push(mut weights, w)
+    }
+    let c = result.unwrap(math.dist.categorical_new(weights))
+    for k in 0u64 .. 111 {
+        let mut row = string.from("discrete")
+        natural(mut row, k)
+        let mass: f64 = if k < 2 {
+            math.dist.bernoulli_pmf(b, k == 1)
+        } else {
+            0.0
+        }
+        for value in[
+            mass,
+            math.dist.categorical_pmf(c, k),
+            math.dist.binomial_pmf(bn, k),
+            math.dist.binomial_ln_pmf(bn, k),
+            math.dist.binomial_cdf(bn, k),
+            math.dist.poisson_pmf(po, k),
+            math.dist.poisson_ln_pmf(po, k),
+            math.dist.poisson_cdf(po, k),
+        ] {
+            hex(mut row, value)
+        }
+        send(out, mut row)?
+    }
+    Ok(())
+}
+
+pub fn main(out: Stdout) -> Result[(), WriteError] waits {
+    fft_cases(out)?
+    solve_cases(out)?
+    statistics(out)?
+    distributions(out)
+}

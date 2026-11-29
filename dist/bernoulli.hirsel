@@ -1,0 +1,40 @@
+pub opaque type Bernoulli {
+    p: f64,
+    threshold: u64
+}
+
+pub fn bernoulli_new(p: f64) -> Result[Bernoulli, ParamError] {
+    if !std.float.is_finite(p) {
+        return Error(NotFinite)
+    }
+    if !is_probability(p) {
+        return Error(OutOfRange)
+    }
+    let threshold: u64 = if float.eq(p, 1.0) {
+        0
+    } else {
+        result.unwrap(float.to_int(float.ceil(p * 18446744073709551616.0)))
+    }
+    Ok(Bernoulli(p: p, threshold: threshold))
+}
+
+pub fn bernoulli_sample(d: Bernoulli, mut rng: std.rand.Pcg) -> bool {
+    let value = std.rand.next(mut rng)
+    float.eq(d.p, 1.0) || value < d.threshold
+}
+
+pub fn bernoulli_pmf(d: Bernoulli, k: bool) -> f64 {
+    if k {
+        d.p
+    } else {
+        1.0 - d.p
+    }
+}
+
+pub fn bernoulli_mean(d: Bernoulli) -> f64 {
+    d.p
+}
+
+pub fn bernoulli_variance(d: Bernoulli) -> f64 {
+    d.p * (1.0 - d.p)
+}

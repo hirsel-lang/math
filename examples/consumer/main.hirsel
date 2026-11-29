@@ -1,0 +1,10 @@
+pub fn main() -> Result[(), Exit] {
+    let a = math.vec3.new(1.0, 0.0, 0.0)
+    let b = math.vec3.new(0.0, 1.0, 0.0)
+    let normal = math.vec3.cross(a, b)
+    if math.vec3.eq(normal, math.vec3.new(0.0, 0.0, 1.0)) {
+        Ok(())
+    } else {
+        Error(Exit(status: 1))
+    }
+}

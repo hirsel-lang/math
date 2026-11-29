@@ -1,0 +1,154 @@
+pub fn from_cols(x: math.Vec4, y: math.Vec4, z: math.Vec4, w: math.Vec4) -> math.Mat4 {
+    math.Mat4(x: x, y: y, z: z, w: w)
+}
+
+pub fn identity() -> math.Mat4 {
+    from_cols(vec4.new(1.0, 0.0, 0.0, 0.0), vec4.new(0.0, 1.0, 0.0, 0.0), vec4.new(0.0, 0.0, 1.0,
+        0.0), vec4.new(0.0, 0.0, 0.0, 1.0))
+}
+
+pub fn mul_vec(m: math.Mat4, v: math.Vec4) -> math.Vec4 {
+    vec4.add(vec4.add(vec4.add(vec4.scale(m.x, v.x), vec4.scale(m.y, v.y)), vec4.scale(m.z, v.z)),
+        vec4.scale(m.w, v.w))
+}
+
+pub fn mul(a: math.Mat4, b: math.Mat4) -> math.Mat4 {
+    from_cols(mul_vec(a, b.x), mul_vec(a, b.y), mul_vec(a, b.z), mul_vec(a, b.w))
+}
+
+pub fn transpose(m: math.Mat4) -> math.Mat4 {
+    from_cols(vec4.new(m.x.x, m.y.x, m.z.x, m.w.x), vec4.new(m.x.y, m.y.y, m.z.y, m.w.y), vec4.new(
+        m.x.z, m.y.z, m.z.z, m.w.z), vec4.new(m.x.w, m.y.w, m.z.w, m.w.w))
+}
+
+pub fn add(a: math.Mat4, b: math.Mat4) -> math.Mat4 {
+    from_cols(vec4.add(a.x, b.x), vec4.add(a.y, b.y), vec4.add(a.z, b.z), vec4.add(a.w, b.w))
+}
+
+pub fn sub(a: math.Mat4, b: math.Mat4) -> math.Mat4 {
+    from_cols(vec4.sub(a.x, b.x), vec4.sub(a.y, b.y), vec4.sub(a.z, b.z), vec4.sub(a.w, b.w))
+}
+
+pub fn scale(a: math.Mat4, s: f64) -> math.Mat4 {
+    from_cols(vec4.scale(a.x, s), vec4.scale(a.y, s), vec4.scale(a.z, s), vec4.scale(a.w, s))
+}
+
+pub fn eq(a: math.Mat4, b: math.Mat4) -> bool {
+    vec4.eq(a.x, b.x) && vec4.eq(a.y, b.y) && vec4.eq(a.z, b.z) && vec4.eq(a.w, b.w)
+}
+
+pub fn near(a: math.Mat4, b: math.Mat4, tol: f64) -> bool {
+    vec4.near(a.x, b.x, tol) && vec4.near(a.y, b.y, tol) && vec4.near(a.z, b.z, tol) && vec4.near(
+        a.w, b.w, tol)
+}
+
+// Signed 3-by-3 minors of three columns.
+fn cofactors(a: math.Vec4, b: math.Vec4, c: math.Vec4) -> math.Vec4 {
+    let xy = b.x * c.y - b.y * c.x
+    let xz = b.x * c.z - b.z * c.x
+    let xw = b.x * c.w - b.w * c.x
+    let yz = b.y * c.z - b.z * c.y
+    let yw = b.y * c.w - b.w * c.y
+    let zw = b.z * c.w - b.w * c.z
+    vec4.new(
+        a.y * zw - a.z * yw + a.w * yz,
+        -a.x * zw + a.z * xw - a.w * xz,
+        a.x * yw - a.y * xw + a.w * xy,
+        -a.x * yz + a.y * xz - a.z * xy,
+    )
+}
+
+pub fn determinant(m: math.Mat4) -> f64 {
+    vec4.dot(m.x, cofactors(m.y, m.z, m.w))
+}
+
+pub fn inverse(m: math.Mat4) -> Option[math.Mat4] {
+    let x = cofactors(m.y, m.z, m.w)
+    let d = vec4.dot(m.x, x)
+    if !std.float.is_finite(d) || float.eq(d, 0.0) {
+        return None
+    }
+    let divisor = vec4.splat(d)
+    Some(transpose(from_cols(
+        vec4.div(x, divisor),
+        vec4.div(cofactors(m.x, m.w, m.z), divisor),
+        vec4.div(cofactors(m.x, m.y, m.w), divisor),
+        vec4.div(cofactors(m.x, m.z, m.y), divisor),
+    )))
+}
+
+fn extend(v: math.Vec3, w: f64) -> math.Vec4 {
+    vec4.new(v.x, v.y, v.z, w)
+}
+
+fn xyz(v: math.Vec4) -> math.Vec3 {
+    vec3.new(v.x, v.y, v.z)
+}
+
+pub fn from_translation(t: math.Vec3) -> math.Mat4 {
+    let mut m = identity()
+    m.w = extend(t, 1.0)
+    m
+}
+
+pub fn from_scale(s: math.Vec3) -> math.Mat4 {
+    from_cols(vec4.new(s.x, 0.0, 0.0, 0.0), vec4.new(0.0, s.y, 0.0, 0.0), vec4.new(0.0, 0.0, s.z,
+        0.0), vec4.new(0.0, 0.0, 0.0, 1.0))
+}
+
+pub fn from_quat(q: math.Quat) -> math.Mat4 {
+    let m = mat3.from_quat(q)
+    from_cols(extend(m.x, 0.0), extend(m.y, 0.0), extend(m.z, 0.0), vec4.new(0.0, 0.0, 0.0, 1.0))
+}
+
+pub fn from_scale_rotation_translation(s: math.Vec3, r: math.Quat, t: math.Vec3) -> math.Mat4 {
+    let m = mat3.from_quat(r)
+    from_cols(extend(vec3.scale(m.x, s.x), 0.0), extend(vec3.scale(m.y, s.y), 0.0), extend(
+        vec3.scale(m.z, s.z), 0.0), extend(t, 1.0))
+}
+
+pub fn transform_point(m: math.Mat4, p: math.Vec3) -> math.Vec3 {
+    xyz(mul_vec(m, extend(p, 1.0)))
+}
+
+pub fn transform_vector(m: math.Mat4, v: math.Vec3) -> math.Vec3 {
+    xyz(vec4.add(vec4.add(vec4.scale(m.x, v.x), vec4.scale(m.y, v.y)), vec4.scale(m.z, v.z)))
+}
+
+pub fn project_point(m: math.Mat4, p: math.Vec3) -> math.Vec3 {
+    let h = mul_vec(m, extend(p, 1.0))
+    vec3.div(xyz(h), vec3.splat(h.w))
+}
+
+pub fn look_at_rh(eye: math.Vec3, target: math.Vec3, up: math.Vec3) -> math.Mat4 {
+    let z = vec3.normalize(vec3.sub(eye, target))
+    let x = vec3.normalize(vec3.cross(up, z))
+    let y = vec3.cross(z, x)
+    from_cols(
+        vec4.new(x.x, y.x, z.x, 0.0),
+        vec4.new(x.y, y.y, z.y, 0.0),
+        vec4.new(x.z, y.z, z.z, 0.0),
+        vec4.new(-vec3.dot(x, eye), -vec3.dot(y, eye), -vec3.dot(z, eye), 1.0),
+    )
+}
+
+pub fn perspective_rh(fov_y: f64, aspect: f64, near_plane: f64, far: f64) -> math.Mat4 {
+    let (s, c) = std.float.sin_cos(fov_y * 0.5)
+    let y = c / s
+    let z = far / (near_plane - far)
+    from_cols(vec4.new(y / aspect, 0.0, 0.0, 0.0), vec4.new(0.0, y, 0.0, 0.0), vec4.new(0.0, 0.0, z,
+        -1.0), vec4.new(0.0, 0.0, z * near_plane, 0.0))
+}
+
+pub fn ortho_rh(left: f64, right: f64, bottom: f64, top: f64, near_plane: f64, far: f64) ->
+    math.Mat4 {
+    let width = right - left
+    let height = top - bottom
+    let depth = near_plane - far
+    from_cols(
+        vec4.new(2.0 / width, 0.0, 0.0, 0.0),
+        vec4.new(0.0, 2.0 / height, 0.0, 0.0),
+        vec4.new(0.0, 0.0, 1.0 / depth, 0.0),
+        vec4.new(-(right + left) / width, -(top + bottom) / height, near_plane / depth, 1.0),
+    )
+}

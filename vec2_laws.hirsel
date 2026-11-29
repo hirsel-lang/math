@@ -1,0 +1,11 @@
+/// bug: Reversing the perpendicular rotates clockwise and flips the signed area.
+/// oracle: Rotation through +90 degrees maps the unit X basis to Y and preserves squared length.
+@test
+pub fn perpendicular_preserves_length_and_orientation() -> Result[(), String] {
+    let x = new(3.0, 4.0)
+    let y = perp(x)
+    if !eq(y, new(-4.0, 3.0)) || !float.eq(dot(x, y), 0.0) || !float.eq(perp_dot(x, y), 25.0) {
+        return Error("counterclockwise perpendicular")
+    }
+    Ok(())
+}
