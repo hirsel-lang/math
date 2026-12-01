@@ -159,8 +159,9 @@ fn beta_fraction(a: f64, b: f64, x: f64) -> f64 {
 // stays representable even when subtracting it from one rounds to one.
 fn beta_i(a: f64, b: f64, x: f64, y: f64) -> f64 {
     let total = a + b
-    let log_factor = 0.5 * (std.float.ln(a) + std.float.ln(b) - std.float.ln(total)) - LOG_SQRT_2PI + stirling_error(total) -
-        stirling_error(a) - stirling_error(b) - deviance(a, total * x) - deviance(b, total * y)
+    let log_factor = 0.5 * (std.float.ln(a) + std.float.ln(b) - std.float.ln(total)) -
+        LOG_SQRT_2PI + stirling_error(total) - stirling_error(a) - stirling_error(b) - deviance(a,
+        total * x) - deviance(b, total * y)
     let factor = std.float.exp(log_factor)
     if float.lt(x, (a + 1.0) / (total + 2.0)) {
         if float.eq(factor, 0.0) {

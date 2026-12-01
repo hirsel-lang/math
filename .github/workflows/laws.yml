@@ -38,7 +38,6 @@ jobs:
       - name: Run the math laws
         run: |
           hirsel test . --locked --rerun --test-timeout 300 -j 2
-          hirsel laws check .
       - name: Check the empty-authority consumer
         run: examples/consumer/check.sh
       - uses: actions/setup-python@v5

@@ -11,7 +11,8 @@ pub opaque type Moments {
 }
 
 pub fn moments() -> Moments {
-    Moments(n: 0, origin: 0.0, offset: 0.0, m2: 0.0, m3: 0.0, m4: 0.0, lo: std.float.NAN, hi: std.float.NAN)
+    Moments(n: 0, origin: 0.0, offset: 0.0, m2: 0.0, m3: 0.0, m4: 0.0, lo: std.float.NAN,
+        hi: std.float.NAN)
 }
 
 pub fn push(mut m: Moments, x: f64) {
