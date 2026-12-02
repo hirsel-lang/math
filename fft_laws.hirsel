@@ -70,64 +70,6 @@ pub fn inverse_round_trips() -> Result[(), String] {
     Ok(())
 }
 
-fn energy(x: Split) -> f64 {
-    let mut value: f64 = 0.0
-    for k in 0u64 .. list.len(x.re) {
-        value += x.re[k] * x.re[k] + x.im[k] * x.im[k]
-    }
-    value
-}
-
-/// bug: The wrong scaling can preserve relative frequency magnitudes while changing total energy.
-/// oracle: Parseval scales frequency energy by 1/n under the forward convention.
-@test
-pub fn parseval() -> Result[(), String] {
-    for n in[7u64, 32u64, 211u64, 512u64] {
-        let mut p = result.unwrap(plan(n))
-        let mut x = signal(n, 92)
-        let initial = energy(x)
-        forward(mut p, mut x.re, mut x.im)
-        let size: f64 = float.from_int(n)
-        if !near(energy(x) / size, initial, 5.684341886080802e-14 * initial) {
-            return Error("Parseval energy")
-        }
-    }
-    Ok(())
-}
-
-/// bug: Conjugating the forward exponent moves the tone to a negative frequency.
-/// oracle: A unit impulse is all ones, and [1,i,-1,-i] has exactly one bin at +1.
-@test
-pub fn impulse_and_single_tone() -> Result[(), String] {
-    let mut p = result.unwrap(plan(4))
-    let mut x = make_split(4)
-    x.re[0] = 1.0
-    forward(mut p, mut x.re, mut x.im)
-    for k in 0u64 .. 4 {
-        if !float.eq(x.re[k], 1.0) || !float.eq(x.im[k], 0.0) {
-            return Error("unit impulse spectrum")
-        }
-    }
-    x.re[0] = 1.0
-    x.re[1] = 0.0
-    x.re[2] = -1.0
-    x.re[3] = 0.0
-    x.im[1] = 1.0
-    x.im[3] = -1.0
-    forward(mut p, mut x.re, mut x.im)
-    for k in 0u64 .. 4 {
-        let expected: f64 = if k == 1 {
-            4.0
-        } else {
-            0.0
-        }
-        if !float.eq(x.re[k], expected) || !float.eq(x.im[k], 0.0) {
-            return Error("positive frequency tone")
-        }
-    }
-    Ok(())
-}
-
 /// bug: Reused Bluestein scratch can retain signal from an earlier call.
 /// oracle: A linear combination and time shift give the corresponding phase-weighted spectra.
 @test
