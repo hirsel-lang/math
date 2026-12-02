@@ -2,7 +2,7 @@
 
 `hirsel.ai/math@1.0.1` provides double-precision geometry, linear algebra,
 Fourier transforms, statistics, and probability distributions. It uses only
-`std@1` and binds with `authority: []`. The pinned toolchain is `v0.4.2-pre`.
+`std@1` and binds with `authority: []`. The toolchain revision is recorded in `HIRSEL-PIN`.
 The packed package's authority audit reports `pure`.
 
 ```hirsel
@@ -34,8 +34,8 @@ sampling takes a caller-owned `std.rand.Pcg` state.
 
 ## Build and verify
 
-Install the [pinned release](https://github.com/hirsel-lang/hirsel/releases/tag/v0.4.2-pre)
-and run these commands from this checkout.
+Build the Hirsel revision in `HIRSEL-PIN`, put it on `PATH`, and run these commands
+from this checkout.
 
 ```sh
 hirsel test . --locked --rerun --test-timeout 300 -j 2

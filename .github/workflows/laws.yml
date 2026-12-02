@@ -9,11 +9,6 @@ on:
 permissions:
   contents: read
 
-env:
-  HIRSEL_VERSION: v0.4.2-pre
-  HIRSEL_TARGET_ARCHIVE: hirsel-v0.4.2-pre-x86_64-unknown-linux-gnu.tar.gz
-  HIRSEL_TARGET_ARCHIVE_SHA256: 13c8f8901449d49c1cb628b9911444247d2eb418ab15bc5c08c4446557246272
-
 jobs:
   released-toolchain:
     uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
@@ -25,19 +20,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/hirsel
+          key: hirsel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('HIRSEL-PIN') }}
       - name: Install the pinned Hirsel toolchain
-        run: |
-          set -eu
-          archive="$RUNNER_TEMP/$HIRSEL_TARGET_ARCHIVE"
-          prefix="$RUNNER_TEMP/hirsel"
-          curl --proto '=https' --tlsv1.2 -fsSL \
-            "https://github.com/hirsel-lang/hirsel/releases/download/$HIRSEL_VERSION/$HIRSEL_TARGET_ARCHIVE" \
-            -o "$archive"
-          printf '%s  %s\n' "$HIRSEL_TARGET_ARCHIVE_SHA256" "$archive" | sha256sum --check --strict -
-          mkdir "$prefix"
-          tar -xzf "$archive" -C "$prefix"
-          test -x "$prefix/hirsel"
-          echo "$prefix" >> "$GITHUB_PATH"
+        run: tools/install-hirsel
       - name: Run the math laws
         run: |
           hirsel test . --locked --rerun --test-timeout 300 -j 2

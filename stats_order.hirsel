@@ -1,43 +1,5 @@
 fn has_nan(xs: List[f64]) -> bool {
-    for i in 0u64 .. list.len(xs) {
-        let value = xs[i]
-        if std.float.is_nan(value) {
-            return true
-        }
-    }
-    false
-}
-
-fn sift_down(mut xs: List[f64], offset: u64, start: u64, size: u64) {
-    let mut parent = start
-    while parent < size / 2 {
-        let left = 2 * parent + 1
-        let right = left + 1
-        let child = if right < size && float.lt(xs[offset + left], xs[offset + right]) {
-            right
-        } else {
-            left
-        }
-        if !float.lt(xs[offset + parent], xs[offset + child]) {
-            break
-        }
-        list.swap(mut xs, offset + parent, offset + child)
-        parent = child
-    }
-}
-
-fn heap_sort(mut xs: List[f64], offset: u64, size_total: u64) {
-    let mut start = size_total / 2
-    while start > 0 {
-        start -= 1
-        sift_down(mut xs, offset, start, size_total)
-    }
-    let mut size = size_total
-    while size > 1 {
-        size -= 1
-        list.swap(mut xs, offset, offset + size)
-        sift_down(mut xs, offset, 0, size)
-    }
+    std.list.any(xs, std.float.is_nan)
 }
 
 // Three-way partition handles duplicates in one pass. Heap sort bounds the
@@ -48,7 +10,18 @@ fn select_finite(mut xs: List[f64], k: u64) -> f64 {
     let mut depth = 2 * option.unwrap(int.ilog2(hi))
     while hi - lo > 1 {
         if depth == 0 {
-            heap_sort(mut xs, lo, hi - lo)
+            std.list.heap_sort_by_index(mut xs, lo, hi, fn(data: List[f64], i: u64, j: u64) ->
+                Order {
+                if float.lt(data[i], data[j]) {
+                    Less
+                } else if float.gt(data[i], data[j]) {
+                    Greater
+                } else {
+                    Equal
+                }
+            }, fn(mut data: List[f64], i: u64, j: u64) {
+                list.swap(mut data, i, j)
+            })
             break
         }
         depth -= 1
