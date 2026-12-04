@@ -17,7 +17,7 @@ fn sample_buffer(n: u64) -> List[f64] {
 @test
 pub fn quantile_inverts_cdf() -> Result[(), String] {
     let d = result.unwrap(normal_new(0.0, 1.0))
-    let probabilities: Inline[f64, 13] =[
+    let probabilities: Inline[f64, 13] = [
         1e-300,
         1e-100,
         1e-20,
@@ -112,9 +112,10 @@ pub fn sample_moments_in_band() -> Result[(), String] {
         stats.push(mut gaussian, normal_sample(d, mut rng))
         stats.push(mut exponential, exponential_sample(e, mut rng))
     }
-    if !float.lt(float.abs(stats.mean(gaussian) + 2.0), 0.05859375) || !float.lt(float.abs(
-        stats.variance(gaussian) - 9.0), 0.24860) || !float.lt(float.abs(stats.mean(exponential) -
-        4.0), 0.078125) || !float.lt(float.abs(stats.variance(exponential) - 16.0), 0.88389) {
+    if !float.lt(float.abs(stats.mean(gaussian) + 2.0), 0.05859375) || !float.lt(
+        float.abs(stats.variance(gaussian) - 9.0), 0.24860) || !float.lt(
+        float.abs(stats.mean(exponential) - 4.0), 0.078125) || !float.lt(
+        float.abs(stats.variance(exponential) - 16.0), 0.88389) {
         return Error("sample moment outside five standard errors")
     }
     Ok(())
@@ -128,7 +129,7 @@ pub fn fixed_draw_counts() -> Result[(), String] {
     let e = result.unwrap(exponential_new(0.5))
     let b = result.unwrap(bernoulli_new(1.0))
     let mut weights: List[f64] = list.with_capacity(3)
-    for x in[1.0f64, 2.0f64, 3.0f64] {
+    for x in [1.0f64, 2.0f64, 3.0f64] {
         list.push(mut weights, x)
     }
     let c = result.unwrap(categorical_new(weights))
@@ -206,7 +207,7 @@ pub fn bernoulli_edges() -> Result[(), String] {
 @test
 pub fn alias_table_is_exact() -> Result[(), String] {
     let mut weights: List[f64] = list.with_capacity(4)
-    for w in[1.0f64, 0.0f64, 3.0f64, 6.0f64] {
+    for w in [1.0f64, 0.0f64, 3.0f64, 6.0f64] {
         list.push(mut weights, w)
     }
     let allowance = categorical_bytes(4)
@@ -216,7 +217,7 @@ pub fn alias_table_is_exact() -> Result[(), String] {
     let Ok(Ok(take d)) = allocation else {
         return Error("alias allocation bound")
     }
-    let expected: Inline[f64, 4] =[0.1, 0.0, 0.3, 0.6]
+    let expected: Inline[f64, 4] = [0.1, 0.0, 0.3, 0.6]
     for k in 0u64 .. 4 {
         if !relative(categorical_pmf(d, k), expected[k], std.float.EPSILON) {
             return Error("alias implied mass")

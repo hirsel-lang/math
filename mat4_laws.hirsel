@@ -1,6 +1,6 @@
 fn integer_matrix(seed: u64) -> math.Mat4 {
     let mut g = std.rand.new(17, seed)
-    let mut entries: Inline[f64, 16] =[0.0; 16]
+    let mut entries: Inline[f64, 16] = [0.0; 16]
     for i in 0u64 .. 16 {
         let value: f64 = float.from_int(std.rand.below(mut g, 7))
         entries[i] = value - 3.0
@@ -17,8 +17,8 @@ fn integer_matrix(seed: u64) -> math.Mat4 {
 }
 
 fn top_left(m: math.Mat4) -> math.Mat3 {
-    mat3.from_cols(vec3.new(m.x.x, m.x.y, m.x.z), vec3.new(m.y.x, m.y.y, m.y.z), vec3.new(m.z.x,
-        m.z.y, m.z.z))
+    mat3.from_cols(vec3.new(m.x.x, m.x.y, m.x.z), vec3.new(m.y.x, m.y.y, m.y.z),
+        vec3.new(m.z.x, m.z.y, m.z.z))
 }
 
 /// bug: A wrong cofactor sign or transpose breaks multiplication by the inverse.

@@ -43,7 +43,7 @@ pub fn matches_naive_dft() -> Result[(), String] {
     for n in 1u64 .. 131 {
         check_dft(n)?
     }
-    for n in[1009u64, 1024u64, 1536u64] {
+    for n in [1009u64, 1024u64, 1536u64] {
         check_dft(n)?
     }
     Ok(())
@@ -53,7 +53,7 @@ pub fn matches_naive_dft() -> Result[(), String] {
 /// oracle: A forward-and-inverse transform preserves every original sample.
 @test
 pub fn inverse_round_trips() -> Result[(), String] {
-    for n in[1u64, 2u64, 3u64, 6u64, 8u64, 63u64, 64u64, 129u64, 1009u64, 1024u64, 1536u64] {
+    for n in [1u64, 2u64, 3u64, 6u64, 8u64, 63u64, 64u64, 129u64, 1009u64, 1024u64, 1536u64] {
         let mut p = result.unwrap(plan(n))
         let a = signal(n, 41)
         let mut b: Split = clone(a)
@@ -104,7 +104,7 @@ pub fn linearity_and_shift() -> Result[(), String] {
 /// oracle: The real spectrum is the prefix of the full complex spectrum and has the same inverse.
 @test
 pub fn rfft_is_the_half_spectrum() -> Result[(), String] {
-    for n in[1u64, 2u64, 3u64, 6u64, 30u64, 31u64, 32u64, 210u64, 511u64, 512u64] {
+    for n in [1u64, 2u64, 3u64, 6u64, 30u64, 31u64, 32u64, 210u64, 511u64, 512u64] {
         let mut p = result.unwrap(plan(n))
         let x = signal(n, 73)
         let mut full = make_split(n)
@@ -133,7 +133,7 @@ pub fn rfft_is_the_half_spectrum() -> Result[(), String] {
 /// oracle: All four transforms fit within zero logical bytes and preserve an impulse.
 @test
 pub fn transforms_admit_nothing() -> Result[(), String] {
-    for n in[15u64, 16u64, 18u64] {
+    for n in [15u64, 16u64, 18u64] {
         let mut p = result.unwrap(plan(n))
         let mut x = make_split(n)
         let mut spectrum = make_split(n / 2 + 1)
@@ -158,7 +158,7 @@ pub fn transforms_admit_nothing() -> Result[(), String] {
 /// oracle: The exact charge admits a functional plan; one byte less refuses it.
 @test
 pub fn plan_fits_plan_bytes() -> Result[(), String] {
-    for n in[1u64, 2u64, 3u64, 10u64, 64u64, 65u64, 66u64, 512u64, 1025u64, 1026u64] {
+    for n in [1u64, 2u64, 3u64, 10u64, 64u64, 65u64, 66u64, 512u64, 1025u64, 1026u64] {
         let charge = option.unwrap(plan_bytes(n))
         let ceiling = if power_of_two(n) {
             24 * n + 4096
@@ -266,7 +266,7 @@ fn check_stage_words(actual: Split, expected: Split) -> Result[(), String] {
 }
 
 fn check_stage_bits() -> Result[(), String] {
-    for n in[2u64, 8u64, 16u64, 32u64, 64u64, 128u64, 1024u64, 2048u64] {
+    for n in [2u64, 8u64, 16u64, 32u64, 64u64, 128u64, 1024u64, 2048u64] {
         let mut actual = signal(n, n)
         actual.re[0] = float.from_bits64(0x8000000000000000)
         actual.re[1] = float.from_bits64(0x8000000000000000)

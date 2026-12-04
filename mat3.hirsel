@@ -15,8 +15,8 @@ pub fn mul(a: math.Mat3, b: math.Mat3) -> math.Mat3 {
 }
 
 pub fn transpose(m: math.Mat3) -> math.Mat3 {
-    from_cols(vec3.new(m.x.x, m.y.x, m.z.x), vec3.new(m.x.y, m.y.y, m.z.y), vec3.new(m.x.z, m.y.z,
-        m.z.z))
+    from_cols(vec3.new(m.x.x, m.y.x, m.z.x), vec3.new(m.x.y, m.y.y, m.z.y),
+        vec3.new(m.x.z, m.y.z, m.z.z))
 }
 
 pub fn add(a: math.Mat3, b: math.Mat3) -> math.Mat3 {

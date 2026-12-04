@@ -3,8 +3,8 @@ pub fn from_cols(x: math.Vec4, y: math.Vec4, z: math.Vec4, w: math.Vec4) -> math
 }
 
 pub fn identity() -> math.Mat4 {
-    from_cols(vec4.new(1.0, 0.0, 0.0, 0.0), vec4.new(0.0, 1.0, 0.0, 0.0), vec4.new(0.0, 0.0, 1.0,
-        0.0), vec4.new(0.0, 0.0, 0.0, 1.0))
+    from_cols(vec4.new(1.0, 0.0, 0.0, 0.0), vec4.new(0.0, 1.0, 0.0, 0.0),
+        vec4.new(0.0, 0.0, 1.0, 0.0), vec4.new(0.0, 0.0, 0.0, 1.0))
 }
 
 pub fn mul_vec(m: math.Mat4, v: math.Vec4) -> math.Vec4 {
@@ -17,8 +17,8 @@ pub fn mul(a: math.Mat4, b: math.Mat4) -> math.Mat4 {
 }
 
 pub fn transpose(m: math.Mat4) -> math.Mat4 {
-    from_cols(vec4.new(m.x.x, m.y.x, m.z.x, m.w.x), vec4.new(m.x.y, m.y.y, m.z.y, m.w.y), vec4.new(
-        m.x.z, m.y.z, m.z.z, m.w.z), vec4.new(m.x.w, m.y.w, m.z.w, m.w.w))
+    from_cols(vec4.new(m.x.x, m.y.x, m.z.x, m.w.x), vec4.new(m.x.y, m.y.y, m.z.y, m.w.y),
+        vec4.new(m.x.z, m.y.z, m.z.z, m.w.z), vec4.new(m.x.w, m.y.w, m.z.w, m.w.w))
 }
 
 pub fn add(a: math.Mat4, b: math.Mat4) -> math.Mat4 {
@@ -92,8 +92,8 @@ pub fn from_translation(t: math.Vec3) -> math.Mat4 {
 }
 
 pub fn from_scale(s: math.Vec3) -> math.Mat4 {
-    from_cols(vec4.new(s.x, 0.0, 0.0, 0.0), vec4.new(0.0, s.y, 0.0, 0.0), vec4.new(0.0, 0.0, s.z,
-        0.0), vec4.new(0.0, 0.0, 0.0, 1.0))
+    from_cols(vec4.new(s.x, 0.0, 0.0, 0.0), vec4.new(0.0, s.y, 0.0, 0.0),
+        vec4.new(0.0, 0.0, s.z, 0.0), vec4.new(0.0, 0.0, 0.0, 1.0))
 }
 
 pub fn from_quat(q: math.Quat) -> math.Mat4 {
@@ -103,8 +103,8 @@ pub fn from_quat(q: math.Quat) -> math.Mat4 {
 
 pub fn from_scale_rotation_translation(s: math.Vec3, r: math.Quat, t: math.Vec3) -> math.Mat4 {
     let m = mat3.from_quat(r)
-    from_cols(extend(vec3.scale(m.x, s.x), 0.0), extend(vec3.scale(m.y, s.y), 0.0), extend(
-        vec3.scale(m.z, s.z), 0.0), extend(t, 1.0))
+    from_cols(extend(vec3.scale(m.x, s.x), 0.0), extend(vec3.scale(m.y, s.y), 0.0),
+        extend(vec3.scale(m.z, s.z), 0.0), extend(t, 1.0))
 }
 
 pub fn transform_point(m: math.Mat4, p: math.Vec3) -> math.Vec3 {
@@ -136,8 +136,8 @@ pub fn perspective_rh(fov_y: f64, aspect: f64, near_plane: f64, far: f64) -> mat
     let (s, c) = std.float.sin_cos(fov_y * 0.5)
     let y = c / s
     let z = far / (near_plane - far)
-    from_cols(vec4.new(y / aspect, 0.0, 0.0, 0.0), vec4.new(0.0, y, 0.0, 0.0), vec4.new(0.0, 0.0, z,
-        -1.0), vec4.new(0.0, 0.0, z * near_plane, 0.0))
+    from_cols(vec4.new(y / aspect, 0.0, 0.0, 0.0), vec4.new(0.0, y, 0.0, 0.0),
+        vec4.new(0.0, 0.0, z, -1.0), vec4.new(0.0, 0.0, z * near_plane, 0.0))
 }
 
 pub fn ortho_rh(left: f64, right: f64, bottom: f64, top: f64, near_plane: f64, far: f64) ->

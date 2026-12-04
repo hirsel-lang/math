@@ -175,8 +175,8 @@ fn binomial_btpe(trials: u64, p: f64, mut rng: std.rand.Pcg) -> u64 {
         if k > trials {
             continue
         }
-        if float.le(u, radius) || float.le(std.float.ln(v), binomial_ln_pmf(Binomial(n: trials,
-            p: p), k) - mode_mass) {
+        if float.le(u, radius) || float.le(std.float.ln(v),
+            binomial_ln_pmf(Binomial(n: trials, p: p), k) - mode_mass) {
             return k
         }
     }

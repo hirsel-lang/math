@@ -39,8 +39,8 @@ fn all_bits_equal(a: Matrix, b: Matrix) -> bool {
 /// oracle: An untiled i-k-j loop with independently indexed cells.
 @test
 pub fn mul_equals_textbook_loop_bitwise() -> Result[(), String] {
-    for k in[0u64, 1u64, 3u64, 4u64, 5u64, 127u64, 128u64, 129u64] {
-        for n in[0u64, 1u64, 3u64, 5u64, 6u64, 7u64, 127u64, 128u64, 129u64] {
+    for k in [0u64, 1u64, 3u64, 4u64, 5u64, 127u64, 128u64, 129u64] {
+        for n in [0u64, 1u64, 3u64, 5u64, 6u64, 7u64, 127u64, 128u64, 129u64] {
             let a = fixture(3, k, 3)
             let b = fixture(k, n, 5)
             if !all_bits_equal(mul(a, b), textbook_mul(a, b)) {
@@ -72,7 +72,7 @@ pub fn mul_equals_textbook_loop_bitwise() -> Result[(), String] {
 /// oracle: An indexed reference with one lane per residue class, a fixed merge and a scalar tail.
 @test
 pub fn dot_follows_the_contract_order() -> Result[(), String] {
-    let source: Inline[f64, 19] =[
+    let source: Inline[f64, 19] = [
         1e18,
         -1e18,
         1.0,
@@ -100,7 +100,7 @@ pub fn dot_follows_the_contract_order() -> Result[(), String] {
         list.push(mut y, 1.0)
     }
     for n in 0u64 .. 20 {
-        let mut lanes: Inline[f64, 8] =[0.0; 8]
+        let mut lanes: Inline[f64, 8] = [0.0; 8]
         let bulk = n - n % 8
         for i in 0u64 .. bulk {
             lanes[i % 8] += source[i]
@@ -115,7 +115,7 @@ pub fn dot_follows_the_contract_order() -> Result[(), String] {
             return Error("dot order")
         }
     }
-    for stride in[17u64, 19u64, 23u64] {
+    for stride in [17u64, 19u64, 23u64] {
         let mut a = fixture(4, stride, 23)
         let mut backing: List[f64] = list.with_capacity(stride + 1)
         list.push(mut backing, 99.0)
@@ -132,7 +132,7 @@ pub fn dot_follows_the_contract_order() -> Result[(), String] {
         mul_vec_into(mut got, a, v)
         let bulk = stride - stride % 8
         for r in 0u64 .. 4 {
-            let mut residues: Inline[f64, 8] =[0.0; 8]
+            let mut residues: Inline[f64, 8] = [0.0; 8]
             for k in 0u64 .. bulk {
                 residues[k % 8] += a.data[r * stride + k] * v[k]
             }
@@ -161,7 +161,7 @@ fn from_fixture(r: u64, c: u64, values: Inline[f64, 9]) -> Matrix {
 /// oracle: P*A = L*U for an input whose first pivot is zero and needs two row swaps.
 @test
 pub fn lu_reconstructs_and_pivots() -> Result[(), String] {
-    let a = from_fixture(3, 3,[0.0, 1.0, 2.0, 1.0, 0.0, 3.0, 2.0, 5.0, 1.0])
+    let a = from_fixture(3, 3, [0.0, 1.0, 2.0, 1.0, 0.0, 3.0, 2.0, 5.0, 1.0])
     let f = result.unwrap(lu(aligned_copy(a)))
     let mut pa = aligned_copy(a)
     for i in 0u64 .. 3 {
@@ -198,8 +198,8 @@ pub fn lu_reconstructs_and_pivots() -> Result[(), String] {
 /// oracle: Backward residual on a pivoted system and rational Hilbert matrices with known solution.
 @test
 pub fn solve_residual_is_backward_stable() -> Result[(), String] {
-    let a = from_fixture(3, 3,[0.0, 1.0, 2.0, 1.0, 0.0, 3.0, 2.0, 5.0, 1.0])
-    let b = from_fixture(3, 2,[1.0, 0.0, 1.0, 2.0, -1.0, -1.0, 0.0, 0.0, 0.0])
+    let a = from_fixture(3, 3, [0.0, 1.0, 2.0, 1.0, 0.0, 3.0, 2.0, 5.0, 1.0])
+    let b = from_fixture(3, 2, [1.0, 0.0, 1.0, 2.0, -1.0, -1.0, 0.0, 0.0, 0.0])
     let x = result.unwrap(solve(a, b))
     let mut residual = result.unwrap(zeros(3, 2))
     sub_into(mut residual, textbook_mul(a, x), b)
@@ -207,7 +207,7 @@ pub fn solve_residual_is_backward_stable() -> Result[(), String] {
     if !float.le(norm_inf(residual), 5.329070518200751e-15 * scale_term) {
         return Error("pivoted solve backward residual")
     }
-    for n in[3u64, 4u64] {
+    for n in [3u64, 4u64] {
         let mut h = result.unwrap(zeros(n, n))
         let mut rhs = result.unwrap(zeros(n, 1))
         for i in 0u64 .. n {
@@ -235,16 +235,16 @@ pub fn solve_residual_is_backward_stable() -> Result[(), String] {
 /// oracle: R^T R = A with junk below A's supplied upper triangle.
 @test
 pub fn cholesky_factor_and_refusal() -> Result[(), String] {
-    let a = from_fixture(3, 3,[4.0, 2.0, -2.0, 99.0, 5.0, 2.0, 99.0, 99.0, 6.0])
+    let a = from_fixture(3, 3, [4.0, 2.0, -2.0, 99.0, 5.0, 2.0, 99.0, 99.0, 6.0])
     let f = result.unwrap(cholesky(take a))
     let actual = textbook_mul(transpose(f.upper), f.upper)
-    let expected = from_fixture(3, 3,[4.0, 2.0, -2.0, 2.0, 5.0, 2.0, -2.0, 2.0, 6.0])
+    let expected = from_fixture(3, 3, [4.0, 2.0, -2.0, 2.0, 5.0, 2.0, -2.0, 2.0, 6.0])
     let mut delta = result.unwrap(zeros(3, 3))
     sub_into(mut delta, actual, expected)
     if !float.le(max_abs(delta), 7.105427357601002e-15) {
         return Error("upper Cholesky reconstruction")
     }
-    let bad = from_fixture(2, 2,[1.0, 2.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    let bad = from_fixture(2, 2, [1.0, 2.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     match cholesky(take bad) {
         Error(NotPositiveDefinite(1)) => Ok(()),
         _ => Error("indefinite Schur complement must refuse at row one"),
@@ -280,7 +280,7 @@ pub fn qr_is_orthogonal_and_solves_least_squares() -> Result[(), String] {
     if !float.le(max_abs(normal_equation), 5.684341886080802e-14) {
         return Error("least-squares normal equation")
     }
-    let bad = from_fixture(3, 2,[1.0, 1.0, 2.0, 2.0, 4.0, 4.0, 0.0, 0.0, 0.0])
+    let bad = from_fixture(3, 2, [1.0, 1.0, 2.0, 2.0, 4.0, 4.0, 0.0, 0.0, 0.0])
     let f_bad = qr(take bad)
     let mut rhs = fixture(3, 1, 0)
     match qr_solve(f_bad, mut rhs) {
@@ -293,7 +293,7 @@ pub fn qr_is_orthogonal_and_solves_least_squares() -> Result[(), String] {
 /// oracle: A 2x2 matrix with proportional rows is singular at the second pivot.
 @test
 pub fn singular_is_an_error_not_infinity() -> Result[(), String] {
-    let a = from_fixture(2, 2,[2.0, 4.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    let a = from_fixture(2, 2, [2.0, 4.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     match lu(take a) {
         Error(Singular(1)) => Ok(()),
         _ => Error("proportional rows have one pivot"),
@@ -316,13 +316,13 @@ pub fn hostile_shapes_are_refused() -> Result[(), String] {
 /// oracle: Zero logical admission with the same numerical results as the hand-computed values.
 @test
 pub fn in_place_operations_admit_nothing() -> Result[(), String] {
-    let a = from_fixture(2, 2,[4.0, 0.0, 0.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    let a = from_fixture(2, 2, [4.0, 0.0, 0.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     let f = result.unwrap(lu(aligned_copy(a)))
     let g = result.unwrap(cholesky(aligned_copy(a)))
     let mut c = result.unwrap(zeros(2, 2))
-    let mut x = from_fixture(2, 1,[8.0, 27.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    let mut x = from_fixture(2, 1, [8.0, 27.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     let mut y = aligned_copy(x)
-    let input = from_fixture(2, 1,[2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    let input = from_fixture(2, 1, [2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     let mut output: List[f64] = list.with_capacity(2)
     list.fill(mut output, 2, 0.0)
     let admission = bound bytes 0 {

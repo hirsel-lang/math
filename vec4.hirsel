@@ -68,8 +68,8 @@ pub fn lerp(a: math.Vec4, b: math.Vec4, t: f64) -> math.Vec4 {
 }
 
 pub fn min(a: math.Vec4, b: math.Vec4) -> math.Vec4 {
-    new(min_component(a.x, b.x), min_component(a.y, b.y), min_component(a.z, b.z), min_component(
-        a.w, b.w))
+    new(min_component(a.x, b.x), min_component(a.y, b.y), min_component(a.z, b.z),
+        min_component(a.w, b.w))
 }
 
 fn min_component(a: f64, b: f64) -> f64 {
@@ -81,8 +81,8 @@ fn min_component(a: f64, b: f64) -> f64 {
 }
 
 pub fn max(a: math.Vec4, b: math.Vec4) -> math.Vec4 {
-    new(max_component(a.x, b.x), max_component(a.y, b.y), max_component(a.z, b.z), max_component(
-        a.w, b.w))
+    new(max_component(a.x, b.x), max_component(a.y, b.y), max_component(a.z, b.z),
+        max_component(a.w, b.w))
 }
 
 fn max_component(a: f64, b: f64) -> f64 {

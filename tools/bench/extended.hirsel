@@ -28,8 +28,8 @@ fn geometry_inputs(salt: u64) -> List[math.Mat4] {
     for i in 0u64 .. 64 {
         let j = i * 16
         let a = math.mat4.from_cols(
-            math.vec4.new(4.0 + sample(j, salt), sample(j + 1, salt), sample(j + 2, salt), sample(
-                j + 3, salt)),
+            math.vec4.new(4.0 + sample(j, salt), sample(j + 1, salt), sample(j + 2, salt),
+                sample(j + 3, salt)),
             math.vec4.new(sample(j + 4, salt), 4.0 + sample(j + 5, salt), sample(j + 6, salt),
                 sample(j + 7, salt)),
             math.vec4.new(sample(j + 8, salt), sample(j + 9, salt), 4.0 + sample(j + 10, salt),
@@ -119,7 +119,7 @@ fn distributions(operation: String, reps: u64) -> f64 {
     let e = result.unwrap(math.dist.exponential_new(2.0))
     let p = result.unwrap(math.dist.poisson_new(100.0))
     let mut weights: List[f64] = list.with_capacity(4)
-    for value in[1.0f64, 2.0f64, 4.0f64, 8.0f64] {
+    for value in [1.0f64, 2.0f64, 4.0f64, 8.0f64] {
         list.push(mut weights, value)
     }
     let c = result.unwrap(math.dist.categorical_new(weights))

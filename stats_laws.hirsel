@@ -6,7 +6,7 @@ fn close(actual: f64, expected: f64, absolute: f64) -> bool {
 /// oracle: Two passes around the exact rational mean of a small integer dataset.
 @test
 pub fn merge_equals_one_stream() -> Result[(), String] {
-    let data: Inline[f64, 8] =[-2.0, 6.0, -4.0, 0.0, 1.0, 1.0, 4.0, 2.0]
+    let data: Inline[f64, 8] = [-2.0, 6.0, -4.0, 0.0, 1.0, 1.0, 4.0, 2.0]
     let mut stream = moments()
     let mut a = moments()
     let mut b = moments()
@@ -28,9 +28,9 @@ pub fn merge_equals_one_stream() -> Result[(), String] {
     let combined = merge(a, b)
     let tol: f64 = 1.4210854715202004e-14
     if !close(mean(combined), 1.0, tol) || !close(mean(combined), mean(stream), tol) || !close(
-        variance_population(combined), v2 / 8.0, tol) || !close(skewness(combined), v3 * float.sqrt(
-        8.0) / (v2 * float.sqrt(v2)), tol) || !close(kurtosis(combined), 8.0 * v4 / (v2 * v2) - 3.0,
-        tol) {
+        variance_population(combined), v2 / 8.0, tol) || !close(skewness(combined),
+        v3 * float.sqrt(8.0) / (v2 * float.sqrt(v2)), tol) || !close(kurtosis(combined), 8.0 * v4 /
+        (v2 * v2) - 3.0, tol) {
         return Error("parallel central moments disagree with two-pass values")
     }
     Ok(())
@@ -41,11 +41,11 @@ pub fn merge_equals_one_stream() -> Result[(), String] {
 @test
 pub fn skewness_and_kurtosis_of_known_shapes() -> Result[(), String] {
     let mut symmetric = moments()
-    for x in[-1.0f64, 1.0f64, -1.0f64, 1.0f64] {
+    for x in [-1.0f64, 1.0f64, -1.0f64, 1.0f64] {
         push(mut symmetric, x)
     }
     let mut skewed = moments()
-    for x in[0.0f64, 0.0f64, 0.0f64, 1.0f64] {
+    for x in [0.0f64, 0.0f64, 0.0f64, 1.0f64] {
         push(mut skewed, x)
     }
     let tol: f64 = 3.552713678800501e-15
@@ -69,10 +69,10 @@ pub fn quantile_type_7_and_order_invariance() -> Result[(), String] {
             list.push(mut permuted, float.from_int(n - 1 - j))
         }
         let end: f64 = float.from_int(n - 1)
-        for q in[0.0f64, 0.25f64, 0.5f64, 0.75f64, 1.0f64] {
+        for q in [0.0f64, 0.25f64, 0.5f64, 0.75f64, 1.0f64] {
             let expected = end * q
-            if !float.eq(quantile(mut permuted, q), expected) || !float.eq(quantile_sorted(ordered,
-                q), expected) {
+            if !float.eq(quantile(mut permuted, q), expected) || !float.eq(
+                quantile_sorted(ordered, q), expected) {
                 return Error("Type 7 reproducibility across ordering")
             }
         }
@@ -124,10 +124,10 @@ pub fn select_is_bounded_on_hostile_orders() -> Result[(), String] {
 pub fn spearman_with_ties() -> Result[(), String] {
     let mut x: List[f64] = list.with_capacity(4)
     let mut y: List[f64] = list.with_capacity(4)
-    for value in[0.0f64, 0.0f64, 7.0f64] {
+    for value in [0.0f64, 0.0f64, 7.0f64] {
         list.push(mut x, value)
     }
-    for value in[2.0f64, 2.0f64, -1.0f64] {
+    for value in [2.0f64, 2.0f64, -1.0f64] {
         list.push(mut y, value)
     }
     if !close(spearman(x, y), -1.0, 3.552713678800501e-15) {
@@ -135,10 +135,10 @@ pub fn spearman_with_ties() -> Result[(), String] {
     }
     list.clear(mut x)
     list.clear(mut y)
-    for value in[1.0f64, 2.0f64, 2.0f64, 3.0f64] {
+    for value in [1.0f64, 2.0f64, 2.0f64, 3.0f64] {
         list.push(mut x, value)
     }
-    for value in[1.0f64, 3.0f64, 2.0f64, 4.0f64] {
+    for value in [1.0f64, 3.0f64, 2.0f64, 4.0f64] {
         list.push(mut y, value)
     }
     if !close(spearman(x, y), 0.9486832980505138, 3.552713678800501e-15) {

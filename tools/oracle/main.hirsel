@@ -39,7 +39,7 @@ fn send(out: Stdout, mut row: String) -> Result[(), WriteError] waits {
 }
 
 fn fft_cases(out: Stdout) -> Result[(), WriteError] waits {
-    for n in[1u64, 2u64, 6u64, 17u64, 64u64, 127u64, 256u64, 1009u64] {
+    for n in [1u64, 2u64, 6u64, 17u64, 64u64, 127u64, 256u64, 1009u64] {
         let mut plan = result.unwrap(math.fft.plan(n))
         let mut real = values(n)
         let mut imag = values(n)
@@ -76,7 +76,7 @@ fn random_matrix(r: u64, c: u64, mut rng: std.rand.Pcg) -> math.matrix.Matrix {
 }
 
 fn solve_cases(out: Stdout) -> Result[(), WriteError] waits {
-    for n in[1u64, 2u64, 5u64, 9u64, 24u64] {
+    for n in [1u64, 2u64, 5u64, 9u64, 24u64] {
         let m = n + 3
         let mut rng = std.rand.new(51, n)
         let mut a = random_matrix(n, n, mut rng)
@@ -137,7 +137,7 @@ fn statistics(out: Stdout) -> Result[(), WriteError] waits {
     vector(mut row, y)
     let fit = option.unwrap(math.stats.linear_fit(pair))
     let mut xs: List[f64] = clone(x)
-    for value in[
+    for value in [
         math.stats.mean(moments),
         math.stats.variance(moments),
         math.stats.variance_population(moments),
@@ -169,7 +169,7 @@ fn distributions(out: Stdout) -> Result[(), WriteError] waits {
         let j: f64 = float.from_int(i)
         let x = (j - 40.0) * 0.25
         let mut row = string.from("continuous")
-        for value in[
+        for value in [
             x,
             math.dist.uniform_pdf(u, x),
             math.dist.uniform_cdf(u, x),
@@ -185,10 +185,10 @@ fn distributions(out: Stdout) -> Result[(), WriteError] waits {
         }
         send(out, mut row)?
     }
-    for p in[0.0f64, 1e-300f64, 1e-150f64, 1e-25f64, 0.025f64, 0.071f64, 0.075f64, 0.18f64, 0.5f64,
+    for p in [0.0f64, 1e-300f64, 1e-150f64, 1e-25f64, 0.025f64, 0.071f64, 0.075f64, 0.18f64, 0.5f64,
         0.82f64, 0.925f64, 0.975f64, 0.9999999999999999f64, 1.0f64] {
         let mut row = string.from("quantile")
-        for value in[p, math.dist.uniform_quantile(u, p), math.dist.exponential_quantile(e, p),
+        for value in [p, math.dist.uniform_quantile(u, p), math.dist.exponential_quantile(e, p),
             math.dist.normal_quantile(n, p)] {
             hex(mut row, value)
         }
@@ -198,7 +198,7 @@ fn distributions(out: Stdout) -> Result[(), WriteError] waits {
     let bn = result.unwrap(math.dist.binomial_new(81, 0.71))
     let po = result.unwrap(math.dist.poisson_new(63.0))
     let mut weights: List[f64] = list.with_capacity(4)
-    for w in[0.0f64, 1.0f64, 3.0f64, 7.0f64] {
+    for w in [0.0f64, 1.0f64, 3.0f64, 7.0f64] {
         list.push(mut weights, w)
     }
     let c = result.unwrap(math.dist.categorical_new(weights))
@@ -210,7 +210,7 @@ fn distributions(out: Stdout) -> Result[(), WriteError] waits {
         } else {
             0.0
         }
-        for value in[
+        for value in [
             mass,
             math.dist.categorical_pmf(c, k),
             math.dist.binomial_pmf(bn, k),

@@ -1,5 +1,5 @@
 // NIST Statistical Reference Datasets. See NOTICES.md.
-const PIDIGITS_0: Inline[f64, 256] =[
+const PIDIGITS_0: Inline[f64, 256] = [
     3.0,
     1.0,
     4.0,
@@ -258,7 +258,7 @@ const PIDIGITS_0: Inline[f64, 256] =[
     8.0,
 ]
 
-const PIDIGITS_1: Inline[f64, 256] =[
+const PIDIGITS_1: Inline[f64, 256] = [
     5.0,
     6.0,
     6.0,
@@ -517,7 +517,7 @@ const PIDIGITS_1: Inline[f64, 256] =[
     4.0,
 ]
 
-const PIDIGITS_2: Inline[f64, 256] =[
+const PIDIGITS_2: Inline[f64, 256] = [
     4.0,
     0.0,
     6.0,
@@ -776,7 +776,7 @@ const PIDIGITS_2: Inline[f64, 256] =[
     9.0,
 ]
 
-const PIDIGITS_3: Inline[f64, 256] =[
+const PIDIGITS_3: Inline[f64, 256] = [
     8.0,
     3.0,
     7.0,
@@ -1035,7 +1035,7 @@ const PIDIGITS_3: Inline[f64, 256] =[
     8.0,
 ]
 
-const PIDIGITS_4: Inline[f64, 256] =[
+const PIDIGITS_4: Inline[f64, 256] = [
     8.0,
     6.0,
     5.0,
@@ -1294,7 +1294,7 @@ const PIDIGITS_4: Inline[f64, 256] =[
     6.0,
 ]
 
-const PIDIGITS_5: Inline[f64, 256] =[
+const PIDIGITS_5: Inline[f64, 256] = [
     4.0,
     6.0,
     2.0,
@@ -1553,7 +1553,7 @@ const PIDIGITS_5: Inline[f64, 256] =[
     1.0,
 ]
 
-const PIDIGITS_6: Inline[f64, 256] =[
+const PIDIGITS_6: Inline[f64, 256] = [
     9.0,
     8.0,
     8.0,
@@ -1812,7 +1812,7 @@ const PIDIGITS_6: Inline[f64, 256] =[
     6.0,
 ]
 
-const PIDIGITS_7: Inline[f64, 256] =[
+const PIDIGITS_7: Inline[f64, 256] = [
     0.0,
     8.0,
     5.0,
@@ -2071,7 +2071,7 @@ const PIDIGITS_7: Inline[f64, 256] =[
     4.0,
 ]
 
-const PIDIGITS_8: Inline[f64, 256] =[
+const PIDIGITS_8: Inline[f64, 256] = [
     0.0,
     7.0,
     7.0,
@@ -2330,7 +2330,7 @@ const PIDIGITS_8: Inline[f64, 256] =[
     9.0,
 ]
 
-const PIDIGITS_9: Inline[f64, 256] =[
+const PIDIGITS_9: Inline[f64, 256] = [
     0.0,
     4.0,
     5.0,
@@ -2589,7 +2589,7 @@ const PIDIGITS_9: Inline[f64, 256] =[
     0.0,
 ]
 
-const PIDIGITS_10: Inline[f64, 256] =[
+const PIDIGITS_10: Inline[f64, 256] = [
     5.0,
     6.0,
     0.0,
@@ -2848,7 +2848,7 @@ const PIDIGITS_10: Inline[f64, 256] =[
     5.0,
 ]
 
-const PIDIGITS_11: Inline[f64, 256] =[
+const PIDIGITS_11: Inline[f64, 256] = [
     3.0,
     9.0,
     0.0,
@@ -3107,7 +3107,7 @@ const PIDIGITS_11: Inline[f64, 256] =[
     9.0,
 ]
 
-const PIDIGITS_12: Inline[f64, 256] =[
+const PIDIGITS_12: Inline[f64, 256] = [
     2.0,
     0.0,
     7.0,
@@ -3366,7 +3366,7 @@ const PIDIGITS_12: Inline[f64, 256] =[
     7.0,
 ]
 
-const PIDIGITS_13: Inline[f64, 256] =[
+const PIDIGITS_13: Inline[f64, 256] = [
     1.0,
     2.0,
     0.0,
@@ -3625,7 +3625,7 @@ const PIDIGITS_13: Inline[f64, 256] =[
     3.0,
 ]
 
-const PIDIGITS_14: Inline[f64, 256] =[
+const PIDIGITS_14: Inline[f64, 256] = [
     3.0,
     1.0,
     6.0,
@@ -3884,7 +3884,7 @@ const PIDIGITS_14: Inline[f64, 256] =[
     1.0,
 ]
 
-const PIDIGITS_15: Inline[f64, 256] =[
+const PIDIGITS_15: Inline[f64, 256] = [
     9.0,
     7.0,
     6.0,
@@ -4143,7 +4143,7 @@ const PIDIGITS_15: Inline[f64, 256] =[
     7.0,
 ]
 
-const PIDIGITS_16: Inline[f64, 256] =[
+const PIDIGITS_16: Inline[f64, 256] = [
     9.0,
     1.0,
     0.0,
@@ -4402,7 +4402,7 @@ const PIDIGITS_16: Inline[f64, 256] =[
     2.0,
 ]
 
-const PIDIGITS_17: Inline[f64, 256] =[
+const PIDIGITS_17: Inline[f64, 256] = [
     0.0,
     2.0,
     1.0,
@@ -4661,7 +4661,7 @@ const PIDIGITS_17: Inline[f64, 256] =[
     4.0,
 ]
 
-const PIDIGITS_18: Inline[f64, 256] =[
+const PIDIGITS_18: Inline[f64, 256] = [
     2.0,
     2.0,
     8.0,
@@ -4920,7 +4920,7 @@ const PIDIGITS_18: Inline[f64, 256] =[
     6.0,
 ]
 
-const PIDIGITS_19: Inline[f64, 136] =[
+const PIDIGITS_19: Inline[f64, 136] = [
     7.0,
     5.0,
     1.0,
@@ -5059,7 +5059,7 @@ const PIDIGITS_19: Inline[f64, 136] =[
     2.0,
 ]
 
-const LOTTERY_0: Inline[f64, 218] =[
+const LOTTERY_0: Inline[f64, 218] = [
     162.0,
     671.0,
     933.0,
@@ -5280,7 +5280,7 @@ const LOTTERY_0: Inline[f64, 218] =[
     968.0,
 ]
 
-const LEW_0: Inline[f64, 200] =[
+const LEW_0: Inline[f64, 200] = [
     -213.0,
     -564.0,
     -35.0,
@@ -5483,7 +5483,7 @@ const LEW_0: Inline[f64, 200] =[
     96.0,
 ]
 
-const MAVRO_0: Inline[f64, 50] =[
+const MAVRO_0: Inline[f64, 50] = [
     2.00180,
     2.00170,
     2.00180,
@@ -5536,7 +5536,7 @@ const MAVRO_0: Inline[f64, 50] =[
     2.00240,
 ]
 
-const MICHELSO_0: Inline[f64, 100] =[
+const MICHELSO_0: Inline[f64, 100] = [
     299.85,
     299.74,
     299.90,
@@ -5639,13 +5639,13 @@ const MICHELSO_0: Inline[f64, 100] =[
     299.87,
 ]
 
-const NUMACC1_0: Inline[f64, 3] =[
+const NUMACC1_0: Inline[f64, 3] = [
     10000001.0,
     10000003.0,
     10000002.0,
 ]
 
-const NUMACC2_0: Inline[f64, 256] =[
+const NUMACC2_0: Inline[f64, 256] = [
     1.2,
     1.1,
     1.3,
@@ -5904,7 +5904,7 @@ const NUMACC2_0: Inline[f64, 256] =[
     1.1,
 ]
 
-const NUMACC2_1: Inline[f64, 256] =[
+const NUMACC2_1: Inline[f64, 256] = [
     1.3,
     1.1,
     1.3,
@@ -6163,7 +6163,7 @@ const NUMACC2_1: Inline[f64, 256] =[
     1.1,
 ]
 
-const NUMACC2_2: Inline[f64, 256] =[
+const NUMACC2_2: Inline[f64, 256] = [
     1.3,
     1.1,
     1.3,
@@ -6422,7 +6422,7 @@ const NUMACC2_2: Inline[f64, 256] =[
     1.1,
 ]
 
-const NUMACC2_3: Inline[f64, 233] =[
+const NUMACC2_3: Inline[f64, 233] = [
     1.3,
     1.1,
     1.3,
@@ -6658,7 +6658,7 @@ const NUMACC2_3: Inline[f64, 233] =[
     1.3,
 ]
 
-const NUMACC3_0: Inline[f64, 256] =[
+const NUMACC3_0: Inline[f64, 256] = [
     1000000.2,
     1000000.1,
     1000000.3,
@@ -6917,7 +6917,7 @@ const NUMACC3_0: Inline[f64, 256] =[
     1000000.1,
 ]
 
-const NUMACC3_1: Inline[f64, 256] =[
+const NUMACC3_1: Inline[f64, 256] = [
     1000000.3,
     1000000.1,
     1000000.3,
@@ -7176,7 +7176,7 @@ const NUMACC3_1: Inline[f64, 256] =[
     1000000.1,
 ]
 
-const NUMACC3_2: Inline[f64, 256] =[
+const NUMACC3_2: Inline[f64, 256] = [
     1000000.3,
     1000000.1,
     1000000.3,
@@ -7435,7 +7435,7 @@ const NUMACC3_2: Inline[f64, 256] =[
     1000000.1,
 ]
 
-const NUMACC3_3: Inline[f64, 233] =[
+const NUMACC3_3: Inline[f64, 233] = [
     1000000.3,
     1000000.1,
     1000000.3,
@@ -7671,7 +7671,7 @@ const NUMACC3_3: Inline[f64, 233] =[
     1000000.3,
 ]
 
-const NUMACC4_0: Inline[f64, 256] =[
+const NUMACC4_0: Inline[f64, 256] = [
     10000000.2,
     10000000.1,
     10000000.3,
@@ -7930,7 +7930,7 @@ const NUMACC4_0: Inline[f64, 256] =[
     10000000.1,
 ]
 
-const NUMACC4_1: Inline[f64, 256] =[
+const NUMACC4_1: Inline[f64, 256] = [
     10000000.3,
     10000000.1,
     10000000.3,
@@ -8189,7 +8189,7 @@ const NUMACC4_1: Inline[f64, 256] =[
     10000000.1,
 ]
 
-const NUMACC4_2: Inline[f64, 256] =[
+const NUMACC4_2: Inline[f64, 256] = [
     10000000.3,
     10000000.1,
     10000000.3,
@@ -8448,7 +8448,7 @@ const NUMACC4_2: Inline[f64, 256] =[
     10000000.1,
 ]
 
-const NUMACC4_3: Inline[f64, 233] =[
+const NUMACC4_3: Inline[f64, 233] = [
     10000000.3,
     10000000.1,
     10000000.3,
@@ -8865,7 +8865,7 @@ pub fn nist_univariate_certified_values() -> Result[(), String] {
     Ok(())
 }
 
-const NORRIS: Inline[(f64, f64), 36] =[
+const NORRIS: Inline[(f64, f64), 36] = [
     (0.1, 0.2),
     (338.8, 337.4),
     (118.1, 118.2),
@@ -8904,7 +8904,7 @@ const NORRIS: Inline[(f64, f64), 36] =[
     (0.2, 0.5),
 ]
 
-const PONTIUS: Inline[(f64, f64), 40] =[
+const PONTIUS: Inline[(f64, f64), 40] = [
     (0.11019, 150000.0),
     (0.21956, 300000.0),
     (0.32949, 450000.0),
@@ -8947,7 +8947,7 @@ const PONTIUS: Inline[(f64, f64), 40] =[
     (2.16829, 3000000.0),
 ]
 
-const NOINT1: Inline[(f64, f64), 11] =[
+const NOINT1: Inline[(f64, f64), 11] = [
     (130.0, 60.0),
     (131.0, 61.0),
     (132.0, 62.0),
