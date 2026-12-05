@@ -2,7 +2,7 @@
 
 `hirsel.ai/math@1.0.1` provides double-precision geometry, linear algebra,
 Fourier transforms, statistics, and probability distributions. It uses only
-`std@1` and binds with `authority: []`. The toolchain revision is recorded in `HIRSEL-PIN`.
+`std@1` and binds with `authority: []`. CI runs it on the qualified Hirsel release.
 The packed package's authority audit reports `pure`.
 
 ```hirsel
@@ -34,7 +34,7 @@ sampling takes a caller-owned `std.rand.Pcg` state.
 
 ## Build and verify
 
-Build the Hirsel revision in `HIRSEL-PIN`, put it on `PATH`, and run these commands
+Install Hirsel 0.4.4 or later, put it on `PATH`, and run these commands
 from this checkout.
 
 ```sh
