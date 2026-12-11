@@ -64,8 +64,17 @@ fn subtract_row(mut xs: List[f64], destination: u64, source: u64, coefficient: f
     }
 }
 
-fn update_four_rows(mut c: List[f64], a: List[f64], b: List[f64], row_at: u64, out_cols: u64,
-    stride: u64, j: u64, start: u64, end: u64) {
+fn update_four_rows(
+    mut c: List[f64],
+    a: List[f64],
+    b: List[f64],
+    row_at: u64,
+    out_cols: u64,
+    stride: u64,
+    j: u64,
+    start: u64,
+    end: u64,
+) {
     let c0 = (row_at + 0) * out_cols + j
     let a0 = list.slice(a, (row_at + 0) * stride + start, (row_at + 0) * stride + end)
     let mut acc0: Simd[f64, 4] = list.lanes(c, c0)
@@ -98,8 +107,16 @@ fn update_four_rows(mut c: List[f64], a: List[f64], b: List[f64], row_at: u64, o
 }
 
 // Four consecutive rows in B contribute to a scalar fringe of C.
-fn gemm_four(mut c: List[f64], co: u64, a: List[f64], ao: u64, b: List[f64], bo: u64, stride: u64,
-    n: u64) {
+fn gemm_four(
+    mut c: List[f64],
+    co: u64,
+    a: List[f64],
+    ao: u64,
+    b: List[f64],
+    bo: u64,
+    stride: u64,
+    n: u64,
+) {
     let a0 = a[ao]
     let a1 = a[ao + 1]
     let a2 = a[ao + 2]
@@ -118,8 +135,18 @@ fn gemm_four(mut c: List[f64], co: u64, a: List[f64], ao: u64, b: List[f64], bo:
     }
 }
 
-fn gemm_fringe(mut c: List[f64], a: List[f64], b: List[f64], r: u64, out_cols: u64, stride: u64,
-    j: u64, stop: u64, start: u64, end: u64) {
+fn gemm_fringe(
+    mut c: List[f64],
+    a: List[f64],
+    b: List[f64],
+    r: u64,
+    out_cols: u64,
+    stride: u64,
+    j: u64,
+    stop: u64,
+    start: u64,
+    end: u64,
+) {
     let mut k = start
     let ci = r * out_cols + j
     let ai = r * stride

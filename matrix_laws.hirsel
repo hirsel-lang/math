@@ -72,7 +72,10 @@ pub fn mul_equals_textbook_loop_bitwise() -> Result[(), String] {
 /// oracle: An indexed reference with one lane per residue class, a fixed merge and a scalar tail.
 @test
 pub fn dot_follows_the_contract_order() -> Result[(), String] {
-    let source: Inline[f64, 19] = [
+    let source: Inline[
+        f64,
+        19,
+    ] = [
         1e18,
         -1e18,
         1.0,
@@ -105,13 +108,13 @@ pub fn dot_follows_the_contract_order() -> Result[(), String] {
         for i in 0u64 .. bulk {
             lanes[i % 8] += source[i]
         }
-        let mut expected = ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3])) + ((lanes[4] +
-            lanes[5]) + (lanes[6] + lanes[7]))
+        let mut expected = ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3]))
+            + ((lanes[4] + lanes[5]) + (lanes[6] + lanes[7]))
         for i in bulk .. n {
             expected += source[i]
         }
-        if float.to_bits64(dot(list.slice(x, 0, n), list.slice(y, 0, n))) != float.to_bits64(
-            expected) {
+        if float.to_bits64(dot(list.slice(x, 0, n), list.slice(y, 0, n)))
+            != float.to_bits64(expected) {
             return Error("dot order")
         }
     }
@@ -136,8 +139,8 @@ pub fn dot_follows_the_contract_order() -> Result[(), String] {
             for k in 0u64 .. bulk {
                 residues[k % 8] += a.data[r * stride + k] * v[k]
             }
-            let mut expected = ((residues[0] + residues[1]) + (residues[2] + residues[3])) +
-                ((residues[4] + residues[5]) + (residues[6] + residues[7]))
+            let mut expected = ((residues[0] + residues[1]) + (residues[2] + residues[3]))
+                + ((residues[4] + residues[5]) + (residues[6] + residues[7]))
             for k in bulk .. stride {
                 expected += a.data[r * stride + k] * v[k]
             }
@@ -334,8 +337,10 @@ pub fn in_place_operations_admit_nothing() -> Result[(), String] {
     if let Error(_) = admission {
         return Error("in-place matrix operation admitted bytes")
     }
-    if !all_bits_equal(x, input) || !all_bits_equal(y, input) || !float.eq(get(c, 1, 1), 81.0) ||
-        !float.eq(output[1], 27.0) {
+    if !all_bits_equal(x, input)
+        || !all_bits_equal(y, input)
+        || !float.eq(get(c, 1, 1), 81.0)
+        || !float.eq(output[1], 27.0) {
         return Error("in-place matrix results")
     }
     Ok(())

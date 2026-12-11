@@ -1,3 +1,5 @@
+//! Double-precision 3D vector operations.
+
 pub fn new(x: f64, y: f64, z: f64) -> math.Vec3 {
     math.Vec3(x: x, y: y, z: z)
 }
@@ -104,8 +106,9 @@ pub fn eq(a: math.Vec3, b: math.Vec3) -> bool {
 }
 
 pub fn near(a: math.Vec3, b: math.Vec3, tol: f64) -> bool {
-    float.le(float.abs(a.x - b.x), tol) && float.le(float.abs(a.y - b.y), tol) && float.le(
-        float.abs(a.z - b.z), tol)
+    float.le(float.abs(a.x - b.x), tol)
+        && float.le(float.abs(a.y - b.y), tol)
+        && float.le(float.abs(a.z - b.z), tol)
 }
 
 pub fn is_finite(a: math.Vec3) -> bool {

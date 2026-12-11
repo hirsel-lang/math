@@ -1,11 +1,14 @@
 fn small_vec() -> std.prop.Gen[math.Vec3] {
     let g = std.prop.triple(std.prop.u64_in(0, 32), std.prop.u64_in(0, 32), std.prop.u64_in(0, 32))
-    std.prop.map(take g, fn(v: (u64, u64, u64)) -> math.Vec3 {
-        let x: f64 = float.from_int(v.0)
-        let y: f64 = float.from_int(v.1)
-        let z: f64 = float.from_int(v.2)
-        new(x - 16.0, y - 16.0, z - 16.0)
-    })
+    std.prop.map(
+        take g,
+        fn(v: (u64, u64, u64)) -> math.Vec3 {
+            let x: f64 = float.from_int(v.0)
+            let y: f64 = float.from_int(v.1)
+            let z: f64 = float.from_int(v.2)
+            new(x - 16.0, y - 16.0, z - 16.0)
+        },
+    )
 }
 
 /// bug: Swapping any term or sign spoils orthogonality or orientation.
@@ -13,15 +16,18 @@ fn small_vec() -> std.prop.Gen[math.Vec3] {
 @test
 pub fn cross_is_orthogonal_and_anticommutes() -> Result[(), String] {
     let g = std.prop.pair(small_vec(), small_vec())
-    let ok = std.prop.check(std.prop.config(), take g, fn(pair: (math.Vec3, math.Vec3)) -> Result[
-        (), String] {
-        let (a, b) = pair
-        let c = cross(a, b)
-        if !eq(c, neg(cross(b, a))) || !float.eq(dot(a, c), 0.0) || !float.eq(dot(b, c), 0.0) {
-            return Error("cross lost antisymmetry or orthogonality")
-        }
-        Ok(())
-    })
+    let ok = std.prop.check(
+        std.prop.config(),
+        take g,
+        fn(pair: (math.Vec3, math.Vec3)) -> Result[(), String] {
+            let (a, b) = pair
+            let c = cross(a, b)
+            if !eq(c, neg(cross(b, a))) || !float.eq(dot(a, c), 0.0) || !float.eq(dot(b, c), 0.0) {
+                return Error("cross lost antisymmetry or orthogonality")
+            }
+            Ok(())
+        },
+    )
     if let Error(_) = ok {
         return Error("cross property")
     }

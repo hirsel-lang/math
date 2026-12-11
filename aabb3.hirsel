@@ -1,3 +1,5 @@
+//! Double-precision 3D axis-aligned bounding box operations.
+
 pub fn from_min_max(lo: math.Vec3, hi: math.Vec3) -> math.Aabb3 {
     if !ordered(lo, hi) {
         fail("invalid box bounds")
@@ -130,12 +132,14 @@ fn slab(lo: f64, hi: f64, origin: f64, inv: f64, enter: f64, leave: f64) -> Opti
 
 /// Intersects a ray at t >= 0. An infinite inverse component denotes a parallel axis.
 pub fn ray_hit(b: math.Aabb3, origin: math.Vec3, inv_dir: math.Vec3) -> Option[(f64, f64)] {
-    let Some((x_enter, x_leave)) = slab(b.min.x, b.max.x, origin.x, inv_dir.x, 0.0,
-        std.float.INFINITY) else {
+    let Some(
+        (x_enter, x_leave),
+    ) = slab(b.min.x, b.max.x, origin.x, inv_dir.x, 0.0, std.float.INFINITY) else {
         return None
     }
-    let Some((y_enter, y_leave)) = slab(b.min.y, b.max.y, origin.y, inv_dir.y, x_enter,
-        x_leave) else {
+    let Some(
+        (y_enter, y_leave),
+    ) = slab(b.min.y, b.max.y, origin.y, inv_dir.y, x_enter, x_leave) else {
         return None
     }
     slab(b.min.z, b.max.z, origin.z, inv_dir.z, y_enter, y_leave)

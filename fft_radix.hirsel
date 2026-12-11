@@ -133,8 +133,15 @@ fn gather_four(xs: List[f64], start: u64, step: u64) -> Simd[f64, 4] {
     simd.from([xs[start], xs[start + step], xs[start + 2 * step], xs[start + 3 * step]])
 }
 
-fn radix_four_packet(mut re: List[f64], mut im: List[f64], k: u64, width: u64, roots: Split,
-    tw: u64, step: u64) {
+fn radix_four_packet(
+    mut re: List[f64],
+    mut im: List[f64],
+    k: u64,
+    width: u64,
+    roots: Split,
+    tw: u64,
+    step: u64,
+) {
     let b = k + width
     let c = b + width
     let d = c + width
@@ -177,8 +184,14 @@ fn radix_four_packet(mut re: List[f64], mut im: List[f64], k: u64, width: u64, r
     list.set_lanes(mut im, d, simd.sub(odd_i, diff_i))
 }
 
-fn radix_four_stage(roots: Split, step: u64, n: u64, width: u64, mut re: List[f64], mut im: List[
-    f64]) {
+fn radix_four_stage(
+    roots: Split,
+    step: u64,
+    n: u64,
+    width: u64,
+    mut re: List[f64],
+    mut im: List[f64],
+) {
     let mut base: u64 = 0
     while base < n {
         let mut j = 0u64

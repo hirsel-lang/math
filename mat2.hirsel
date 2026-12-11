@@ -1,3 +1,5 @@
+//! Double-precision 2x2 matrix operations.
+
 pub fn from_cols(x: math.Vec2, y: math.Vec2) -> math.Mat2 {
     math.Mat2(x: x, y: y)
 }

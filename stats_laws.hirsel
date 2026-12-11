@@ -27,10 +27,11 @@ pub fn merge_equals_one_stream() -> Result[(), String] {
     }
     let combined = merge(a, b)
     let tol: f64 = 1.4210854715202004e-14
-    if !close(mean(combined), 1.0, tol) || !close(mean(combined), mean(stream), tol) || !close(
-        variance_population(combined), v2 / 8.0, tol) || !close(skewness(combined),
-        v3 * float.sqrt(8.0) / (v2 * float.sqrt(v2)), tol) || !close(kurtosis(combined), 8.0 * v4 /
-        (v2 * v2) - 3.0, tol) {
+    if !close(mean(combined), 1.0, tol)
+        || !close(mean(combined), mean(stream), tol)
+        || !close(variance_population(combined), v2 / 8.0, tol)
+        || !close(skewness(combined), v3 * float.sqrt(8.0) / (v2 * float.sqrt(v2)), tol)
+        || !close(kurtosis(combined), 8.0 * v4 / (v2 * v2) - 3.0, tol) {
         return Error("parallel central moments disagree with two-pass values")
     }
     Ok(())
@@ -49,9 +50,10 @@ pub fn skewness_and_kurtosis_of_known_shapes() -> Result[(), String] {
         push(mut skewed, x)
     }
     let tol: f64 = 3.552713678800501e-15
-    if !close(skewness(symmetric), 0.0, tol) || !close(kurtosis(symmetric), -2.0, tol) || !close(
-        skewness(skewed), 2.0 / float.sqrt(3.0f64), tol) || !close(kurtosis(skewed), -2.0 / 3.0,
-        tol) {
+    if !close(skewness(symmetric), 0.0, tol)
+        || !close(kurtosis(symmetric), -2.0, tol)
+        || !close(skewness(skewed), 2.0 / float.sqrt(3.0f64), tol)
+        || !close(kurtosis(skewed), -2.0 / 3.0, tol) {
         return Error("standardized third and fourth moments")
     }
     Ok(())
@@ -71,8 +73,8 @@ pub fn quantile_type_7_and_order_invariance() -> Result[(), String] {
         let end: f64 = float.from_int(n - 1)
         for q in [0.0f64, 0.25f64, 0.5f64, 0.75f64, 1.0f64] {
             let expected = end * q
-            if !float.eq(quantile(mut permuted, q), expected) || !float.eq(
-                quantile_sorted(ordered, q), expected) {
+            if !float.eq(quantile(mut permuted, q), expected)
+                || !float.eq(quantile_sorted(ordered, q), expected) {
                 return Error("Type 7 reproducibility across ordering")
             }
         }

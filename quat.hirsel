@@ -1,3 +1,5 @@
+//! Double-precision unit quaternion rotation operations.
+
 fn make(v: math.Vec3, w: f64) -> math.Quat {
     math.Quat(x: v.x, y: v.y, z: v.z, w: w)
 }
@@ -64,18 +66,30 @@ pub fn from_mat3(m: math.Mat3) -> math.Quat {
     let trace = m.x.x + m.y.y + m.z.z
     if float.gt(trace, 0.0) {
         let s = 2.0 * float.sqrt(1.0 + trace)
-        return math.Quat(x: (m.y.z - m.z.y) / s, y: (m.z.x - m.x.z) / s, z: (m.x.y - m.y.x) / s,
-            w: s * 0.25)
+        return math.Quat(
+            x: (m.y.z - m.z.y) / s,
+            y: (m.z.x - m.x.z) / s,
+            z: (m.x.y - m.y.x) / s,
+            w: s * 0.25,
+        )
     }
     if float.ge(m.x.x, m.y.y) && float.ge(m.x.x, m.z.z) {
         let s = 2.0 * float.sqrt(1.0 + m.x.x - m.y.y - m.z.z)
-        return math.Quat(x: s * 0.25, y: (m.y.x + m.x.y) / s, z: (m.z.x + m.x.z) / s, w: (m.y.z -
-            m.z.y) / s)
+        return math.Quat(
+            x: s * 0.25,
+            y: (m.y.x + m.x.y) / s,
+            z: (m.z.x + m.x.z) / s,
+            w: (m.y.z - m.z.y) / s,
+        )
     }
     if float.ge(m.y.y, m.z.z) {
         let s = 2.0 * float.sqrt(1.0 + m.y.y - m.x.x - m.z.z)
-        return math.Quat(x: (m.y.x + m.x.y) / s, y: s * 0.25, z: (m.z.y + m.y.z) / s, w: (m.z.x -
-            m.x.z) / s)
+        return math.Quat(
+            x: (m.y.x + m.x.y) / s,
+            y: s * 0.25,
+            z: (m.z.y + m.y.z) / s,
+            w: (m.z.x - m.x.z) / s,
+        )
     }
     let s = 2.0 * float.sqrt(1.0 + m.z.z - m.x.x - m.y.y)
     math.Quat(x: (m.z.x + m.x.z) / s, y: (m.z.y + m.y.z) / s, z: s * 0.25, w: (m.x.y - m.y.x) / s)
@@ -84,8 +98,10 @@ pub fn from_mat3(m: math.Mat3) -> math.Quat {
 pub fn mul(a: math.Quat, b: math.Quat) -> math.Quat {
     let u = xyz(a)
     let v = xyz(b)
-    make(vec3.add(vec3.add(vec3.scale(v, a.w), vec3.scale(u, b.w)), vec3.cross(u, v)), a.w * b.w -
-        vec3.dot(u, v))
+    make(
+        vec3.add(vec3.add(vec3.scale(v, a.w), vec3.scale(u, b.w)), vec3.cross(u, v)),
+        a.w * b.w - vec3.dot(u, v),
+    )
 }
 
 pub fn conjugate(q: math.Quat) -> math.Quat {

@@ -30,8 +30,18 @@ fn chirp_at(chirp: Split, k: u64, half_size: bool) -> (f64, f64) {
     }
 }
 
-fn bluestein_forward(roots: Split, table_n: u64, chirp: Split, kernel: Split, mut work: Split,
-    n: u64, m: u64, half_size: bool, mut re: List[f64], mut im: List[f64]) {
+fn bluestein_forward(
+    roots: Split,
+    table_n: u64,
+    chirp: Split,
+    kernel: Split,
+    mut work: Split,
+    n: u64,
+    m: u64,
+    half_size: bool,
+    mut re: List[f64],
+    mut im: List[f64],
+) {
     for k in 0u64 .. n {
         let (cr, ci) = chirp_at(chirp, k, half_size)
         let (r, i) = complex_mul(re[k], im[k], cr, ci)

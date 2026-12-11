@@ -1,5 +1,8 @@
 // NIST Statistical Reference Datasets. See NOTICES.md.
-const PIDIGITS_0: Inline[f64, 256] = [
+const PIDIGITS_0: Inline[
+    f64,
+    256,
+] = [
     3.0,
     1.0,
     4.0,
@@ -258,7 +261,10 @@ const PIDIGITS_0: Inline[f64, 256] = [
     8.0,
 ]
 
-const PIDIGITS_1: Inline[f64, 256] = [
+const PIDIGITS_1: Inline[
+    f64,
+    256,
+] = [
     5.0,
     6.0,
     6.0,
@@ -517,7 +523,10 @@ const PIDIGITS_1: Inline[f64, 256] = [
     4.0,
 ]
 
-const PIDIGITS_2: Inline[f64, 256] = [
+const PIDIGITS_2: Inline[
+    f64,
+    256,
+] = [
     4.0,
     0.0,
     6.0,
@@ -776,7 +785,10 @@ const PIDIGITS_2: Inline[f64, 256] = [
     9.0,
 ]
 
-const PIDIGITS_3: Inline[f64, 256] = [
+const PIDIGITS_3: Inline[
+    f64,
+    256,
+] = [
     8.0,
     3.0,
     7.0,
@@ -1035,7 +1047,10 @@ const PIDIGITS_3: Inline[f64, 256] = [
     8.0,
 ]
 
-const PIDIGITS_4: Inline[f64, 256] = [
+const PIDIGITS_4: Inline[
+    f64,
+    256,
+] = [
     8.0,
     6.0,
     5.0,
@@ -1294,7 +1309,10 @@ const PIDIGITS_4: Inline[f64, 256] = [
     6.0,
 ]
 
-const PIDIGITS_5: Inline[f64, 256] = [
+const PIDIGITS_5: Inline[
+    f64,
+    256,
+] = [
     4.0,
     6.0,
     2.0,
@@ -1553,7 +1571,10 @@ const PIDIGITS_5: Inline[f64, 256] = [
     1.0,
 ]
 
-const PIDIGITS_6: Inline[f64, 256] = [
+const PIDIGITS_6: Inline[
+    f64,
+    256,
+] = [
     9.0,
     8.0,
     8.0,
@@ -1812,7 +1833,10 @@ const PIDIGITS_6: Inline[f64, 256] = [
     6.0,
 ]
 
-const PIDIGITS_7: Inline[f64, 256] = [
+const PIDIGITS_7: Inline[
+    f64,
+    256,
+] = [
     0.0,
     8.0,
     5.0,
@@ -2071,7 +2095,10 @@ const PIDIGITS_7: Inline[f64, 256] = [
     4.0,
 ]
 
-const PIDIGITS_8: Inline[f64, 256] = [
+const PIDIGITS_8: Inline[
+    f64,
+    256,
+] = [
     0.0,
     7.0,
     7.0,
@@ -2330,7 +2357,10 @@ const PIDIGITS_8: Inline[f64, 256] = [
     9.0,
 ]
 
-const PIDIGITS_9: Inline[f64, 256] = [
+const PIDIGITS_9: Inline[
+    f64,
+    256,
+] = [
     0.0,
     4.0,
     5.0,
@@ -2589,7 +2619,10 @@ const PIDIGITS_9: Inline[f64, 256] = [
     0.0,
 ]
 
-const PIDIGITS_10: Inline[f64, 256] = [
+const PIDIGITS_10: Inline[
+    f64,
+    256,
+] = [
     5.0,
     6.0,
     0.0,
@@ -2848,7 +2881,10 @@ const PIDIGITS_10: Inline[f64, 256] = [
     5.0,
 ]
 
-const PIDIGITS_11: Inline[f64, 256] = [
+const PIDIGITS_11: Inline[
+    f64,
+    256,
+] = [
     3.0,
     9.0,
     0.0,
@@ -3107,7 +3143,10 @@ const PIDIGITS_11: Inline[f64, 256] = [
     9.0,
 ]
 
-const PIDIGITS_12: Inline[f64, 256] = [
+const PIDIGITS_12: Inline[
+    f64,
+    256,
+] = [
     2.0,
     0.0,
     7.0,
@@ -3366,7 +3405,10 @@ const PIDIGITS_12: Inline[f64, 256] = [
     7.0,
 ]
 
-const PIDIGITS_13: Inline[f64, 256] = [
+const PIDIGITS_13: Inline[
+    f64,
+    256,
+] = [
     1.0,
     2.0,
     0.0,
@@ -3625,7 +3667,10 @@ const PIDIGITS_13: Inline[f64, 256] = [
     3.0,
 ]
 
-const PIDIGITS_14: Inline[f64, 256] = [
+const PIDIGITS_14: Inline[
+    f64,
+    256,
+] = [
     3.0,
     1.0,
     6.0,
@@ -3884,7 +3929,10 @@ const PIDIGITS_14: Inline[f64, 256] = [
     1.0,
 ]
 
-const PIDIGITS_15: Inline[f64, 256] = [
+const PIDIGITS_15: Inline[
+    f64,
+    256,
+] = [
     9.0,
     7.0,
     6.0,
@@ -4143,7 +4191,10 @@ const PIDIGITS_15: Inline[f64, 256] = [
     7.0,
 ]
 
-const PIDIGITS_16: Inline[f64, 256] = [
+const PIDIGITS_16: Inline[
+    f64,
+    256,
+] = [
     9.0,
     1.0,
     0.0,
@@ -4402,7 +4453,10 @@ const PIDIGITS_16: Inline[f64, 256] = [
     2.0,
 ]
 
-const PIDIGITS_17: Inline[f64, 256] = [
+const PIDIGITS_17: Inline[
+    f64,
+    256,
+] = [
     0.0,
     2.0,
     1.0,
@@ -4661,7 +4715,10 @@ const PIDIGITS_17: Inline[f64, 256] = [
     4.0,
 ]
 
-const PIDIGITS_18: Inline[f64, 256] = [
+const PIDIGITS_18: Inline[
+    f64,
+    256,
+] = [
     2.0,
     2.0,
     8.0,
@@ -4920,7 +4977,10 @@ const PIDIGITS_18: Inline[f64, 256] = [
     6.0,
 ]
 
-const PIDIGITS_19: Inline[f64, 136] = [
+const PIDIGITS_19: Inline[
+    f64,
+    136,
+] = [
     7.0,
     5.0,
     1.0,
@@ -5059,7 +5119,10 @@ const PIDIGITS_19: Inline[f64, 136] = [
     2.0,
 ]
 
-const LOTTERY_0: Inline[f64, 218] = [
+const LOTTERY_0: Inline[
+    f64,
+    218,
+] = [
     162.0,
     671.0,
     933.0,
@@ -5280,7 +5343,10 @@ const LOTTERY_0: Inline[f64, 218] = [
     968.0,
 ]
 
-const LEW_0: Inline[f64, 200] = [
+const LEW_0: Inline[
+    f64,
+    200,
+] = [
     -213.0,
     -564.0,
     -35.0,
@@ -5483,7 +5549,10 @@ const LEW_0: Inline[f64, 200] = [
     96.0,
 ]
 
-const MAVRO_0: Inline[f64, 50] = [
+const MAVRO_0: Inline[
+    f64,
+    50,
+] = [
     2.00180,
     2.00170,
     2.00180,
@@ -5536,7 +5605,10 @@ const MAVRO_0: Inline[f64, 50] = [
     2.00240,
 ]
 
-const MICHELSO_0: Inline[f64, 100] = [
+const MICHELSO_0: Inline[
+    f64,
+    100,
+] = [
     299.85,
     299.74,
     299.90,
@@ -5639,13 +5711,12 @@ const MICHELSO_0: Inline[f64, 100] = [
     299.87,
 ]
 
-const NUMACC1_0: Inline[f64, 3] = [
-    10000001.0,
-    10000003.0,
-    10000002.0,
-]
+const NUMACC1_0: Inline[f64, 3] = [10000001.0, 10000003.0, 10000002.0]
 
-const NUMACC2_0: Inline[f64, 256] = [
+const NUMACC2_0: Inline[
+    f64,
+    256,
+] = [
     1.2,
     1.1,
     1.3,
@@ -5904,7 +5975,10 @@ const NUMACC2_0: Inline[f64, 256] = [
     1.1,
 ]
 
-const NUMACC2_1: Inline[f64, 256] = [
+const NUMACC2_1: Inline[
+    f64,
+    256,
+] = [
     1.3,
     1.1,
     1.3,
@@ -6163,7 +6237,10 @@ const NUMACC2_1: Inline[f64, 256] = [
     1.1,
 ]
 
-const NUMACC2_2: Inline[f64, 256] = [
+const NUMACC2_2: Inline[
+    f64,
+    256,
+] = [
     1.3,
     1.1,
     1.3,
@@ -6422,7 +6499,10 @@ const NUMACC2_2: Inline[f64, 256] = [
     1.1,
 ]
 
-const NUMACC2_3: Inline[f64, 233] = [
+const NUMACC2_3: Inline[
+    f64,
+    233,
+] = [
     1.3,
     1.1,
     1.3,
@@ -6658,7 +6738,10 @@ const NUMACC2_3: Inline[f64, 233] = [
     1.3,
 ]
 
-const NUMACC3_0: Inline[f64, 256] = [
+const NUMACC3_0: Inline[
+    f64,
+    256,
+] = [
     1000000.2,
     1000000.1,
     1000000.3,
@@ -6917,7 +7000,10 @@ const NUMACC3_0: Inline[f64, 256] = [
     1000000.1,
 ]
 
-const NUMACC3_1: Inline[f64, 256] = [
+const NUMACC3_1: Inline[
+    f64,
+    256,
+] = [
     1000000.3,
     1000000.1,
     1000000.3,
@@ -7176,7 +7262,10 @@ const NUMACC3_1: Inline[f64, 256] = [
     1000000.1,
 ]
 
-const NUMACC3_2: Inline[f64, 256] = [
+const NUMACC3_2: Inline[
+    f64,
+    256,
+] = [
     1000000.3,
     1000000.1,
     1000000.3,
@@ -7435,7 +7524,10 @@ const NUMACC3_2: Inline[f64, 256] = [
     1000000.1,
 ]
 
-const NUMACC3_3: Inline[f64, 233] = [
+const NUMACC3_3: Inline[
+    f64,
+    233,
+] = [
     1000000.3,
     1000000.1,
     1000000.3,
@@ -7671,7 +7763,10 @@ const NUMACC3_3: Inline[f64, 233] = [
     1000000.3,
 ]
 
-const NUMACC4_0: Inline[f64, 256] = [
+const NUMACC4_0: Inline[
+    f64,
+    256,
+] = [
     10000000.2,
     10000000.1,
     10000000.3,
@@ -7930,7 +8025,10 @@ const NUMACC4_0: Inline[f64, 256] = [
     10000000.1,
 ]
 
-const NUMACC4_1: Inline[f64, 256] = [
+const NUMACC4_1: Inline[
+    f64,
+    256,
+] = [
     10000000.3,
     10000000.1,
     10000000.3,
@@ -8189,7 +8287,10 @@ const NUMACC4_1: Inline[f64, 256] = [
     10000000.1,
 ]
 
-const NUMACC4_2: Inline[f64, 256] = [
+const NUMACC4_2: Inline[
+    f64,
+    256,
+] = [
     10000000.3,
     10000000.1,
     10000000.3,
@@ -8448,7 +8549,10 @@ const NUMACC4_2: Inline[f64, 256] = [
     10000000.1,
 ]
 
-const NUMACC4_3: Inline[f64, 233] = [
+const NUMACC4_3: Inline[
+    f64,
+    233,
+] = [
     10000000.3,
     10000000.1,
     10000000.3,
@@ -8750,8 +8854,8 @@ pub fn nist_univariate_certified_values() -> Result[(), String] {
         for value in PIDIGITS_19 {
             push(mut m, value)
         }
-        if !close(mean(m), 4.53480000000000, 1.5987211554602254e-14) || !close(stddev(m),
-            2.86733906028871, 2.237207084681863e-14) {
+        if !close(mean(m), 4.53480000000000, 1.5987211554602254e-14)
+            || !close(stddev(m), 2.86733906028871, 2.237207084681863e-14) {
             return Error("PiDigits certified moments")
         }
     }
@@ -8760,8 +8864,8 @@ pub fn nist_univariate_certified_values() -> Result[(), String] {
         for value in LOTTERY_0 {
             push(mut m, value)
         }
-        if !close(mean(m), 518.958715596330, 1.7745804825608502e-12) || !close(stddev(m),
-            291.699727470969, 2.2944737840970858e-12) {
+        if !close(mean(m), 518.958715596330, 1.7745804825608502e-12)
+            || !close(stddev(m), 291.699727470969, 2.2944737840970858e-12) {
             return Error("Lottery certified moments")
         }
     }
@@ -8770,8 +8874,8 @@ pub fn nist_univariate_certified_values() -> Result[(), String] {
         for value in LEW_0 {
             push(mut m, value)
         }
-        if !close(mean(m), -177.435000000000, 1.028510610012745e-12) || !close(stddev(m),
-            277.332168044316, 2.0991274002164744e-12) {
+        if !close(mean(m), -177.435000000000, 1.028510610012745e-12)
+            || !close(stddev(m), 277.332168044316, 2.0991274002164744e-12) {
             return Error("Lew certified moments")
         }
     }
@@ -8780,8 +8884,8 @@ pub fn nist_univariate_certified_values() -> Result[(), String] {
         for value in MAVRO_0 {
             push(mut m, value)
         }
-        if !close(mean(m), 2.00185600000000, 3.5575098422668815e-15) || !close(stddev(m),
-            0.000429123454003053, 4.477378358132217e-16) {
+        if !close(mean(m), 2.00185600000000, 3.5575098422668815e-15)
+            || !close(stddev(m), 0.000429123454003053, 4.477378358132217e-16) {
             return Error("Mavro certified moments")
         }
     }
@@ -8790,8 +8894,8 @@ pub fn nist_univariate_certified_values() -> Result[(), String] {
         for value in MICHELSO_0 {
             push(mut m, value)
         }
-        if !close(mean(m), 299.852400000000, 5.330313967988331e-13) || !close(stddev(m),
-            0.0790105478190518, 6.719032830786668e-14) {
+        if !close(mean(m), 299.852400000000, 5.330313967988331e-13)
+            || !close(stddev(m), 0.0790105478190518, 6.719032830786668e-14) {
             return Error("Michelso certified moments")
         }
     }
@@ -8800,8 +8904,8 @@ pub fn nist_univariate_certified_values() -> Result[(), String] {
         for value in NUMACC1_0 {
             push(mut m, value)
         }
-        if !close(mean(m), 10000002.0, 1.7763573723073023e-08) || !close(stddev(m), 1.0,
-            2.2204538208114855e-09) {
+        if !close(mean(m), 10000002.0, 1.7763573723073023e-08)
+            || !close(stddev(m), 1.0, 2.2204538208114855e-09) {
             return Error("NumAcc1 certified moments")
         }
     }
@@ -8819,8 +8923,8 @@ pub fn nist_univariate_certified_values() -> Result[(), String] {
         for value in NUMACC2_3 {
             push(mut m, value)
         }
-        if !close(mean(m), 1.2, 2.3092638912203257e-15) || !close(stddev(m), 0.1,
-            9.992007221626409e-16) {
+        if !close(mean(m), 1.2, 2.3092638912203257e-15)
+            || !close(stddev(m), 0.1, 9.992007221626409e-16) {
             return Error("NumAcc2 certified moments")
         }
     }
@@ -8838,8 +8942,8 @@ pub fn nist_univariate_certified_values() -> Result[(), String] {
         for value in NUMACC3_3 {
             push(mut m, value)
         }
-        if !close(mean(m), 1000000.2, 1.7763573723073024e-09) || !close(stddev(m), 0.1,
-            2.2204538208114855e-10) {
+        if !close(mean(m), 1000000.2, 1.7763573723073024e-09)
+            || !close(stddev(m), 0.1, 2.2204538208114855e-10) {
             return Error("NumAcc3 certified moments")
         }
     }
@@ -8857,15 +8961,18 @@ pub fn nist_univariate_certified_values() -> Result[(), String] {
         for value in NUMACC4_3 {
             push(mut m, value)
         }
-        if !close(mean(m), 10000000.2, 1.7763568926909558e-08) || !close(stddev(m), 0.1,
-            2.2204468264064303e-09) {
+        if !close(mean(m), 10000000.2, 1.7763568926909558e-08)
+            || !close(stddev(m), 0.1, 2.2204468264064303e-09) {
             return Error("NumAcc4 certified moments")
         }
     }
     Ok(())
 }
 
-const NORRIS: Inline[(f64, f64), 36] = [
+const NORRIS: Inline[
+    (f64, f64),
+    36,
+] = [
     (0.1, 0.2),
     (338.8, 337.4),
     (118.1, 118.2),
@@ -8904,7 +9011,10 @@ const NORRIS: Inline[(f64, f64), 36] = [
     (0.2, 0.5),
 ]
 
-const PONTIUS: Inline[(f64, f64), 40] = [
+const PONTIUS: Inline[
+    (f64, f64),
+    40,
+] = [
     (0.11019, 150000.0),
     (0.21956, 300000.0),
     (0.32949, 450000.0),
@@ -8947,7 +9057,10 @@ const PONTIUS: Inline[(f64, f64), 40] = [
     (2.16829, 3000000.0),
 ]
 
-const NOINT1: Inline[(f64, f64), 11] = [
+const NOINT1: Inline[
+    (f64, f64),
+    11,
+] = [
     (130.0, 60.0),
     (131.0, 61.0),
     (132.0, 62.0),
@@ -8972,10 +9085,10 @@ pub fn nist_linear_regression() -> Result[(), String] {
     let Some(fit) = linear_fit(data) else {
         return Error("Norris linear fit")
     }
-    if !close(fit.intercept, -0.262323073774029, 8.881784197001252e-12) || !close(fit.slope,
-        1.00211681802045, 1.4210854715202004e-14) || !close(fit.r_squared, 0.999993745883712,
-        1.4210854715202004e-14) || !close(fit.residual_stddev, 0.884796396144373,
-        3.637978807091713e-10) {
+    if !close(fit.intercept, -0.262323073774029, 8.881784197001252e-12)
+        || !close(fit.slope, 1.00211681802045, 1.4210854715202004e-14)
+        || !close(fit.r_squared, 0.999993745883712, 1.4210854715202004e-14)
+        || !close(fit.residual_stddev, 0.884796396144373, 3.637978807091713e-10) {
         return Error("Norris certified regression")
     }
     let mut x = result.unwrap(matrix.zeros(40, 3))
@@ -8988,9 +9101,9 @@ pub fn nist_linear_regression() -> Result[(), String] {
         matrix.set(mut y, i, 0, response)
     }
     let coefficients = result.unwrap(matrix.lstsq(x, y))
-    if !close(matrix.get(coefficients, 0, 0), 0.673565789473684e-3, 1.4210854715202004e-13) ||
-        !close(matrix.get(coefficients, 1, 0), 0.732059160401003e-6, 1.4210854715202004e-19) ||
-        !close(matrix.get(coefficients, 2, 0), -0.316081871345029e-14, 1.4210854715202004e-25) {
+    if !close(matrix.get(coefficients, 0, 0), 0.673565789473684e-3, 1.4210854715202004e-13)
+        || !close(matrix.get(coefficients, 1, 0), 0.732059160401003e-6, 1.4210854715202004e-19)
+        || !close(matrix.get(coefficients, 2, 0), -0.316081871345029e-14, 1.4210854715202004e-25) {
         return Error("Pontius certified regression")
     }
     let mut nointercept_x = result.unwrap(matrix.zeros(11, 1))

@@ -92,8 +92,8 @@ pub fn linearity_and_shift() -> Result[(), String] {
         let (s, c) = std.float.sin_cos(-math.TAU * j / 35.0)
         let real = 2.0 * (a.re[k] * c - a.im[k] * s) + b.re[k]
         let imag = 2.0 * (a.re[k] * s + a.im[k] * c) + b.im[k]
-        if !near(combined.re[k], real, 1.1368683772161603e-13) || !near(combined.im[k], imag,
-            1.1368683772161603e-13) {
+        if !near(combined.re[k], real, 1.1368683772161603e-13)
+            || !near(combined.im[k], imag, 1.1368683772161603e-13) {
             return Error("shift and linearity with a reused plan")
         }
     }
@@ -114,8 +114,8 @@ pub fn rfft_is_the_half_spectrum() -> Result[(), String] {
         forward(mut p, mut full.re, mut full.im)
         let size: f64 = float.from_int(n)
         for k in 0u64 .. n / 2 + 1 {
-            if !near(real.re[k], full.re[k], 7.105427357601002e-15 * size) || !near(real.im[k],
-                full.im[k], 7.105427357601002e-15 * size) {
+            if !near(real.re[k], full.re[k], 7.105427357601002e-15 * size)
+                || !near(real.im[k], full.im[k], 7.105427357601002e-15 * size) {
                 return Error("real transform spectrum")
             }
         }
@@ -177,12 +177,14 @@ pub fn plan_fits_plan_bytes() -> Result[(), String] {
         if len(p) != n {
             return Error("plan length")
         }
-        let limited = isolate(scoped fn() {
-            let admitted = bound bytes (charge - 1) {
-                plan(n)
-            }
-            let _ = take admitted
-        })
+        let limited = isolate(
+            scoped fn() {
+                let admitted = bound bytes (charge - 1) {
+                    plan(n)
+                }
+                let _ = take admitted
+            },
+        )
         let Ok(Error(take causes)) = limited else {
             return Error("one byte below the plan charge must raise Capacity")
         }
@@ -213,8 +215,14 @@ fn stage_reference_two(mut r: List[f64], mut i: List[f64], n: u64) {
     }
 }
 
-fn stage_reference_four(roots: Split, step: u64, n: u64, width: u64, mut r: List[f64], mut i: List[
-    f64]) {
+fn stage_reference_four(
+    roots: Split,
+    step: u64,
+    n: u64,
+    width: u64,
+    mut r: List[f64],
+    mut i: List[f64],
+) {
     // The stored order is the composition of two radix-2 passes.
     for base in 0u64 .. n / (4 * width) {
         for lane in 0u64 .. width {
@@ -257,8 +265,8 @@ fn stage_reference_four(roots: Split, step: u64, n: u64, width: u64, mut r: List
 
 fn check_stage_words(actual: Split, expected: Split) -> Result[(), String] {
     for k in 0u64 .. list.len(actual.re) {
-        if float.to_bits64(actual.re[k]) != float.to_bits64(expected.re[k]) || float.to_bits64(
-            actual.im[k]) != float.to_bits64(expected.im[k]) {
+        if float.to_bits64(actual.re[k]) != float.to_bits64(expected.re[k])
+            || float.to_bits64(actual.im[k]) != float.to_bits64(expected.im[k]) {
             return Error("FFT stage differs from the scalar butterfly words")
         }
     }

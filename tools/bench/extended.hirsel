@@ -28,14 +28,30 @@ fn geometry_inputs(salt: u64) -> List[math.Mat4] {
     for i in 0u64 .. 64 {
         let j = i * 16
         let a = math.mat4.from_cols(
-            math.vec4.new(4.0 + sample(j, salt), sample(j + 1, salt), sample(j + 2, salt),
-                sample(j + 3, salt)),
-            math.vec4.new(sample(j + 4, salt), 4.0 + sample(j + 5, salt), sample(j + 6, salt),
-                sample(j + 7, salt)),
-            math.vec4.new(sample(j + 8, salt), sample(j + 9, salt), 4.0 + sample(j + 10, salt),
-                sample(j + 11, salt)),
-            math.vec4.new(sample(j + 12, salt), sample(j + 13, salt), sample(j + 14, salt), 4.0 +
-                sample(j + 15, salt)),
+            math.vec4.new(
+                4.0 + sample(j, salt),
+                sample(j + 1, salt),
+                sample(j + 2, salt),
+                sample(j + 3, salt),
+            ),
+            math.vec4.new(
+                sample(j + 4, salt),
+                4.0 + sample(j + 5, salt),
+                sample(j + 6, salt),
+                sample(j + 7, salt),
+            ),
+            math.vec4.new(
+                sample(j + 8, salt),
+                sample(j + 9, salt),
+                4.0 + sample(j + 10, salt),
+                sample(j + 11, salt),
+            ),
+            math.vec4.new(
+                sample(j + 12, salt),
+                sample(j + 13, salt),
+                sample(j + 14, salt),
+                4.0 + sample(j + 15, salt),
+            ),
         )
         list.push(mut matrices, a)
     }
@@ -91,8 +107,10 @@ fn moments(n: u64, reps: u64) -> f64 {
         let mut state = math.stats.moments()
         math.stats.push(mut state, sample(run, 0))
         math.stats.push_all(mut state, inputs)
-        checksum += math.stats.mean(state) + math.stats.variance(state) + math.stats.skewness(
-            state) + math.stats.kurtosis(state)
+        checksum += math.stats.mean(state)
+            + math.stats.variance(state)
+            + math.stats.skewness(state)
+            + math.stats.kurtosis(state)
     }
     checksum
 }

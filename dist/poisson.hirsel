@@ -68,8 +68,10 @@ pub fn poisson_sample(d: Poisson, mut rng: std.rand.Pcg) -> u64 {
                 fail("Poisson sample exceeds u64")
             }
             let log_accept = std.float.ln(v * inverse_alpha / (a / (us * us) + b))
-            let log_mass = -deviance(proposal, d.rate) - 0.5 * std.float.ln(proposal) -
-                LOG_SQRT_2PI - stirling_error(proposal)
+            let log_mass = -deviance(proposal, d.rate) -
+                0.5 * std.float.ln(proposal) -
+                LOG_SQRT_2PI -
+                stirling_error(proposal)
             if float.le(log_accept, log_mass) {
                 fail("Poisson sample exceeds u64")
             }

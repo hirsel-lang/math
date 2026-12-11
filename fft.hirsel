@@ -1,3 +1,5 @@
+//! Fast Fourier Transform (FFT), inverse FFT, and spectral windowing.
+
 pub type Error = Empty | TooLarge
 
 type Split: shareable + send {
@@ -67,9 +69,16 @@ pub fn plan(n: u64) -> Result[Plan, Error] {
         return Error(TooLarge)
     }
     if power_of_two(n) {
-        return Ok(Plan(n: n, m: n, twiddles: twiddle_table(n), chirp: make_split(0),
-            kernel: make_split(0), half_kernel: make_split(0), work: make_split(0),
-            signal: make_split(n)))
+        return Ok(Plan(
+            n: n,
+            m: n,
+            twiddles: twiddle_table(n),
+            chirp: make_split(0),
+            kernel: make_split(0),
+            half_kernel: make_split(0),
+            work: make_split(0),
+            signal: make_split(n),
+        ))
     }
     let m = option.unwrap(convolution_size(n))
     let roots = twiddle_table(m)
@@ -102,8 +111,16 @@ pub fn plan(n: u64) -> Result[Plan, Error] {
     } else {
         n
     }
-    Ok(Plan(n: n, m: m, twiddles: take roots, chirp: take chirp, kernel: take kernel,
-        half_kernel: take half_kernel, work: take work, signal: make_split(signal_size)))
+    Ok(Plan(
+        n: n,
+        m: m,
+        twiddles: take roots,
+        chirp: take chirp,
+        kernel: take kernel,
+        half_kernel: take half_kernel,
+        work: take work,
+        signal: make_split(signal_size),
+    ))
 }
 
 pub fn len(p: Plan) -> u64 {
@@ -143,8 +160,16 @@ fn scale_inverse(n: u64, mut re: List[f64], mut im: List[f64]) {
     }
 }
 
-fn transform(roots: Split, chirp: Split, kernel: Split, mut work: Split, n: u64, m: u64,
-    mut re: List[f64], mut im: List[f64]) {
+fn transform(
+    roots: Split,
+    chirp: Split,
+    kernel: Split,
+    mut work: Split,
+    n: u64,
+    m: u64,
+    mut re: List[f64],
+    mut im: List[f64],
+) {
     if n == m {
         radix_forward(roots, m, n, mut re, mut im)
     } else {
@@ -249,7 +274,17 @@ fn real_half_forward(mut p: Plan) {
     if p.n == p.m {
         radix_forward(p.twiddles, p.n, p.n / 2, mut p.signal.re, mut p.signal.im)
     } else {
-        bluestein_forward(p.twiddles, p.m, p.chirp, p.half_kernel, mut p.work, p.n / 2, p.m / 2,
-            true, mut p.signal.re, mut p.signal.im)
+        bluestein_forward(
+            p.twiddles,
+            p.m,
+            p.chirp,
+            p.half_kernel,
+            mut p.work,
+            p.n / 2,
+            p.m / 2,
+            true,
+            mut p.signal.re,
+            mut p.signal.im,
+        )
     }
 }

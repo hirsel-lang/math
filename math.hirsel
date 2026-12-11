@@ -1,3 +1,5 @@
+//! Core double-precision vector, matrix, quaternion, and AABB types.
+
 pub type Vec2: codec {
     x: f64,
     y: f64

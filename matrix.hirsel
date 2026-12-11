@@ -1,3 +1,5 @@
+//! Dense SIMD linear algebra: matrix decompositions, linear solvers, and least squares.
+
 pub opaque type Matrix: shareable + send {
     rows: u64,
     cols: u64,
@@ -124,8 +126,18 @@ pub fn mul_into(mut c: Matrix, a: Matrix, b: Matrix) {
             }
             if full_cols != c.cols {
                 for r in ii .. ii + 4 {
-                    gemm_fringe(mut c.data, a.data, b.data, r, c.cols, a.cols, full_cols, c.cols,
-                        kk, k_end)
+                    gemm_fringe(
+                        mut c.data,
+                        a.data,
+                        b.data,
+                        r,
+                        c.cols,
+                        a.cols,
+                        full_cols,
+                        c.cols,
+                        kk,
+                        k_end,
+                    )
                 }
             }
             kk = k_end

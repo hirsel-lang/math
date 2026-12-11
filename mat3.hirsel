@@ -1,3 +1,5 @@
+//! Double-precision 3x3 matrix operations.
+
 pub fn from_cols(x: math.Vec3, y: math.Vec3, z: math.Vec3) -> math.Mat3 {
     math.Mat3(x: x, y: y, z: z)
 }
@@ -15,8 +17,11 @@ pub fn mul(a: math.Mat3, b: math.Mat3) -> math.Mat3 {
 }
 
 pub fn transpose(m: math.Mat3) -> math.Mat3 {
-    from_cols(vec3.new(m.x.x, m.y.x, m.z.x), vec3.new(m.x.y, m.y.y, m.z.y),
-        vec3.new(m.x.z, m.y.z, m.z.z))
+    from_cols(
+        vec3.new(m.x.x, m.y.x, m.z.x),
+        vec3.new(m.x.y, m.y.y, m.z.y),
+        vec3.new(m.x.z, m.y.z, m.z.z),
+    )
 }
 
 pub fn add(a: math.Mat3, b: math.Mat3) -> math.Mat3 {
@@ -50,8 +55,11 @@ pub fn inverse(m: math.Mat3) -> Option[math.Mat3] {
         return None
     }
     let divisor = vec3.splat(d)
-    Some(transpose(from_cols(vec3.div(x, divisor), vec3.div(vec3.cross(m.z, m.x), divisor),
-        vec3.div(vec3.cross(m.x, m.y), divisor))))
+    Some(transpose(from_cols(
+        vec3.div(x, divisor),
+        vec3.div(vec3.cross(m.z, m.x), divisor),
+        vec3.div(vec3.cross(m.x, m.y), divisor),
+    )))
 }
 
 pub fn from_quat(q: math.Quat) -> math.Mat3 {

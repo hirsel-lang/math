@@ -1,3 +1,5 @@
+//! Streaming central moments, descriptive statistics, and hypothesis summaries.
+
 // Pébay's one-pass and parallel updates for the central moments.
 pub opaque type Moments {
     n: u64,
@@ -11,8 +13,16 @@ pub opaque type Moments {
 }
 
 pub fn moments() -> Moments {
-    Moments(n: 0, origin: 0.0, offset: 0.0, m2: 0.0, m3: 0.0, m4: 0.0, lo: std.float.NAN,
-        hi: std.float.NAN)
+    Moments(
+        n: 0,
+        origin: 0.0,
+        offset: 0.0,
+        m2: 0.0,
+        m3: 0.0,
+        m4: 0.0,
+        lo: std.float.NAN,
+        hi: std.float.NAN,
+    )
 }
 
 pub fn push(mut m: Moments, x: f64) {
@@ -82,12 +92,25 @@ pub fn merge(a: Moments, b: Moments) -> Moments {
     let wa = na / n
     let pair_weight = na * wb
     let m2 = a.m2 + b.m2 + d2 * pair_weight
-    let m3 = a.m3 + b.m3 + d2 * delta * pair_weight * (wa - wb) + 3.0 * delta * (wa * b.m2 - wb *
-        a.m2)
-    let m4 = a.m4 + b.m4 + d2 * d2 * pair_weight * (wa * wa - wa * wb + wb * wb) + 6.0 * d2 * (wa *
-        wa * b.m2 + wb * wb * a.m2) + 4.0 * delta * (wa * b.m3 - wb * a.m3)
-    Moments(n: n_total, origin: a.origin, offset: a.offset + delta * wb, m2: m2, m3: m3, m4: m4,
-        lo: min_value(a.lo, b.lo), hi: max_value(a.hi, b.hi))
+    let m3 = a.m3
+        + b.m3
+        + d2 * delta * pair_weight * (wa - wb)
+        + 3.0 * delta * (wa * b.m2 - wb * a.m2)
+    let m4 = a.m4
+        + b.m4
+        + d2 * d2 * pair_weight * (wa * wa - wa * wb + wb * wb)
+        + 6.0 * d2 * (wa * wa * b.m2 + wb * wb * a.m2)
+        + 4.0 * delta * (wa * b.m3 - wb * a.m3)
+    Moments(
+        n: n_total,
+        origin: a.origin,
+        offset: a.offset + delta * wb,
+        m2: m2,
+        m3: m3,
+        m4: m4,
+        lo: min_value(a.lo, b.lo),
+        hi: max_value(a.hi, b.hi),
+    )
 }
 
 pub fn count(m: Moments) -> u64 {
@@ -215,6 +238,10 @@ pub fn linear_fit(p: Pair) -> Option[Fit] {
         let d: f64 = float.from_int(p.n - 2)
         float.sqrt(max_value(0.0, p.syy - slope * p.sxy) / d)
     }
-    Some(Fit(slope: slope, intercept: intercept, r_squared: r_squared,
-        residual_stddev: residual_stddev))
+    Some(Fit(
+        slope: slope,
+        intercept: intercept,
+        r_squared: r_squared,
+        residual_stddev: residual_stddev,
+    ))
 }

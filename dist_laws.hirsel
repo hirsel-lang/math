@@ -17,7 +17,10 @@ fn sample_buffer(n: u64) -> List[f64] {
 @test
 pub fn quantile_inverts_cdf() -> Result[(), String] {
     let d = result.unwrap(normal_new(0.0, 1.0))
-    let probabilities: Inline[f64, 13] = [
+    let probabilities: Inline[
+        f64,
+        13,
+    ] = [
         1e-300,
         1e-100,
         1e-20,
@@ -112,10 +115,10 @@ pub fn sample_moments_in_band() -> Result[(), String] {
         stats.push(mut gaussian, normal_sample(d, mut rng))
         stats.push(mut exponential, exponential_sample(e, mut rng))
     }
-    if !float.lt(float.abs(stats.mean(gaussian) + 2.0), 0.05859375) || !float.lt(
-        float.abs(stats.variance(gaussian) - 9.0), 0.24860) || !float.lt(
-        float.abs(stats.mean(exponential) - 4.0), 0.078125) || !float.lt(
-        float.abs(stats.variance(exponential) - 16.0), 0.88389) {
+    if !float.lt(float.abs(stats.mean(gaussian) + 2.0), 0.05859375)
+        || !float.lt(float.abs(stats.variance(gaussian) - 9.0), 0.24860)
+        || !float.lt(float.abs(stats.mean(exponential) - 4.0), 0.078125)
+        || !float.lt(float.abs(stats.variance(exponential) - 16.0), 0.88389) {
         return Error("sample moment outside five standard errors")
     }
     Ok(())

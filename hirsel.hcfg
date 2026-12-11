@@ -1,10 +1,11 @@
 pkg_v1.Package(
     name: "hirsel.ai/math",
-    version: "1.0.2",
+    version: "1.0.3",
     min_hirsel: "0.5.0",
     description: Some(
         "Double-precision geometry, SIMD linear algebra, FFT, statistics and distributions.",
     ),
+    topics: Some(["math", "linalg", "fft", "statistics", "geometry"]),
     charge: ChargeV1,
     sources: [
         ("math.hirsel", "math"),

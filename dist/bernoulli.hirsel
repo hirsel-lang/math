@@ -1,3 +1,5 @@
+//! Probability distributions, PDFs/CDFs, and deterministic sampling.
+
 pub opaque type Bernoulli {
     p: f64,
     threshold: u64

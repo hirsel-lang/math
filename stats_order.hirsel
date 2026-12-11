@@ -10,18 +10,23 @@ fn select_finite(mut xs: List[f64], k: u64) -> f64 {
     let mut depth = 2 * option.unwrap(int.ilog2(hi))
     while hi - lo > 1 {
         if depth == 0 {
-            std.list.heap_sort_by_index(mut xs, lo, hi, fn(data: List[f64], i: u64, j: u64) ->
-                Order {
-                if float.lt(data[i], data[j]) {
-                    Less
-                } else if float.gt(data[i], data[j]) {
-                    Greater
-                } else {
-                    Equal
-                }
-            }, fn(mut data: List[f64], i: u64, j: u64) {
-                list.swap(mut data, i, j)
-            })
+            std.list.heap_sort_by_index(
+                mut xs,
+                lo,
+                hi,
+                fn(data: List[f64], i: u64, j: u64) -> Order {
+                    if float.lt(data[i], data[j]) {
+                        Less
+                    } else if float.gt(data[i], data[j]) {
+                        Greater
+                    } else {
+                        Equal
+                    }
+                },
+                fn(mut data: List[f64], i: u64, j: u64) {
+                    list.swap(mut data, i, j)
+                },
+            )
             break
         }
         depth -= 1

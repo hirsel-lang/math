@@ -129,8 +129,10 @@ pub fn main(input: Args, out: Stdout) -> Result[(), WriteError] waits {
         moments(n, reps)
     } else if operation == "quantile" {
         quantile(n, reps)
-    } else if operation == "normal" || operation == "exponential" || operation == "poisson" ||
-        operation == "categorical" {
+    } else if operation == "normal"
+        || operation == "exponential"
+        || operation == "poisson"
+        || operation == "categorical" {
         distributions(operation, reps)
     } else {
         fail("unknown math benchmark")

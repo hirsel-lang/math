@@ -50,12 +50,14 @@ pub fn euler_round_trip_away_from_gimbal() -> Result[(), String] {
     let v = vec3.new(1.0, 2.0, -3.0)
     let (yaw, pitch, roll): (f64, f64, f64) = (0.7, -0.5, 1.0)
     let q = from_euler_yxz(yaw, pitch, roll)
-    let staged = rotate(from_rotation_y(yaw),
-        rotate(from_rotation_x(pitch), rotate(from_rotation_z(roll), v)))
+    let staged = rotate(
+        from_rotation_y(yaw),
+        rotate(from_rotation_x(pitch), rotate(from_rotation_z(roll), v)),
+    )
     let (y, p, r) = to_euler_yxz(q)
     let tol: f64 = 7.105427357601002e-15
-    if !vec3.near(staged, rotate(q, v), tol) || !vec3.near(vec3.new(y, p, r),
-        vec3.new(yaw, pitch, roll), tol) {
+    if !vec3.near(staged, rotate(q, v), tol)
+        || !vec3.near(vec3.new(y, p, r), vec3.new(yaw, pitch, roll), tol) {
         return Error("YXZ Euler order")
     }
     Ok(())

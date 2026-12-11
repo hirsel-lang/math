@@ -185,11 +185,29 @@ fn distributions(out: Stdout) -> Result[(), WriteError] waits {
         }
         send(out, mut row)?
     }
-    for p in [0.0f64, 1e-300f64, 1e-150f64, 1e-25f64, 0.025f64, 0.071f64, 0.075f64, 0.18f64, 0.5f64,
-        0.82f64, 0.925f64, 0.975f64, 0.9999999999999999f64, 1.0f64] {
+    for p in [
+        0.0f64,
+        1e-300f64,
+        1e-150f64,
+        1e-25f64,
+        0.025f64,
+        0.071f64,
+        0.075f64,
+        0.18f64,
+        0.5f64,
+        0.82f64,
+        0.925f64,
+        0.975f64,
+        0.9999999999999999f64,
+        1.0f64,
+    ] {
         let mut row = string.from("quantile")
-        for value in [p, math.dist.uniform_quantile(u, p), math.dist.exponential_quantile(e, p),
-            math.dist.normal_quantile(n, p)] {
+        for value in [
+            p,
+            math.dist.uniform_quantile(u, p),
+            math.dist.exponential_quantile(e, p),
+            math.dist.normal_quantile(n, p),
+        ] {
             hex(mut row, value)
         }
         send(out, mut row)?

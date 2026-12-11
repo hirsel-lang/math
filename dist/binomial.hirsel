@@ -54,8 +54,10 @@ pub fn binomial_ln_pmf(d: Binomial, k: u64) -> f64 {
     let complement: f64 = float.from_int(d.n - k)
     let shape = stirling_error(n) - stirling_error(x) - stirling_error(complement)
     let displacement = deviance(x, n * d.p) + deviance(complement, n * (1.0 - d.p))
-    shape - displacement - LOG_SQRT_2PI - 0.5 * (std.float.ln(x) + std.float.ln(complement) -
-        std.float.ln(n))
+    shape -
+        displacement -
+        LOG_SQRT_2PI -
+        0.5 * (std.float.ln(x) + std.float.ln(complement) - std.float.ln(n))
 }
 
 pub fn binomial_pmf(d: Binomial, k: u64) -> f64 {
@@ -175,8 +177,11 @@ fn binomial_btpe(trials: u64, p: f64, mut rng: std.rand.Pcg) -> u64 {
         if k > trials {
             continue
         }
-        if float.le(u, radius) || float.le(std.float.ln(v),
-            binomial_ln_pmf(Binomial(n: trials, p: p), k) - mode_mass) {
+        if float.le(u, radius)
+            || float.le(
+                std.float.ln(v),
+                binomial_ln_pmf(Binomial(n: trials, p: p), k) - mode_mass,
+            ) {
             return k
         }
     }
