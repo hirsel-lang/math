@@ -138,7 +138,7 @@ pub fn main(input: Args, out: Stdout) -> Result[(), WriteError] waits {
         fail("unknown math benchmark")
     }
     let mut message = string.from("")
-    string.push_u64(mut message, float.to_bits64(checksum))
+    string.push(mut message, "\(float.to_bits64(checksum))")
     string.push(mut message, "\n")
     stdout.write(out, message)
 }

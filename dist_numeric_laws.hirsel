@@ -188,7 +188,7 @@ fn discrete_fit(seed: u64, n: u64) -> Result[(), String] {
         }
         if !float.lt(statistic, BIN_INV_CRITICAL) {
             let mut message = string.from("BIN_INV chi-square exceeded on seed ")
-            string.push_u64(mut message, seed)
+            string.push(mut message, "\(seed)")
             return Error(take message)
         }
     }
@@ -211,7 +211,7 @@ fn discrete_fit(seed: u64, n: u64) -> Result[(), String] {
         }
         if !float.lt(statistic, BIN_BTPE_CRITICAL) {
             let mut message = string.from("BIN_BTPE chi-square exceeded on seed ")
-            string.push_u64(mut message, seed)
+            string.push(mut message, "\(seed)")
             return Error(take message)
         }
     }
@@ -234,7 +234,7 @@ fn discrete_fit(seed: u64, n: u64) -> Result[(), String] {
         }
         if !float.lt(statistic, POIS_KNUTH_CRITICAL) {
             let mut message = string.from("POIS_KNUTH chi-square exceeded on seed ")
-            string.push_u64(mut message, seed)
+            string.push(mut message, "\(seed)")
             return Error(take message)
         }
     }
@@ -257,7 +257,7 @@ fn discrete_fit(seed: u64, n: u64) -> Result[(), String] {
         }
         if !float.lt(statistic, POIS_PTRS_CRITICAL) {
             let mut message = string.from("POIS_PTRS chi-square exceeded on seed ")
-            string.push_u64(mut message, seed)
+            string.push(mut message, "\(seed)")
             return Error(take message)
         }
     }

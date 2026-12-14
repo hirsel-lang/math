@@ -12,7 +12,7 @@ fn hex(mut row: String, value: f64) {
 
 fn natural(mut row: String, n: u64) {
     string.push(mut row, " ")
-    string.push_u64(mut row, n)
+    string.push(mut row, "\(n)")
 }
 
 fn vector(mut row: String, x: List[f64]) {

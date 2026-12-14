@@ -91,9 +91,9 @@ pub fn sample_goodness_of_fit() -> Result[(), String] {
             }
             if !float.lt(ks_distance(d, e, u, kind, mut xs), cdf_limit) {
                 let mut message = string.from("KS statistic exceeded: kind ")
-                string.push_u64(mut message, kind)
+                string.push(mut message, "\(kind)")
                 string.push(mut message, ", seed ")
-                string.push_u64(mut message, seed)
+                string.push(mut message, "\(seed)")
                 return Error(take message)
             }
         }
