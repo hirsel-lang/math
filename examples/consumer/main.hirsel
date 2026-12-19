@@ -1,4 +1,12 @@
 pub fn main() -> Result[(), Exit] {
+    let mut index = math.rtree.new()
+    let p = math.vec2.new(1.0, 2.0)
+    let r = option.unwrap(math.rtree.rect(math.vec2.zero(), p))
+    math.rtree.insert(mut index, r, 42)
+    assert(math.rtree.len(index) == 1)
+    assert(math.rtree.query_rect(index, r)[0] == 42)
+    assert(option.unwrap(math.rtree.nearest_k(index, p, 1))[0] == 42)
+    assert(math.rtree.remove(mut index, r, 42))
     let a = math.vec3.new(1.0, 0.0, 0.0)
     let b = math.vec3.new(0.0, 1.0, 0.0)
     let normal = math.vec3.cross(a, b)

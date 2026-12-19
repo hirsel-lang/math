@@ -1,0 +1,337 @@
+//! Mutable R-tree of closed, finite rectangles with caller-assigned IDs.
+
+/// Only checked bounds can enter the index.
+pub opaque type Rect2 {
+    bounds: math.Aabb2,
+}
+
+fn finite(p: math.Vec2) -> bool {
+    std.float.is_finite(p.x) && std.float.is_finite(p.y)
+}
+
+/// Points and line segments are valid. Inverted or nonfinite bounds are not.
+pub fn rect(lo: math.Vec2, hi: math.Vec2) -> Option[Rect2] {
+    if !finite(lo) || !finite(hi) || float.gt(lo.x, hi.x) || float.gt(lo.y, hi.y) {
+        return None
+    }
+    Some(Rect2(bounds: math.Aabb2(min: lo, max: hi)))
+}
+
+pub fn bounds(r: Rect2) -> math.Aabb2 {
+    r.bounds
+}
+
+const CAPACITY: u64 = 8
+
+// A leaf stores payload IDs. An internal node stores child indices.
+type Entry {
+    box: math.Aabb2,
+    id: u64,
+}
+
+type Node {
+    leaf: bool,
+    entries: List[Entry],
+}
+
+pub opaque type RTree {
+    nodes: List[Node],
+    free: List[u64],
+    root: u64,
+    count: u64,
+}
+
+pub fn new() -> RTree {
+    RTree(nodes: [Node(leaf: true, entries: list.new())], free: list.new(), root: 0, count: 0)
+}
+
+pub fn len(t: RTree) -> u64 noalloc {
+    t.count
+}
+
+fn allocate(mut t: RTree, leaf: bool) -> u64 {
+    if let Some(i) = list.pop(mut t.free) {
+        t.nodes[i].leaf = leaf
+        return i
+    }
+    let i = list.len(t.nodes)
+    list.push(mut t.nodes, Node(leaf, entries: list.new()))
+    i
+}
+
+fn release(mut t: RTree, i: u64) {
+    list.clear(mut t.nodes[i].entries)
+    list.push(mut t.free, i)
+}
+
+fn cover(entries: List[Entry]) -> math.Aabb2 {
+    let mut b = entries[0].box
+    for i in 1u64 .. list.len(entries) {
+        b = aabb2.union(b, entries[i].box)
+    }
+    b
+}
+
+fn branch(t: RTree, i: u64) -> Entry {
+    Entry(box: cover(t.nodes[i].entries), id: i)
+}
+
+// Perimeter enlargement also distinguishes collinear boxes. Scaling each
+// endpoint keeps the sum finite even for opposite ends of the f64 range.
+fn span(b: math.Aabb2) -> f64 {
+    let s = aabb2.half_extents(b)
+    s.x * 0.5 + s.y * 0.5
+}
+
+fn choose(entries: List[Entry], b: math.Aabb2, skip: Option[u64]) -> u64 {
+    let mut best = 0u64
+    let mut growth = std.float.INFINITY
+    let mut size = std.float.INFINITY
+    for i in 0u64 .. list.len(entries) {
+        if skip == Some(i) {
+            continue
+        }
+        let current = span(entries[i].box)
+        let extra = span(aabb2.union(entries[i].box, b)) - current
+        if float.lt(extra, growth) || (float.eq(extra, growth) && float.lt(current, size)) {
+            best = i
+            growth = extra
+            size = current
+        }
+    }
+    best
+}
+
+fn coordinate(b: math.Aabb2, x_axis: bool) -> f64 {
+    let c = aabb2.center(b)
+    if x_axis {
+        c.x
+    } else {
+        c.y
+    }
+}
+
+// Median split along the wider axis. Both groups retain at least half capacity.
+fn partition(mut entries: List[Entry]) {
+    let s = aabb2.half_extents(cover(entries))
+    let x_axis = float.ge(s.x, s.y)
+    for i in 1u64 .. list.len(entries) {
+        let v = coordinate(entries[i].box, x_axis)
+        let mut j = i
+        while j > 0 && float.lt(v, coordinate(entries[j - 1].box, x_axis)) {
+            list.swap(mut entries, j, j - 1)
+            j -= 1
+        }
+    }
+}
+
+fn divide(mut t: RTree, left: u64, right: u64) {
+    partition(mut t.nodes[left].entries)
+    let mid = list.len(t.nodes[left].entries) / 2
+    while list.len(t.nodes[left].entries) > mid {
+        let e = option.unwrap(list.pop(mut t.nodes[left].entries))
+        list.push(mut t.nodes[right].entries, e)
+    }
+}
+
+fn add(mut t: RTree, i: u64, e: Entry) -> Option[u64] {
+    let leaf = t.nodes[i].leaf
+    if leaf {
+        list.push(mut t.nodes[i].entries, e)
+    } else {
+        let slot = choose(t.nodes[i].entries, e.box, None)
+        let child = t.nodes[i].entries[slot].id
+        let sibling = add(mut t, child, e)
+        let updated = branch(t, child)
+        t.nodes[i].entries[slot] = updated
+        if let Some(other) = sibling {
+            let item = branch(t, other)
+            list.push(mut t.nodes[i].entries, item)
+        }
+    }
+    if list.len(t.nodes[i].entries) <= CAPACITY {
+        return None
+    }
+    let right = allocate(mut t, leaf)
+    divide(mut t, i, right)
+    Some(right)
+}
+
+/// Insert one occurrence. Repeated IDs and duplicate pairs are retained.
+pub fn insert(mut t: RTree, r: Rect2, id: u64) {
+    let root = t.root
+    if let Some(right) = add(mut t, root, Entry(box: r.bounds, id)) {
+        let a = branch(t, root)
+        let b = branch(t, right)
+        let parent = allocate(mut t, false)
+        list.push(mut t.nodes[parent].entries, a)
+        list.push(mut t.nodes[parent].entries, b)
+        t.root = parent
+    }
+    t.count += 1
+}
+
+// An underfull node and a sibling either fit in one node or can be
+// repartitioned in place. Only a merge propagates underflow up the path.
+fn repair(mut t: RTree, parent: u64, slot: u64) {
+    let left = t.nodes[parent].entries[slot].id
+    let updated = branch(t, left)
+    t.nodes[parent].entries[slot] = updated
+    if list.len(t.nodes[left].entries) >= CAPACITY / 2 {
+        return
+    }
+    let other = choose(t.nodes[parent].entries, updated.box, Some(slot))
+    let right = t.nodes[parent].entries[other].id
+    while let Some(e) = list.pop(mut t.nodes[right].entries) {
+        list.push(mut t.nodes[left].entries, e)
+    }
+    if list.len(t.nodes[left].entries) > CAPACITY {
+        divide(mut t, left, right)
+        let b = branch(t, right)
+        t.nodes[parent].entries[other] = b
+    } else {
+        release(mut t, right)
+    }
+    let a = branch(t, left)
+    t.nodes[parent].entries[slot] = a
+    if list.len(t.nodes[right].entries) == 0 {
+        let _ = list.remove(mut t.nodes[parent].entries, other)
+    }
+}
+
+fn erase(mut t: RTree, i: u64, e: Entry) -> bool {
+    for slot in 0u64 .. list.len(t.nodes[i].entries) {
+        let item = t.nodes[i].entries[slot]
+        if t.nodes[i].leaf {
+            if item.id == e.id && aabb2.eq(item.box, e.box) {
+                let _ = list.remove(mut t.nodes[i].entries, slot)
+                return true
+            }
+        } else if aabb2.contains(item.box, e.box) && erase(mut t, item.id, e) {
+            repair(mut t, i, slot)
+            return true
+        }
+    }
+    false
+}
+
+/// Remove one matching rectangle and ID. A miss leaves the index unchanged.
+pub fn remove(mut t: RTree, r: Rect2, id: u64) -> bool {
+    let root = t.root
+    if !erase(mut t, root, Entry(box: r.bounds, id)) {
+        return false
+    }
+    t.count -= 1
+    if !t.nodes[root].leaf && list.len(t.nodes[root].entries) == 1 {
+        t.root = t.nodes[root].entries[0].id
+        release(mut t, root)
+    }
+    true
+}
+
+fn collect(t: RTree, i: u64, b: math.Aabb2, mut out: List[u64]) {
+    for item in t.nodes[i].entries {
+        if aabb2.intersects(item.box, b) {
+            if t.nodes[i].leaf {
+                list.push(mut out, item.id)
+            } else {
+                collect(t, item.id, b, mut out)
+            }
+        }
+    }
+}
+
+/// Return all intersecting IDs in traversal order, including boundary touches.
+pub fn query_rect(t: RTree, r: Rect2) -> List[u64] {
+    let mut out: List[u64] = list.new()
+    collect(t, t.root, r.bounds, mut out)
+    take out
+}
+
+type Candidate {
+    distance: f64,
+    scaled: bool,
+    branch: bool,
+    id: u64,
+}
+
+fn candidate(e: Entry, p: math.Vec2, internal: bool) -> Candidate {
+    let q = aabb2.closest_point(e.box, p)
+    let d = std.float.hypot(p.x - q.x, p.y - q.y)
+    if std.float.is_finite(d) {
+        return Candidate(distance: d, scaled: false, branch: internal, id: e.id)
+    }
+    // A finite point pair can exceed the range of f64 even before hypot.
+    let delta = vec2.sub(vec2.scale(p, 0.25), vec2.scale(q, 0.25))
+    Candidate(distance: std.float.hypot(delta.x, delta.y), scaled: true, branch: internal, id: e.id)
+}
+
+// Expand equal-distance branches first so hidden IDs participate in tie breaking.
+fn before(a: Candidate, b: Candidate) -> bool {
+    if a.scaled != b.scaled {
+        return b.scaled
+    }
+    if !float.eq(a.distance, b.distance) {
+        return float.lt(a.distance, b.distance)
+    }
+    if a.branch != b.branch {
+        return a.branch
+    }
+    a.id < b.id
+}
+
+fn enqueue(mut queue: List[Candidate], item: Candidate) {
+    let mut i = list.len(queue)
+    list.push(mut queue, item)
+    while i > 0 {
+        let parent = (i - 1) / 2
+        if !before(item, queue[parent]) {
+            break
+        }
+        list.swap(mut queue, i, parent)
+        i = parent
+    }
+}
+
+fn first(mut queue: List[Candidate]) -> Candidate {
+    let n = list.len(queue) - 1
+    list.swap(mut queue, 0, n)
+    let item = option.unwrap(list.pop(mut queue))
+    let mut i = 0u64
+    while i < n / 2 {
+        let mut child = 2 * i + 1
+        if child + 1 < n && before(queue[child + 1], queue[child]) {
+            child += 1
+        }
+        if !before(queue[child], queue[i]) {
+            break
+        }
+        list.swap(mut queue, i, child)
+        i = child
+    }
+    item
+}
+
+/// Up to k IDs by Euclidean distance to the closest point, then ascending ID.
+/// Nonfinite query points return None, even for an empty tree.
+pub fn nearest_k(t: RTree, p: math.Vec2, k: u64) -> Option[List[u64]] {
+    if !finite(p) {
+        return None
+    }
+    let mut out: List[u64] = list.new()
+    let mut queue: List[
+        Candidate,
+    ] = [Candidate(distance: 0.0, scaled: false, branch: true, id: t.root)]
+    while list.len(queue) > 0 && list.len(out) < k {
+        let item = first(mut queue)
+        if item.branch {
+            let internal = !t.nodes[item.id].leaf
+            for e in t.nodes[item.id].entries {
+                enqueue(mut queue, candidate(e, p, internal))
+            }
+        } else {
+            list.push(mut out, item.id)
+        }
+    }
+    Some(take out)
+}

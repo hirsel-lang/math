@@ -1,0 +1,231 @@
+fn checked(x: f64, y: f64, w: f64, h: f64) -> Rect2 {
+    option.unwrap(rect(vec2.new(x, y), vec2.new(x + w, y + h)))
+}
+
+@test
+pub fn checked_inputs_and_duplicates() -> Result[(), String] {
+    let mut t = new()
+    let p = vec2.zero()
+    let nan = float.from_bits64(0x7ff8000000000001)
+    for invalid in [vec2.new(nan, 0.0), vec2.new(0.0, std.float.INFINITY)] {
+        let None = rect(invalid, p) else {
+            fail("nonfinite lower bound")
+        }
+        let None = rect(p, invalid) else {
+            fail("nonfinite upper bound")
+        }
+        let None = nearest_k(t, invalid, 0) else {
+            fail("nonfinite query")
+        }
+    }
+    let None = rect(vec2.new(1.0, 0.0), p) else {
+        fail("inverted x")
+    }
+    let None = rect(p, vec2.new(0.0, -1.0)) else {
+        fail("inverted y")
+    }
+    let a = checked(0.0, 0.0, 1.0, 1.0)
+    let b = checked(1.0, 1.0, 0.0, 0.0)
+    assert(list.len(query_rect(t, a)) == 0 && !remove(mut t, a, 1))
+    insert(mut t, a, 1)
+    insert(mut t, a, 1)
+    assert(len(t) == 2 && !remove(mut t, b, 1) && !remove(mut t, a, 2))
+    let both: List[u64] = [1, 1]
+    assert(query_rect(t, b) == both && option.unwrap(nearest_k(t, p, 10)) == both)
+    assert(remove(mut t, a, 1) && len(t) == 1 && list.len(query_rect(t, b)) == 1)
+    assert(remove(mut t, a, 1) && len(t) == 0)
+    Ok(())
+}
+
+@test
+pub fn nearest_extreme_scales_and_cross_branch_ties() -> Result[(), String] {
+    let mut t = new()
+    for i in 0u64 .. 100 {
+        insert(mut t, checked(1.0, 1.0, 0.0, 0.0), 100 - i)
+    }
+    let top: List[u64] = [1, 2, 3]
+    assert(option.unwrap(nearest_k(t, vec2.zero(), 3)) == top)
+    let mut extremes = new()
+    insert(mut extremes, checked(1.7e308, 0.0, 0.0, 0.0), 1)
+    insert(mut extremes, checked(1.0e308, 0.0, 0.0, 0.0), 2)
+    insert(mut extremes, checked(1.0e-200, 0.0, 0.0, 0.0), 3)
+    insert(mut extremes, checked(0.0, 0.0, 0.0, 0.0), 4)
+    let ordered: List[u64] = [4, 3, 2, 1]
+    assert(option.unwrap(nearest_k(extremes, vec2.zero(), 4)) == ordered)
+    let far: List[u64] = [3, 4, 2, 1]
+    assert(option.unwrap(nearest_k(extremes, vec2.new(-1.7e308, 0.0), 4)) == far)
+    Ok(())
+}
+
+type Sample {
+    r: Rect2,
+    id: u64,
+}
+
+type Ranked {
+    squared: f64,
+    id: u64,
+}
+
+fn by_id(a: u64, b: u64) -> Order {
+    if a < b {
+        Less
+    } else if a > b {
+        Greater
+    } else {
+        Equal
+    }
+}
+
+fn by_distance(a: Ranked, b: Ranked) -> Order {
+    if float.lt(a.squared, b.squared) {
+        Less
+    } else if float.gt(a.squared, b.squared) {
+        Greater
+    } else {
+        by_id(a.id, b.id)
+    }
+}
+
+fn gap(x: f64, lo: f64, hi: f64) -> f64 {
+    if float.lt(x, lo) {
+        lo - x
+    } else if float.gt(x, hi) {
+        x - hi
+    } else {
+        0.0
+    }
+}
+
+fn compare_scan(t: RTree, samples: List[Sample], area: Rect2, k: u64) {
+    assert(len(t) == list.len(samples))
+    let q = bounds(area)
+    let p = q.min
+    let mut hits: List[u64] = list.new()
+    let mut ranked: List[Ranked] = list.new()
+    for s in samples {
+        let b = bounds(s.r)
+        if float.le(b.min.x, q.max.x)
+            && float.le(q.min.x, b.max.x)
+            && float.le(b.min.y, q.max.y)
+            && float.le(q.min.y, b.max.y) {
+            list.push(mut hits, s.id)
+        }
+        let dx = gap(p.x, b.min.x, b.max.x)
+        let dy = gap(p.y, b.min.y, b.max.y)
+        list.push(mut ranked, Ranked(squared: dx * dx + dy * dy, id: s.id))
+    }
+    let mut found = query_rect(t, area)
+    list.sort(mut hits, by_id)
+    list.sort(mut found, by_id)
+    assert(hits == found)
+    list.sort(mut ranked, by_distance)
+    let near = option.unwrap(nearest_k(t, p, k))
+    let count = if k < len(t) {
+        k
+    } else {
+        len(t)
+    }
+    assert(list.len(near) == count)
+    for i in 0u64 .. count {
+        assert(near[i] == ranked[i].id)
+    }
+}
+
+fn verify_shape(t: RTree, i: u64) -> u64 {
+    let n = list.len(t.nodes[i].entries)
+    assert(n <= CAPACITY)
+    if i != t.root {
+        assert(n >= CAPACITY / 2)
+    }
+    if t.nodes[i].leaf {
+        return 1
+    }
+    assert(n > 1)
+    let mut depth = 0u64
+    for e in t.nodes[i].entries {
+        let child = verify_shape(t, e.id)
+        assert(depth == 0 || depth == child)
+        depth = child
+        assert(aabb2.eq(e.box, cover(t.nodes[e.id].entries)))
+    }
+    depth + 1
+}
+
+fn draw(mut rng: std.rand.Pcg, n: u64) -> f64 {
+    float.from_int(std.rand.below(mut rng, n))
+}
+
+fn exercise(clustered: bool, degenerate: bool) {
+    let mut rng = std.rand.new(873, 421)
+    let mut t = new()
+    let mut samples: List[Sample] = list.new()
+    for pass in 0u64 .. 2 {
+        for i in 0u64 .. 192 {
+            let origin = if clustered {
+                draw(mut rng, 3) * 50.0 - 50.0
+            } else {
+                -50.0
+            }
+            let spread = if clustered {
+                6u64
+            } else {
+                101u64
+            }
+            let x = origin + draw(mut rng, spread)
+            let y = origin + draw(mut rng, spread)
+            let w: f64 = if degenerate {
+                0.0
+            } else {
+                draw(mut rng, 10)
+            }
+            let h: f64 = if degenerate && i % 2 == 0 {
+                0.0
+            } else {
+                draw(mut rng, 10)
+            }
+            let r = checked(x, y, w, h)
+            insert(mut t, r, i)
+            list.push(mut samples, Sample(r, id: i))
+            if i % 13 == 0 {
+                compare_scan(t, samples, r, i % 17)
+            }
+        }
+        assert(verify_shape(t, t.root) >= 3)
+        compare_scan(t, samples, checked(-60.0, -60.0, 130.0, 130.0), 300)
+        while list.len(samples) > 0 {
+            let at = std.rand.below(mut rng, list.len(samples))
+            let s = list.remove(mut samples, at)
+            assert(remove(mut t, s.r, s.id) && !remove(mut t, s.r, s.id))
+            if len(t) % 7 == 0 {
+                let _ = verify_shape(t, t.root)
+                compare_scan(t, samples, s.r, 11)
+                compare_scan(
+                    t,
+                    samples,
+                    checked(draw(mut rng, 100) - 50.0, draw(mut rng, 100) - 50.0, 15.0, 20.0),
+                    1,
+                )
+            }
+        }
+        assert(len(t) == 0 && list.len(t.free) + 1 == list.len(t.nodes))
+    }
+}
+
+@test
+pub fn random_rectangles_match_linear_scan() -> Result[(), String] {
+    exercise(false, false)
+    Ok(())
+}
+
+@test
+pub fn clustered_rectangles_match_linear_scan() -> Result[(), String] {
+    exercise(true, false)
+    Ok(())
+}
+
+@test
+pub fn points_and_segments_match_linear_scan() -> Result[(), String] {
+    exercise(false, true)
+    Ok(())
+}
