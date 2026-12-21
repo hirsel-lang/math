@@ -56,6 +56,7 @@ pkg_v1.Package(
             ("fft_laws.hirsel", "fft"),
             ("stats_laws.hirsel", "stats"),
             ("stats_nist_laws.hirsel", "stats"),
+            ("reference_laws.hirsel", "stats"),
             ("dist_laws.hirsel", "dist"),
             ("dist_numeric_laws.hirsel", "dist"),
         ],

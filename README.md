@@ -65,18 +65,14 @@ examples/consumer/check.sh
 ```
 
 The example packs the library, binds the resulting archive with empty authority,
-and checks the consumer. [Its manifest](examples/consumer/hirsel.hcfg.in) shows
+and checks the consumer. [Its manifest](examples/consumer/hirsel.hdata.in) shows
 the dependency declaration to use in another package. Obtain the root digest
 by running `hirsel pack . --output math.hpkg`.
 
-The independent oracle runs a packed consumer, records binary64 bit patterns,
-and checks them with NumPy, SciPy, and mpmath. Use Python 3.12.
-
-```sh
-python -m pip install --require-hashes -r tools/oracle/requirements.txt
-tools/oracle/emit.sh oracle-out
-python -I tools/oracle/verify.py oracle-out
-```
+`reference_laws.hirsel` checks the solvers, descriptive statistics and
+distributions against NumPy, SciPy and mpmath values pinned at fixed inputs, and
+`stats_nist_laws.hirsel` checks all eleven NIST StRD linear least squares
+datasets.
 
 The benchmark builds native Hirsel and Rust binaries for x86-64-v2. Run the
 measurement script on a single reserved CPU with user-space perf counters

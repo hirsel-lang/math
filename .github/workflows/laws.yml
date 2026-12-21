@@ -20,7 +20,7 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bc18c7becac5a04de9eb28b0ba5f44f36de7d43b
 
-  oracle:
+  consumer:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -32,18 +32,3 @@ jobs:
         run: hirsel fetch . --locked
       - name: Check the empty-authority consumer
         run: examples/consumer/check.sh
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Install independent numerical oracles
-        run: python -m pip install --require-hashes -r tools/oracle/requirements.txt
-      - name: Compare packed library results with NumPy, SciPy and mpmath
-        run: |
-          tools/oracle/emit.sh oracle-out
-          python -I tools/oracle/verify.py oracle-out
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: math-oracle-output
-          path: oracle-out/
-          if-no-files-found: ignore

@@ -9074,8 +9074,710 @@ const NOINT1: Inline[
     (140.0, 70.0),
 ]
 
+const NOINT2_DATA: Inline[f64, 6] = [3.0, 4.0, 4.0, 5.0, 4.0, 6.0]
+
+const NOINT2_CERTIFIED: Inline[f64, 1] = [0.727272727272727]
+
+const FILIP_DATA: Inline[
+    f64,
+    164,
+] = [
+    0.8116,
+    -6.860120914,
+    0.9072,
+    -4.324130045,
+    0.9052,
+    -4.358625055,
+    0.9039,
+    -4.358426747,
+    0.8053,
+    -6.955852379,
+    0.8377,
+    -6.661145254,
+    0.8667,
+    -6.355462942,
+    0.8809,
+    -6.118102026,
+    0.7975,
+    -7.115148017,
+    0.8162,
+    -6.815308569,
+    0.8515,
+    -6.519993057,
+    0.8766,
+    -6.204119983,
+    0.8885,
+    -5.853871964,
+    0.8859,
+    -6.109523091,
+    0.8959,
+    -5.79832982,
+    0.8913,
+    -5.482672118,
+    0.8959,
+    -5.171791386,
+    0.8971,
+    -4.851705903,
+    0.9021,
+    -4.517126416,
+    0.909,
+    -4.143573228,
+    0.9139,
+    -3.709075441,
+    0.9199,
+    -3.499489089,
+    0.8692,
+    -6.300769497,
+    0.8872,
+    -5.953504836,
+    0.89,
+    -5.642065153,
+    0.891,
+    -5.031376979,
+    0.8977,
+    -4.680685696,
+    0.9035,
+    -4.329846955,
+    0.9078,
+    -3.928486195,
+    0.7675,
+    -8.56735134,
+    0.7705,
+    -8.363211311,
+    0.7713,
+    -8.107682739,
+    0.7736,
+    -7.823908741,
+    0.7775,
+    -7.522878745,
+    0.7841,
+    -7.218819279,
+    0.7971,
+    -6.920818754,
+    0.8329,
+    -6.628932138,
+    0.8641,
+    -6.323946875,
+    0.8804,
+    -5.991399828,
+    0.7668,
+    -8.781464495,
+    0.7633,
+    -8.663140179,
+    0.7678,
+    -8.473531488,
+    0.7697,
+    -8.247337057,
+    0.77,
+    -7.971428747,
+    0.7749,
+    -7.676129393,
+    0.7796,
+    -7.352812702,
+    0.7897,
+    -7.072065318,
+    0.8131,
+    -6.774174009,
+    0.8498,
+    -6.478861916,
+    0.8741,
+    -6.159517513,
+    0.8061,
+    -6.835647144,
+    0.846,
+    -6.53165267,
+    0.8751,
+    -6.224098421,
+    0.8856,
+    -5.910094889,
+    0.8919,
+    -5.598599459,
+    0.8934,
+    -5.290645224,
+    0.894,
+    -4.974284616,
+    0.8957,
+    -4.64454848,
+    0.9047,
+    -4.290560426,
+    0.9129,
+    -3.885055584,
+    0.9209,
+    -3.408378962,
+    0.9219,
+    -3.13200249,
+    0.7739,
+    -8.726767166,
+    0.7681,
+    -8.66695597,
+    0.7665,
+    -8.511026475,
+    0.7703,
+    -8.165388579,
+    0.7702,
+    -7.886056648,
+    0.7761,
+    -7.588043762,
+    0.7809,
+    -7.283412422,
+    0.7961,
+    -6.995678626,
+    0.8253,
+    -6.691862621,
+    0.8602,
+    -6.392544977,
+    0.8809,
+    -6.067374056,
+    0.8301,
+    -6.684029655,
+    0.8664,
+    -6.378719832,
+    0.8834,
+    -6.065855188,
+    0.8898,
+    -5.752272167,
+    0.8964,
+    -5.132414673,
+    0.8963,
+    -4.811352704,
+    0.9074,
+    -4.098269308,
+    0.9119,
+    -3.66174277,
+    0.9228,
+    -3.2644011,
+]
+
+const FILIP_CERTIFIED: Inline[
+    f64,
+    11,
+] = [
+    -1467.48961422980,
+    -2772.17959193342,
+    -2316.37108160893,
+    -1127.97394098372,
+    -354.478233703349,
+    -75.1242017393757,
+    -10.8753180355343,
+    -1.06221498588947,
+    -0.670191154593408e-01,
+    -0.246781078275479e-02,
+    -0.402962525080404e-04,
+]
+
+const LONGLEY_DATA: Inline[
+    f64,
+    112,
+] = [
+    60323.0,
+    83.0,
+    234289.0,
+    2356.0,
+    1590.0,
+    107608.0,
+    1947.0,
+    61122.0,
+    88.5,
+    259426.0,
+    2325.0,
+    1456.0,
+    108632.0,
+    1948.0,
+    60171.0,
+    88.2,
+    258054.0,
+    3682.0,
+    1616.0,
+    109773.0,
+    1949.0,
+    61187.0,
+    89.5,
+    284599.0,
+    3351.0,
+    1650.0,
+    110929.0,
+    1950.0,
+    63221.0,
+    96.2,
+    328975.0,
+    2099.0,
+    3099.0,
+    112075.0,
+    1951.0,
+    63639.0,
+    98.1,
+    346999.0,
+    1932.0,
+    3594.0,
+    113270.0,
+    1952.0,
+    64989.0,
+    99.0,
+    365385.0,
+    1870.0,
+    3547.0,
+    115094.0,
+    1953.0,
+    63761.0,
+    100.0,
+    363112.0,
+    3578.0,
+    3350.0,
+    116219.0,
+    1954.0,
+    66019.0,
+    101.2,
+    397469.0,
+    2904.0,
+    3048.0,
+    117388.0,
+    1955.0,
+    67857.0,
+    104.6,
+    419180.0,
+    2822.0,
+    2857.0,
+    118734.0,
+    1956.0,
+    68169.0,
+    108.4,
+    442769.0,
+    2936.0,
+    2798.0,
+    120445.0,
+    1957.0,
+    66513.0,
+    110.8,
+    444546.0,
+    4681.0,
+    2637.0,
+    121950.0,
+    1958.0,
+    68655.0,
+    112.6,
+    482704.0,
+    3813.0,
+    2552.0,
+    123366.0,
+    1959.0,
+    69564.0,
+    114.2,
+    502601.0,
+    3931.0,
+    2514.0,
+    125368.0,
+    1960.0,
+    69331.0,
+    115.7,
+    518173.0,
+    4806.0,
+    2572.0,
+    127852.0,
+    1961.0,
+    70551.0,
+    116.9,
+    554894.0,
+    4007.0,
+    2827.0,
+    130081.0,
+    1962.0,
+]
+
+const LONGLEY_CERTIFIED: Inline[
+    f64,
+    7,
+] = [
+    -3482258.63459582,
+    15.0618722713733,
+    -0.358191792925910e-01,
+    -2.02022980381683,
+    -1.03322686717359,
+    -0.511041056535807e-01,
+    1829.15146461355,
+]
+
+const WAMPLER1_DATA: Inline[
+    f64,
+    42,
+] = [
+    1.0,
+    0.0,
+    6.0,
+    1.0,
+    63.0,
+    2.0,
+    364.0,
+    3.0,
+    1365.0,
+    4.0,
+    3906.0,
+    5.0,
+    9331.0,
+    6.0,
+    19608.0,
+    7.0,
+    37449.0,
+    8.0,
+    66430.0,
+    9.0,
+    111111.0,
+    10.0,
+    177156.0,
+    11.0,
+    271453.0,
+    12.0,
+    402234.0,
+    13.0,
+    579195.0,
+    14.0,
+    813616.0,
+    15.0,
+    1118481.0,
+    16.0,
+    1508598.0,
+    17.0,
+    2000719.0,
+    18.0,
+    2613660.0,
+    19.0,
+    3368421.0,
+    20.0,
+]
+
+const WAMPLER1_CERTIFIED: Inline[
+    f64,
+    6,
+] = [
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+]
+
+const WAMPLER2_DATA: Inline[
+    f64,
+    42,
+] = [
+    1.00000,
+    0.0,
+    1.11111,
+    1.0,
+    1.24992,
+    2.0,
+    1.42753,
+    3.0,
+    1.65984,
+    4.0,
+    1.96875,
+    5.0,
+    2.38336,
+    6.0,
+    2.94117,
+    7.0,
+    3.68928,
+    8.0,
+    4.68559,
+    9.0,
+    6.00000,
+    10.0,
+    7.71561,
+    11.0,
+    9.92992,
+    12.0,
+    12.75603,
+    13.0,
+    16.32384,
+    14.0,
+    20.78125,
+    15.0,
+    26.29536,
+    16.0,
+    33.05367,
+    17.0,
+    41.26528,
+    18.0,
+    51.16209,
+    19.0,
+    63.00000,
+    20.0,
+]
+
+const WAMPLER2_CERTIFIED: Inline[
+    f64,
+    6,
+] = [
+    1.00000000000000,
+    0.100000000000000,
+    0.100000000000000e-01,
+    0.100000000000000e-02,
+    0.100000000000000e-03,
+    0.100000000000000e-04,
+]
+
+const WAMPLER3_DATA: Inline[
+    f64,
+    42,
+] = [
+    760.0,
+    0.0,
+    -2042.0,
+    1.0,
+    2111.0,
+    2.0,
+    -1684.0,
+    3.0,
+    3888.0,
+    4.0,
+    1858.0,
+    5.0,
+    11379.0,
+    6.0,
+    17560.0,
+    7.0,
+    39287.0,
+    8.0,
+    64382.0,
+    9.0,
+    113159.0,
+    10.0,
+    175108.0,
+    11.0,
+    273291.0,
+    12.0,
+    400186.0,
+    13.0,
+    581243.0,
+    14.0,
+    811568.0,
+    15.0,
+    1121004.0,
+    16.0,
+    1506550.0,
+    17.0,
+    2002767.0,
+    18.0,
+    2611612.0,
+    19.0,
+    3369180.0,
+    20.0,
+]
+
+const WAMPLER3_CERTIFIED: Inline[
+    f64,
+    6,
+] = [
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+]
+
+const WAMPLER4_DATA: Inline[
+    f64,
+    42,
+] = [
+    75901.0,
+    0.0,
+    -204794.0,
+    1.0,
+    204863.0,
+    2.0,
+    -204436.0,
+    3.0,
+    253665.0,
+    4.0,
+    -200894.0,
+    5.0,
+    214131.0,
+    6.0,
+    -185192.0,
+    7.0,
+    221249.0,
+    8.0,
+    -138370.0,
+    9.0,
+    315911.0,
+    10.0,
+    -27644.0,
+    11.0,
+    455253.0,
+    12.0,
+    197434.0,
+    13.0,
+    783995.0,
+    14.0,
+    608816.0,
+    15.0,
+    1370781.0,
+    16.0,
+    1303798.0,
+    17.0,
+    2205519.0,
+    18.0,
+    2408860.0,
+    19.0,
+    3444321.0,
+    20.0,
+]
+
+const WAMPLER4_CERTIFIED: Inline[
+    f64,
+    6,
+] = [
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+]
+
+const WAMPLER5_DATA: Inline[
+    f64,
+    42,
+] = [
+    7590001.0,
+    0.0,
+    -20479994.0,
+    1.0,
+    20480063.0,
+    2.0,
+    -20479636.0,
+    3.0,
+    25231365.0,
+    4.0,
+    -20476094.0,
+    5.0,
+    20489331.0,
+    6.0,
+    -20460392.0,
+    7.0,
+    18417449.0,
+    8.0,
+    -20413570.0,
+    9.0,
+    20591111.0,
+    10.0,
+    -20302844.0,
+    11.0,
+    18651453.0,
+    12.0,
+    -20077766.0,
+    13.0,
+    21059195.0,
+    14.0,
+    -19666384.0,
+    15.0,
+    26348481.0,
+    16.0,
+    -18971402.0,
+    17.0,
+    22480719.0,
+    18.0,
+    -17866340.0,
+    19.0,
+    10958421.0,
+    20.0,
+]
+
+const WAMPLER5_CERTIFIED: Inline[
+    f64,
+    6,
+] = [
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+    1.00000000000000,
+]
+
+fn log_relative_error(estimate: f64, certified: f64) -> f64 {
+    let error = float.abs(estimate - certified)
+    if float.eq(error, 0.0) {
+        return 15.0
+    }
+    if float.eq(certified, 0.0) {
+        return 0.0 - float.log10(error)
+    }
+    0.0 - float.log10(error / float.abs(certified))
+}
+
+/// Fits one NIST StRD linear least squares dataset through `matrix.lstsq` and requires every
+/// certified estimate and the residual standard deviation to `floor` correct digits.
+/// `degree` 0 means the columns are the dataset's predictors after an intercept column.
+fn certified_lls(
+    name: String,
+    data: List[f64],
+    width: u64,
+    degree: u64,
+    intercept: bool,
+    certified: List[f64],
+    residual_sd: f64,
+    floor: f64,
+) -> Result[(), String] {
+    let n = list.len(data) / width
+    let p = list.len(certified)
+    let mut x = result.unwrap(matrix.zeros(n, p))
+    let mut y = result.unwrap(matrix.zeros(n, 1))
+    for i in 0u64 .. n {
+        let response = data[i * width]
+        matrix.set(mut y, i, 0, response)
+        for j in 0u64 .. p {
+            let value = if degree == 0 {
+                if j == 0 {
+                    1.0
+                } else {
+                    data[i * width + j]
+                }
+            } else {
+                let power = if intercept {
+                    j
+                } else {
+                    j + 1
+                }
+                let mut v: f64 = 1.0
+                for _ in 0u64 .. power {
+                    v = v * data[i * width + 1]
+                }
+                v
+            }
+            matrix.set(mut x, i, j, value)
+        }
+    }
+    let coefficients = match matrix.lstsq(x, y) {
+        Ok(c) => c,
+        Error(_) => return Error("\(name): lstsq refused"),
+    }
+    let mut squares: f64 = 0.0
+    for i in 0u64 .. n {
+        let mut fitted: f64 = 0.0
+        for j in 0u64 .. p {
+            fitted = fitted + matrix.get(x, i, j) * matrix.get(coefficients, j, 0)
+        }
+        let r = matrix.get(y, i, 0) - fitted
+        squares = squares + r * r
+    }
+    for j in 0u64 .. p {
+        let digits = log_relative_error(matrix.get(coefficients, j, 0), certified[j])
+        if float.lt(digits, floor) {
+            return Error("\(name) B\(j): \(digits) correct digits, need \(floor)")
+        }
+    }
+    let sd = float.sqrt(squares / float.from_int(n - p))
+    let sd_digits = log_relative_error(sd, residual_sd)
+    if float.lt(sd_digits, floor) {
+        return Error("\(name) residual sd: \(sd_digits) correct digits, need \(floor)")
+    }
+    Ok(())
+}
+
 /// bug: Intercept, curvature or the through-origin constraint can be silently omitted.
-/// oracle: NIST StRD certified Norris (straight line), Pontius (quadratic), and NoInt1 (through origin).
+/// oracle: NIST StRD certified Norris straight line through the streaming `linear_fit`.
 @test
 pub fn nist_linear_regression() -> Result[(), String] {
     let mut data = pair()
@@ -9091,31 +9793,122 @@ pub fn nist_linear_regression() -> Result[(), String] {
         || !close(fit.residual_stddev, 0.884796396144373, 3.637978807091713e-10) {
         return Error("Norris certified regression")
     }
-    let mut x = result.unwrap(matrix.zeros(40, 3))
-    let mut y = result.unwrap(matrix.zeros(40, 1))
-    for i in 0u64 .. 40 {
-        let (response, predictor) = PONTIUS[i]
-        matrix.set(mut x, i, 0, 1.0)
-        matrix.set(mut x, i, 1, predictor)
-        matrix.set(mut x, i, 2, predictor * predictor)
-        matrix.set(mut y, i, 0, response)
+    Ok(())
+}
+
+/// bug: Householder QR cancellation, a dropped column or an unscaled ill-conditioned design
+/// loses the certified digits of a least squares fit.
+/// oracle: all eleven NIST StRD linear least squares datasets, certified estimates and
+/// residual standard deviations from the NIST/ITL reference files.
+@test
+pub fn nist_lls_certified_values() -> Result[(), String] {
+    let mut norris_data: List[f64] = list.new()
+    for (y, x) in NORRIS {
+        list.push(mut norris_data, y)
+        list.push(mut norris_data, x)
     }
-    let coefficients = result.unwrap(matrix.lstsq(x, y))
-    if !close(matrix.get(coefficients, 0, 0), 0.673565789473684e-3, 1.4210854715202004e-13)
-        || !close(matrix.get(coefficients, 1, 0), 0.732059160401003e-6, 1.4210854715202004e-19)
-        || !close(matrix.get(coefficients, 2, 0), -0.316081871345029e-14, 1.4210854715202004e-25) {
-        return Error("Pontius certified regression")
+    let mut norris_certified: List[f64] = list.new()
+    list.push(mut norris_certified, -0.262323073774029)
+    list.push(mut norris_certified, 1.00211681802045)
+    certified_lls("Norris", norris_data, 2, 1, true, norris_certified, 0.884796396144373, 11.0)?
+    let mut pontius_data: List[f64] = list.new()
+    for (y, x) in PONTIUS {
+        list.push(mut pontius_data, y)
+        list.push(mut pontius_data, x)
     }
-    let mut nointercept_x = result.unwrap(matrix.zeros(11, 1))
-    let mut nointercept_y = result.unwrap(matrix.zeros(11, 1))
-    for i in 0u64 .. 11 {
-        let (response, predictor) = NOINT1[i]
-        matrix.set(mut nointercept_x, i, 0, predictor)
-        matrix.set(mut nointercept_y, i, 0, response)
+    let mut pontius_certified: List[f64] = list.new()
+    list.push(mut pontius_certified, 0.673565789473684e-3)
+    list.push(mut pontius_certified, 0.732059160401003e-6)
+    list.push(mut pontius_certified, -0.316081871345029e-14)
+    certified_lls(
+        "Pontius",
+        pontius_data,
+        2,
+        2,
+        true,
+        pontius_certified,
+        0.205177424076185e-3,
+        12.0,
+    )?
+    let mut noint1_data: List[f64] = list.new()
+    for (y, x) in NOINT1 {
+        list.push(mut noint1_data, y)
+        list.push(mut noint1_data, x)
     }
-    let origin = result.unwrap(matrix.lstsq(nointercept_x, nointercept_y))
-    if !close(matrix.get(origin, 0, 0), 2.07438016528926, 1.4210854715202004e-14) {
-        return Error("NoInt1 certified through-origin slope")
+    let mut noint1_certified: List[f64] = list.new()
+    list.push(mut noint1_certified, 2.07438016528926)
+    certified_lls("NoInt1", noint1_data, 2, 1, false, noint1_certified, 3.56753034006338, 14.0)?
+    let mut noint2_data: List[f64] = list.new()
+    for v in NOINT2_DATA {
+        list.push(mut noint2_data, v)
     }
+    let mut noint2_certified: List[f64] = list.new()
+    for v in NOINT2_CERTIFIED {
+        list.push(mut noint2_certified, v)
+    }
+    certified_lls("NoInt2", noint2_data, 2, 1, false, noint2_certified, 0.369274472937998, 14.0)?
+    let mut longley_data: List[f64] = list.new()
+    for v in LONGLEY_DATA {
+        list.push(mut longley_data, v)
+    }
+    let mut longley_certified: List[f64] = list.new()
+    for v in LONGLEY_CERTIFIED {
+        list.push(mut longley_certified, v)
+    }
+    certified_lls("Longley", longley_data, 7, 0, true, longley_certified, 304.854073561965, 12.0)?
+    let mut filip_data: List[f64] = list.new()
+    for v in FILIP_DATA {
+        list.push(mut filip_data, v)
+    }
+    let mut filip_certified: List[f64] = list.new()
+    for v in FILIP_CERTIFIED {
+        list.push(mut filip_certified, v)
+    }
+    certified_lls("Filip", filip_data, 2, 10, true, filip_certified, 0.334801051324544e-2, 7.0)?
+    let mut wampler1_data: List[f64] = list.new()
+    for v in WAMPLER1_DATA {
+        list.push(mut wampler1_data, v)
+    }
+    let mut wampler1_certified: List[f64] = list.new()
+    for v in WAMPLER1_CERTIFIED {
+        list.push(mut wampler1_certified, v)
+    }
+    certified_lls("Wampler1", wampler1_data, 2, 5, true, wampler1_certified, 0.0, 9.0)?
+    let mut wampler2_data: List[f64] = list.new()
+    for v in WAMPLER2_DATA {
+        list.push(mut wampler2_data, v)
+    }
+    let mut wampler2_certified: List[f64] = list.new()
+    for v in WAMPLER2_CERTIFIED {
+        list.push(mut wampler2_certified, v)
+    }
+    certified_lls("Wampler2", wampler2_data, 2, 5, true, wampler2_certified, 0.0, 12.0)?
+    let mut wampler3_data: List[f64] = list.new()
+    for v in WAMPLER3_DATA {
+        list.push(mut wampler3_data, v)
+    }
+    let mut wampler3_certified: List[f64] = list.new()
+    for v in WAMPLER3_CERTIFIED {
+        list.push(mut wampler3_certified, v)
+    }
+    certified_lls("Wampler3", wampler3_data, 2, 5, true, wampler3_certified, 2360.14502379268, 8.0)?
+    let mut wampler4_data: List[f64] = list.new()
+    for v in WAMPLER4_DATA {
+        list.push(mut wampler4_data, v)
+    }
+    let mut wampler4_certified: List[f64] = list.new()
+    for v in WAMPLER4_CERTIFIED {
+        list.push(mut wampler4_certified, v)
+    }
+    certified_lls("Wampler4", wampler4_data, 2, 5, true, wampler4_certified, 236014.502379268, 7.0)?
+    let mut wampler5_data: List[f64] = list.new()
+    for v in WAMPLER5_DATA {
+        list.push(mut wampler5_data, v)
+    }
+    let mut wampler5_certified: List[f64] = list.new()
+    for v in WAMPLER5_CERTIFIED {
+        list.push(mut wampler5_certified, v)
+    }
+    certified_lls("Wampler5", wampler5_data, 2, 5, true, wampler5_certified, 23601450.2379268, 5.0)?
     Ok(())
 }

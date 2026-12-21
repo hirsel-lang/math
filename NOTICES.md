@@ -83,7 +83,8 @@ DEALINGS IN THE SOFTWARE.
 - The [NIST Statistical Reference Datasets](https://www.nist.gov/itl/sed/statistical-reference-datasets)
   and their certified values in `stats_nist_laws.hirsel` are public domain.
   The distribution law tables use mpmath values and SciPy critical values.
-  The oracle tools install their Python dependencies separately.
+- `reference_laws.hirsel` pins values computed by NumPy 2.2.6, SciPy 1.15.3
+  (both BSD-3-Clause) and mpmath 1.3.0 (BSD-3-Clause) at its stated inputs.
 
 ## Algorithms
 
