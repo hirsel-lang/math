@@ -59,7 +59,7 @@ Install Hirsel 0.5.0 or later, put it on `PATH`, and run these commands
 from this checkout.
 
 ```sh
-hirsel test . --frozen --test-timeout 300 -j 2
+hirsel test . --all --frozen --test-timeout 300 -j 2
 ```
 
 CI packs the library, binds the archive with empty authority in
