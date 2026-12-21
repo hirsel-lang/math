@@ -59,13 +59,12 @@ Install Hirsel 0.5.0 or later, put it on `PATH`, and run these commands
 from this checkout.
 
 ```sh
-hirsel test . --locked --rerun --test-timeout 300 -j 2
-hirsel laws check .
-examples/consumer/check.sh
+hirsel test . --frozen --test-timeout 300 -j 2
 ```
 
-The example packs the library, binds the resulting archive with empty authority,
-and checks the consumer. [Its manifest](examples/consumer/hirsel.hdata.in) shows
+CI packs the library, binds the archive with empty authority in
+[the consumer](examples/consumer) and checks it with the shared consumer tool in
+`hirsel-lang/testing`. [Its manifest](examples/consumer/hirsel.hdata.in) shows
 the dependency declaration to use in another package. Obtain the root digest
 by running `hirsel pack . --output math.hpkg`.
 
