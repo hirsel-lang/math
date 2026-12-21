@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@9671d64074580dfea9bb1a94aaa89357f9c305dc
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@27f46e447df4de5ff3bb2d15158bbc16a187ea60
     with:
       required: |-
         hirsel.ai/math@1/stats/nist_lls_certified_values
@@ -41,7 +41,7 @@ jobs:
           ref: e82aaa27265429971bf8fc318b0d6753abcafad3
           path: ci-testing
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@9671d64074580dfea9bb1a94aaa89357f9c305dc
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@27f46e447df4de5ff3bb2d15158bbc16a187ea60
       - name: Build the consumer check tool
         working-directory: ci-testing/tools/consumer
         run: hirsel build . --frozen --grant LaunchDir=consumer -o check-tool
