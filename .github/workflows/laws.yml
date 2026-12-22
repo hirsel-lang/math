@@ -21,12 +21,66 @@ jobs:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bf44d0a19ff846c0a2dfbd813923d78e57371560
     with:
       required: |-
-        hirsel.ai/math@1/stats/nist_lls_certified_values
-        hirsel.ai/math@1/stats/solve_matches_numpy
-        hirsel.ai/math@1/stats/descriptive_statistics_match_scipy
+        hirsel.ai/math@1/aabb2/affine_shear_uses_both_axes
+        hirsel.ai/math@1/aabb3/aabb_transform_contains_all_corners_and_is_tight
+        hirsel.ai/math@1/aabb3/ray_parallel_to_a_boundary
+        hirsel.ai/math@1/dist/alias_table_is_exact
+        hirsel.ai/math@1/dist/bad_parameters_are_refused
+        hirsel.ai/math@1/dist/bernoulli_edges
+        hirsel.ai/math@1/dist/cdf_values_against_tables
+        hirsel.ai/math@1/dist/exponential_sample_is_quantile_of_the_draw
+        hirsel.ai/math@1/dist/fixed_draw_counts
+        hirsel.ai/math@1/dist/quantile_inverts_cdf
+        hirsel.ai/math@1/dist/results_stay_within_their_ulp_budget
+        hirsel.ai/math@1/dist/sample_goodness_of_fit
+        hirsel.ai/math@1/dist/sample_moments_in_band
+        hirsel.ai/math@1/fft/inverse_round_trips
+        hirsel.ai/math@1/fft/linearity_and_shift
+        hirsel.ai/math@1/fft/matches_naive_dft
+        hirsel.ai/math@1/fft/plan_fits_plan_bytes
+        hirsel.ai/math@1/fft/rfft_is_the_half_spectrum
+        hirsel.ai/math@1/fft/transforms_admit_nothing
+        hirsel.ai/math@1/mat2/inverse_solves_a_nonsymmetric_system
+        hirsel.ai/math@1/mat3/angle_axis_maps_the_oriented_basis
+        hirsel.ai/math@1/mat4/determinant_is_multiplicative
+        hirsel.ai/math@1/mat4/inverse_times_matrix_is_identity
+        hirsel.ai/math@1/mat4/look_at_maps_eye_to_origin_and_target_to_minus_z
+        hirsel.ai/math@1/mat4/perspective_maps_near_far_to_0_1
+        hirsel.ai/math@1/mat4/singular_inverse_is_none
+        hirsel.ai/math@1/matrix/allocating_operations_fit_their_stated_bytes
+        hirsel.ai/math@1/matrix/cholesky_factor_and_refusal
+        hirsel.ai/math@1/matrix/dot_follows_the_contract_order
+        hirsel.ai/math@1/matrix/hostile_shapes_are_refused
+        hirsel.ai/math@1/matrix/in_place_operations_admit_nothing
+        hirsel.ai/math@1/matrix/lu_reconstructs_and_pivots
+        hirsel.ai/math@1/matrix/mul_equals_textbook_loop_bitwise
+        hirsel.ai/math@1/matrix/qr_is_orthogonal_and_solves_least_squares
+        hirsel.ai/math@1/matrix/singular_is_an_error_not_infinity
+        hirsel.ai/math@1/matrix/solve_residual_is_backward_stable
+        hirsel.ai/math@1/quat/euler_round_trip_away_from_gimbal
+        hirsel.ai/math@1/quat/quat_rotation_matches_mat3
+        hirsel.ai/math@1/quat/slerp_endpoints_shorter_arc_constant_speed
+        hirsel.ai/math@1/rtree/checked_inputs_and_duplicates
+        hirsel.ai/math@1/rtree/clustered_rectangles_match_linear_scan
+        hirsel.ai/math@1/rtree/nearest_extreme_scales_and_cross_branch_ties
+        hirsel.ai/math@1/rtree/points_and_segments_match_linear_scan
+        hirsel.ai/math@1/rtree/random_rectangles_match_linear_scan
         hirsel.ai/math@1/stats/continuous_distributions_match_mpmath
+        hirsel.ai/math@1/stats/descriptive_statistics_match_scipy
         hirsel.ai/math@1/stats/discrete_distributions_match_scipy
-      floors: '{".": 58}'
+        hirsel.ai/math@1/stats/merge_equals_one_stream
+        hirsel.ai/math@1/stats/nist_linear_regression
+        hirsel.ai/math@1/stats/nist_lls_certified_values
+        hirsel.ai/math@1/stats/nist_univariate_certified_values
+        hirsel.ai/math@1/stats/quantile_type_7_and_order_invariance
+        hirsel.ai/math@1/stats/select_is_bounded_on_hostile_orders
+        hirsel.ai/math@1/stats/skewness_and_kurtosis_of_known_shapes
+        hirsel.ai/math@1/stats/solve_matches_numpy
+        hirsel.ai/math@1/stats/spearman_with_ties
+        hirsel.ai/math@1/vec2/perpendicular_preserves_length_and_orientation
+        hirsel.ai/math@1/vec3/cross_is_orthogonal_and_anticommutes
+        hirsel.ai/math@1/vec4/normalize_uses_all_four_coordinates
+      floors: '{".": 59}'
 
   consumer:
     runs-on: ubuntu-24.04

@@ -45,21 +45,42 @@ pub fn length_squared(a: math.Vec3) -> f64 {
 }
 
 pub fn length(a: math.Vec3) -> f64 {
-    float.sqrt(length_squared(a))
+    let square = length_squared(a)
+    if math.is_exact_square(square) {
+        return float.sqrt(square)
+    }
+    if float.gt(square, 1.0) {
+        return float.sqrt(length_squared(scale(a, math.SHRINK))) * math.GROW
+    }
+    float.sqrt(length_squared(scale(a, math.GROW))) * math.SHRINK
 }
 
 pub fn distance(a: math.Vec3, b: math.Vec3) -> f64 {
     length(sub(a, b))
 }
 
+// Brings a vector whose length is not a normal number into range, keeping its direction.
+fn in_range(a: math.Vec3) -> math.Vec3 {
+    let square = length_squared(a)
+    if math.is_exact_square(square) {
+        a
+    } else if float.gt(square, 1.0) {
+        scale(a, 0.25)
+    } else {
+        scale(a, math.GROW)
+    }
+}
+
 pub fn normalize(a: math.Vec3) -> math.Vec3 {
-    div(a, splat(length(a)))
+    let v = in_range(a)
+    div(v, splat(length(v)))
 }
 
 pub fn try_normalize(a: math.Vec3) -> Option[math.Vec3] {
-    let size = length(a)
+    let v = in_range(a)
+    let size = length(v)
     if float.gt(size, 0.0) && std.float.is_finite(size) {
-        Some(div(a, splat(size)))
+        Some(div(v, splat(size)))
     } else {
         None
     }

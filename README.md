@@ -72,6 +72,9 @@ by running `hirsel pack . --output math.hpkg`.
 distributions against NumPy, SciPy and mpmath values pinned at fixed inputs, and
 `stats_nist_laws.hirsel` checks all eleven NIST StRD linear least squares
 datasets.
+`accuracy_laws.hirsel` holds distributions and vector lengths to a
+limit in units in the last place, including subnormal and near-overflow inputs,
+against values computed to at least 120 digits.
 
 The benchmark builds native Hirsel and Rust binaries for x86-64-v2. Run the
 measurement script on a single reserved CPU with user-space perf counters

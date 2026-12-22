@@ -1,0 +1,166 @@
+fn words(s: String, sep: u8) -> List[String] {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    let mut out: List[String] = list.new()
+    let mut start = 0u64
+    for i in 0u64 .. n + 1 {
+        if i == n || b[i] == sep {
+            if i > start {
+                list.push(mut out, string.from(string.slice(s, start, i)))
+            }
+            start = i + 1
+        }
+    }
+    out
+}
+
+fn hex_bits(s: String) -> u64 {
+    let mut out = 0u64
+    for c in string.as_bytes(s) {
+        let digit: u64 = if int.is_ascii_digit(c) {
+            int.widen(c - b'0')
+        } else {
+            int.widen(c - b'a' + 10)
+        }
+        out = out * 16 + digit
+    }
+    out
+}
+
+fn rank(bits: u64) -> u64 {
+    let sign = 0x8000000000000000u64
+    if bits >= sign {
+        sign - (bits - sign)
+    } else {
+        sign + bits
+    }
+}
+
+fn ulps_apart(a: f64, b: f64) -> u64 {
+    if float.is_nan(a) || float.is_nan(b) {
+        return 0xffffffffffffffff
+    }
+    let x = rank(float.to_bits64(a))
+    let y = rank(float.to_bits64(b))
+    if x > y {
+        x - y
+    } else {
+        y - x
+    }
+}
+
+fn at(f: List[String], i: u64) -> f64 {
+    float.from_bits64(hex_bits(f[i]))
+}
+
+fn evaluate(f: List[String]) -> f64 {
+    let name = f[0]
+    if string.starts_with(name, "normal") {
+        let d = result.unwrap(normal_new(at(f, 1), at(f, 2)))
+        let x = at(f, 3)
+        if name == "normal_ln_pdf" {
+            normal_ln_pdf(d, x)
+        } else if name == "normal_pdf" {
+            normal_pdf(d, x)
+        } else if name == "normal_cdf" {
+            normal_cdf(d, x)
+        } else {
+            normal_sf(d, x)
+        }
+    } else if string.starts_with(name, "exponential") {
+        let d = result.unwrap(exponential_new(at(f, 1)))
+        let x = at(f, 2)
+        if name == "exponential_pdf" {
+            exponential_pdf(d, x)
+        } else if name == "exponential_sf" {
+            exponential_sf(d, x)
+        } else if name == "exponential_cdf" {
+            exponential_cdf(d, x)
+        } else {
+            exponential_quantile(d, x)
+        }
+    } else if string.starts_with(name, "poisson") {
+        let d = result.unwrap(poisson_new(at(f, 1)))
+        let k = hex_bits(f[2])
+        if name == "poisson_pmf" {
+            poisson_pmf(d, k)
+        } else if name == "poisson_ln_pmf" {
+            poisson_ln_pmf(d, k)
+        } else {
+            poisson_cdf(d, k)
+        }
+    } else if string.starts_with(name, "binomial") {
+        let d = result.unwrap(binomial_new(hex_bits(f[1]), at(f, 2)))
+        let k = hex_bits(f[3])
+        if name == "binomial_pmf" {
+            binomial_pmf(d, k)
+        } else if name == "binomial_ln_pmf" {
+            binomial_ln_pmf(d, k)
+        } else {
+            binomial_cdf(d, k)
+        }
+    } else if string.starts_with(name, "uniform") {
+        let d = result.unwrap(uniform_new(at(f, 1), at(f, 2)))
+        let x = at(f, 3)
+        if name == "uniform_pdf" {
+            uniform_pdf(d, x)
+        } else if name == "uniform_cdf" {
+            uniform_cdf(d, x)
+        } else {
+            uniform_quantile(d, x)
+        }
+    } else if name == "vec2_length" {
+        vec2.length(vec2.new(at(f, 1), at(f, 2)))
+    } else if name == "vec3_length" {
+        vec3.length(vec3.new(at(f, 1), at(f, 2), at(f, 3)))
+    } else if name == "vec4_length" {
+        vec4.length(vec4.new(at(f, 1), at(f, 2), at(f, 3), at(f, 4)))
+    } else if name == "vec2_unit" {
+        let u = vec2.normalize(vec2.new(at(f, 1), at(f, 2)))
+        if float.eq(at(f, 3), 0.0) {
+            u.x
+        } else {
+            u.y
+        }
+    } else if name == "vec3_unit" {
+        let u = vec3.normalize(vec3.new(at(f, 1), at(f, 2), at(f, 3)))
+        let i = at(f, 4)
+        if float.eq(i, 0.0) {
+            u.x
+        } else if float.eq(i, 1.0) {
+            u.y
+        } else {
+            u.z
+        }
+    } else {
+        let u = vec4.normalize(vec4.new(at(f, 1), at(f, 2), at(f, 3), at(f, 4)))
+        let i = at(f, 5)
+        if float.eq(i, 0.0) {
+            u.x
+        } else if float.eq(i, 1.0) {
+            u.y
+        } else if float.eq(i, 2.0) {
+            u.z
+        } else {
+            u.w
+        }
+    }
+}
+
+/// bug: A subnormal intermediate, an overflowing square or a cancelled logarithm loses digits the
+/// result still has room for.
+/// oracle: 120-digit decimal and exact rational arithmetic, compared in units in the last place.
+@test
+pub fn results_stay_within_their_ulp_budget() -> Result[(), String] {
+    for line in words(accuracy_rows(), b'\n') {
+        let f = words(line, b' ')
+        let n = list.len(f)
+        let allowed: u64 = result.unwrap(int.parse(f[n - 1]))
+        let got = evaluate(f)
+        let off = ulps_apart(got, at(f, n - 2))
+        if off > allowed {
+            return Error("\(off) ulps from \(line): \(got)")
+        }
+    }
+    Ok(())
+}

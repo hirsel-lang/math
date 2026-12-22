@@ -56,3 +56,13 @@ pub type Aabb3: codec {
 pub const PI: f64 = std.float.PI
 
 pub const TAU: f64 = std.float.TAU
+
+// 2^600 and 2^-600: components this far apart still square without overflow or underflow.
+pkg const GROW: f64 = 4.149515568880993e+180
+
+pkg const SHRINK: f64 = 2.409919865102884e-181
+
+// Whether a sum of squares kept its precision, so its root is the length.
+pkg fn is_exact_square(square: f64) -> bool {
+    float.ge(square, 1e-270) && float.le(square, std.float.MAX)
+}

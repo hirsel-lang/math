@@ -14,28 +14,34 @@ fn unit_nonzero(mut rng: std.rand.Pcg) -> f64 {
     (x + 0.5) * 2.220446049250313e-16
 }
 
-// Lanczos approximation with g = 7 and nine coefficients, for x >= 1.
-fn ln_gamma(x: f64) -> f64 {
-    if float.eq(x, 1.0) || float.eq(x, 2.0) {
-        return 0.0
-    }
-    let z = x - 1.0
-    let t = z + 7.5
-    let sum = 0.99999999999980993
-        + 676.5203681218851 / (z + 1.0) -
-        1259.1392167224028 / (z + 2.0)
-        + 771.32342877765313 / (z + 3.0) -
-        176.61502916214059 / (z + 4.0)
-        + 12.507343278686905 / (z + 5.0) -
-        0.13857109526572012 / (z + 6.0)
-        + 9.9843695780195716e-6 / (z + 7.0)
-        + 1.5056327351493116e-7 / (z + 8.0)
-    LOG_SQRT_2PI + (z + 0.5) * std.float.ln(t) - t + std.float.ln(sum)
-}
+// ln(n!) minus Stirling's leading terms, for n below 16; entry 0 is unused.
+const STIRLING_ERRORS: Inline[
+    f64,
+    16,
+] = [
+    0.0,
+    0.08106146679532726,
+    0.0413406959554093,
+    0.02767792568499834,
+    0.020790672103765093,
+    0.016644691189821193,
+    0.013876128823070748,
+    0.01189670994589177,
+    0.010411265261972096,
+    0.009255462182712733,
+    0.00833056343336287,
+    0.007573675487951841,
+    0.00694284010720953,
+    0.006408994188004207,
+    0.0059513701127588475,
+    0.005554733551962801,
+]
 
+// For whole n >= 1.
 fn stirling_error(n: f64) -> f64 {
     if float.lt(n, 16.0) {
-        return ln_gamma(n + 1.0) - ((n + 0.5) * std.float.ln(n) - n + LOG_SQRT_2PI)
+        let index: u64 = result.unwrap(float.to_int(n))
+        return STIRLING_ERRORS[index]
     }
     let square = 1.0 / (n * n)
     (
@@ -84,7 +90,13 @@ fn deviance(x: f64, target: f64) -> f64 {
             denominator += 2.0
         }
     }
-    x * (std.float.ln(x) - std.float.ln(target)) + target - x
+    let ratio = x / target
+    let logarithm = if float.ge(ratio, 1e-300) && float.le(ratio, 1e300) {
+        std.float.ln(ratio)
+    } else {
+        std.float.ln(x) - std.float.ln(target)
+    }
+    x * logarithm + target - x
 }
 
 fn probability(x: f64) -> f64 {
@@ -150,12 +162,13 @@ fn gamma_q(a: f64, x: f64) -> f64 {
     }
 }
 
-fn beta_fraction(a: f64, b: f64, x: f64) -> f64 {
+// y is 1 - x, given separately because the first denominator nearly cancels when x is near one.
+fn beta_fraction(a: f64, b: f64, x: f64, y: f64) -> f64 {
     let ab = a + b
     let ap = a + 1.0
     let am = a - 1.0
     let mut c: f64 = 1.0
-    let mut d = 1.0 / nonzero(1.0 - ab * x / ap)
+    let mut d = 1.0 / nonzero((1.0 + a * y - b * x) / ap)
     let mut fraction = d
     let mut i: f64 = 1.0
     loop {
@@ -192,12 +205,12 @@ fn beta_i(a: f64, b: f64, x: f64, y: f64) -> f64 {
         if float.eq(factor, 0.0) {
             return 0.0
         }
-        return probability(factor * (beta_fraction(a, b, x) / a))
+        return probability(factor * (beta_fraction(a, b, x, y) / a))
     }
     if float.eq(factor, 0.0) {
         return 1.0
     }
-    probability(1.0 - factor * (beta_fraction(b, a, y) / b))
+    probability(1.0 - factor * (beta_fraction(b, a, y, x) / b))
 }
 
 // Port of libm's SunPro erfc. The split exponent preserves relative tail accuracy.

@@ -16,7 +16,9 @@ pub fn exponential_pdf(d: Exponential, x: f64) -> f64 {
     if float.lt(x, 0.0) {
         0.0
     } else {
-        d.rate * std.float.exp(-d.rate * x)
+        // Halving the exponent keeps a large rate from scaling a subnormal exponential.
+        let half = std.float.exp(-0.5 * (d.rate * x))
+        d.rate * half * half
     }
 }
 

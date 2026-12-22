@@ -59,6 +59,8 @@ pkg_v1.Package(
             ("reference_laws.hirsel", "stats"),
             ("dist_laws.hirsel", "dist"),
             ("dist_numeric_laws.hirsel", "dist"),
+            ("accuracy_laws.hirsel", "dist"),
+            ("accuracy_vectors.hirsel", "dist"),
         ],
         root_limit: Some(268435456),
         grants: [],
