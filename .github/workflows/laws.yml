@@ -22,6 +22,11 @@ jobs:
     with:
       seed: bootstrap-f6e2ac89
       seed-sha256: 2f310795e2eb3fce91500b24ed748910ea4832680ce69d81d5a9fe9891bf8eb1
+      paths: |-
+        .
+        tools/bench
+      tests: |-
+        .
       required: |-
         hirsel.ai/math@1/aabb2/affine_shear_uses_both_axes
         hirsel.ai/math@1/aabb3/aabb_transform_contains_all_corners_and_is_tight

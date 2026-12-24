@@ -63,10 +63,8 @@ hirsel test . --all --frozen --test-timeout 300 -j 2
 ```
 
 CI packs the library, binds the archive with empty authority in
-[the consumer](examples/consumer) and checks it with the shared consumer tool in
-`hirsel-lang/testing`. [Its manifest](examples/consumer/hirsel.hdata.in) shows
-the dependency declaration to use in another package. Obtain the root digest
-by running `hirsel pack . --output math.hpkg`.
+[the consumer](examples/consumer) with `hirsel add` and checks it with the
+[shared consumer tool](https://github.com/hirsel-lang/testing/tree/main/tools/consumer).
 
 `reference_laws.hirsel` checks the solvers, descriptive statistics and
 distributions against NumPy, SciPy and mpmath values pinned at fixed inputs, and
@@ -81,8 +79,11 @@ measurement script on a single reserved CPU with user-space perf counters
 available. It records 60 interleaved pairs per row.
 
 ```sh
-tools/bench/build.sh bench-out
-python tools/bench/measure.py bench-out bench-out/pairs.jsonl
+mkdir -p bench-out
+hirsel build tools/bench --release -o bench-out/hirsel-math
+python3 tools/bench/ziggurat_tables.py dist/normal_tables.hirsel > bench-out/ziggurat.rs
+MATH_ZIG_TABLES="$PWD/bench-out/ziggurat.rs" rustc --edition 2024 -C opt-level=3 -C target-cpu=x86-64-v2 -C codegen-units=1 -C overflow-checks=yes tools/bench/twin.rs -o bench-out/rust-math
+python3 tools/bench/measure.py bench-out bench-out/pairs.jsonl
 ```
 
 See [NOTICES.md](NOTICES.md) for data and algorithm provenance.

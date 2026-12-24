@@ -6,7 +6,8 @@ pkg_v1.Package(
     sources: [("main.hirsel", "main"), ("extended.hirsel", "main")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("math", Published(package: "hirsel.ai/math", major: 1, root: "@MATH_ROOT@",
-            locator: Archive("math.hpkg"), authority: [])),
+        ("math", Path(package: "hirsel.ai/math", major: 1, path: "../..", authority: [])),
     ],
+    program: Some(Program(module: Some("main"), grants: Some([Args, Stdout]))),
+    build: Some(Build(root_limit: Some(268435456))),
 )
