@@ -95,30 +95,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          path: source
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: hirsel-lang/testing
-          ref: e82aaa27265429971bf8fc318b0d6753abcafad3
+          ref: 01623f763fbc132beea6a807c351153bb344147f
           path: ci-testing
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@cb2721d8d03a49262cef300103c831ff777bc34f
         with:
           seed: bootstrap-f6e2ac89
           sha256: 2f310795e2eb3fce91500b24ed748910ea4832680ce69d81d5a9fe9891bf8eb1
-      - name: Build the consumer check tool
-        working-directory: ci-testing/tools/consumer
-        run: hirsel build . --frozen --grant LaunchDir=consumer -o check-tool
-      - name: Pack the library
-        run: hirsel pack . --frozen -o examples/consumer/math.hpkg > examples/consumer/MATH.pack
-      - name: Stage the empty-authority consumer
-        run: ./ci-testing/tools/consumer/check-tool --hirsel-dir=consumer "${{ github.workspace }}/examples/consumer" -- stage MATH
-      - name: Lock, build, run and audit the consumer
-        working-directory: examples/consumer
+      - name: Run the packed consumer and check its authority
         run: |
-          hirsel lock .
+          cp -r source/examples/consumer consumer
+          hirsel pack source --frozen -o consumer/math.hpkg > consumer/packed.txt
+          cd consumer
+          hirsel add math.hpkg
           hirsel build . --frozen -o check-consumer
           ./check-consumer
           hirsel audit . --frozen --json > audit.json
-      - name: Check the consumer audit
-        run: ./ci-testing/tools/consumer/check-tool --hirsel-dir=consumer "${{ github.workspace }}/examples/consumer" -- audit math
+          cd ..
+          hirsel run ci-testing/tools/consumer --frozen --dir consumer -- math
