@@ -15,16 +15,7 @@ fn words(s: String, sep: u8) -> List[String] {
 }
 
 fn hex_bits(s: String) -> u64 {
-    let mut out = 0u64
-    for c in string.as_bytes(s) {
-        let digit: u64 = if int.is_ascii_digit(c) {
-            int.widen(c - b'0')
-        } else {
-            int.widen(c - b'a' + 10)
-        }
-        out = out * 16 + digit
-    }
-    out
+    result.unwrap(int.parse_uint(s, 16))
 }
 
 fn rank(bits: u64) -> u64 {
