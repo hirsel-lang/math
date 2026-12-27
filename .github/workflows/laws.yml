@@ -31,6 +31,7 @@ jobs:
         hirsel.ai/math@1/aabb2/affine_shear_uses_both_axes
         hirsel.ai/math@1/aabb3/aabb_transform_contains_all_corners_and_is_tight
         hirsel.ai/math@1/aabb3/ray_parallel_to_a_boundary
+        hirsel.ai/math@1/dense_f32/accumulate_matches_integer_products
         hirsel.ai/math@1/dist/alias_table_is_exact
         hirsel.ai/math@1/dist/bad_parameters_are_refused
         hirsel.ai/math@1/dist/bernoulli_edges
@@ -41,6 +42,7 @@ jobs:
         hirsel.ai/math@1/dist/results_stay_within_their_ulp_budget
         hirsel.ai/math@1/dist/sample_goodness_of_fit
         hirsel.ai/math@1/dist/sample_moments_in_band
+        hirsel.ai/math@1/elementary_f32/exp_and_ln_match_glibc
         hirsel.ai/math@1/fft/inverse_round_trips
         hirsel.ai/math@1/fft/linearity_and_shift
         hirsel.ai/math@1/fft/matches_naive_dft
@@ -87,7 +89,7 @@ jobs:
         hirsel.ai/math@1/vec2/perpendicular_preserves_length_and_orientation
         hirsel.ai/math@1/vec3/cross_is_orthogonal_and_anticommutes
         hirsel.ai/math@1/vec4/normalize_uses_all_four_coordinates
-      floors: '{".": 59}'
+      floors: '{".": 61}'
 
   consumer:
     runs-on: ubuntu-24.04
