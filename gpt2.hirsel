@@ -1,6 +1,7 @@
 //! GPT-2 v3 FP32 training: checkpoint parsing, forward, loss, backward and AdamW.
 //! Every reduction keeps the serial order of llm.c's train_gpt2.c, so results are bit-equal
-//! to it built without floating-point contraction and run on a CPU with FMA.
+//! to it built without floating-point contraction and run on a CPU with FMA, at every
+//! worker count.
 
 pub type Config: codec {
     max_seq_len: u64,
@@ -21,7 +22,22 @@ pub type Adam: codec {
     weight_decay: f32
 }
 
-type Acts: shareable + send {
+/// A tensor that `read` copies out in llm.c's layout.
+pub type Tensor = Parameters | Gradients | FirstMoments | SecondMoments | Logits | Probabilities | Losses
+
+type Shape: cross {
+    c: u64,
+    l: u64,
+    nh: u64,
+    v: u64,
+    vp: u64,
+    maxt: u64,
+    t: u64,
+    bt: u64,
+    po: Inline[u64, 17]
+}
+
+type Acts: shareable + cross {
     encoded: List[f32],
     ln1: List[f32],
     ln1_mean: List[f32],
@@ -47,20 +63,37 @@ type Acts: shareable + send {
     losses: List[f32]
 }
 
-pub opaque type Model: shareable + send {
-    config: Config,
-    poffs: List[u64],
+type Part: shareable + cross {
+    b: u64,
+    acts: Acts,
+    dacts: Acts,
+    inputs: List[u32],
+    targets: List[u32],
+    pack: List[f32],
+    clean: bool
+}
+
+type Chain: shareable + cross = Nil | Cons(Shared[Part], Shared[Chain])
+
+type Shard: shareable + cross {
+    index: u64,
+    count: u64,
     params: List[f32],
     grads: List[f32],
     moment1: List[f32],
     moment2: List[f32],
-    acts: Acts,
-    dacts: Acts,
-    pack: List[f32],
-    inputs: List[u32],
-    targets: List[u32],
+    pack: List[f32]
+}
+
+pub opaque type Model: shareable + send {
+    config: Config,
+    shape: Shape,
+    shards: List[Shard],
+    weights: Option[Shared[List[f32]]],
+    parts: List[Part],
+    frozen: Option[Shared[Chain]],
+    workers: u64,
     batch: u64,
-    seq: u64,
     mean_loss: f32
 }
 
@@ -117,68 +150,6 @@ fn zeros(n: u64) -> List[f32] {
     take out
 }
 
-fn new_acts(c: Config, b: u64, t: u64) -> Acts {
-    let bt = b * t
-    let cc = c.channels
-    let l = c.num_layers
-    let att = l * b * c.num_heads * t * t
-    Acts(
-        encoded: zeros(bt * cc),
-        ln1: zeros(l * bt * cc),
-        ln1_mean: zeros(l * bt),
-        ln1_rstd: zeros(l * bt),
-        qkv: zeros(l * bt * 3 * cc),
-        atty: zeros(l * bt * cc),
-        preatt: zeros(att),
-        att: zeros(att),
-        attproj: zeros(l * bt * cc),
-        residual2: zeros(l * bt * cc),
-        ln2: zeros(l * bt * cc),
-        ln2_mean: zeros(l * bt),
-        ln2_rstd: zeros(l * bt),
-        fch: zeros(l * bt * 4 * cc),
-        fch_gelu: zeros(l * bt * 4 * cc),
-        fcproj: zeros(l * bt * cc),
-        residual3: zeros(l * bt * cc),
-        lnf: zeros(bt * cc),
-        lnf_mean: zeros(bt),
-        lnf_rstd: zeros(bt),
-        logits: zeros(bt * c.padded_vocab_size),
-        probs: zeros(bt * c.padded_vocab_size),
-        losses: zeros(bt),
-    )
-}
-
-fn clear(mut x: List[f32]) {
-    list.fill_slice(mut x, 0, list.len(x), 0.0f32)
-}
-
-fn clear_acts(mut a: Acts) {
-    clear(mut a.encoded)
-    clear(mut a.ln1)
-    clear(mut a.ln1_mean)
-    clear(mut a.ln1_rstd)
-    clear(mut a.qkv)
-    clear(mut a.atty)
-    clear(mut a.preatt)
-    clear(mut a.att)
-    clear(mut a.attproj)
-    clear(mut a.residual2)
-    clear(mut a.ln2)
-    clear(mut a.ln2_mean)
-    clear(mut a.ln2_rstd)
-    clear(mut a.fch)
-    clear(mut a.fch_gelu)
-    clear(mut a.fcproj)
-    clear(mut a.residual3)
-    clear(mut a.lnf)
-    clear(mut a.lnf_mean)
-    clear(mut a.lnf_rstd)
-    clear(mut a.logits)
-    clear(mut a.probs)
-    clear(mut a.losses)
-}
-
 fn header(raw: Bytes, i: u64) -> u64 {
     let w: u32 = list.word_le(raw, i * 4)
     int.widen(w)
@@ -223,6 +194,176 @@ pub fn from_checkpoint(raw: Bytes) -> Result[Model, Error] {
     }
     Ok(new_model(c, take params))
 }
+fn shape_of(cfg: Config, b: u64, t: u64) -> Shape {
+    let offs = param_offsets(cfg)
+    let mut po: Inline[u64, 17] = [0; 17]
+    for i in 0u64 .. 17 {
+        po[i] = offs[i]
+    }
+    Shape(
+        c: cfg.channels,
+        l: cfg.num_layers,
+        nh: cfg.num_heads,
+        v: cfg.vocab_size,
+        vp: cfg.padded_vocab_size,
+        maxt: cfg.max_seq_len,
+        t: t,
+        bt: b * t,
+        po: po,
+    )
+}
+
+fn acts_len(s: Shape, b: u64) -> u64 {
+    let bt = b * s.t
+    let att = s.l * b * s.nh * s.t * s.t
+    bt * s.c * (2 + 18 * s.l) + 4 * s.l * bt + 2 * att + 3 * bt + 2 * bt * s.vp
+}
+
+fn new_acts(s: Shape, b: u64) -> Acts {
+    let bt = b * s.t
+    let cc = s.c
+    let l = s.l
+    let att = l * b * s.nh * s.t * s.t
+    Acts(
+        encoded: zeros(bt * cc),
+        ln1: zeros(l * bt * cc),
+        ln1_mean: zeros(l * bt),
+        ln1_rstd: zeros(l * bt),
+        qkv: zeros(l * bt * 3 * cc),
+        atty: zeros(l * bt * cc),
+        preatt: zeros(att),
+        att: zeros(att),
+        attproj: zeros(l * bt * cc),
+        residual2: zeros(l * bt * cc),
+        ln2: zeros(l * bt * cc),
+        ln2_mean: zeros(l * bt),
+        ln2_rstd: zeros(l * bt),
+        fch: zeros(l * bt * 4 * cc),
+        fch_gelu: zeros(l * bt * 4 * cc),
+        fcproj: zeros(l * bt * cc),
+        residual3: zeros(l * bt * cc),
+        lnf: zeros(bt * cc),
+        lnf_mean: zeros(bt),
+        lnf_rstd: zeros(bt),
+        logits: zeros(bt * s.vp),
+        probs: zeros(bt * s.vp),
+        losses: zeros(bt),
+    )
+}
+
+fn clear(mut x: List[f32]) {
+    list.fill_slice(mut x, 0, list.len(x), 0.0f32)
+}
+
+fn clear_acts(mut a: Acts) {
+    clear(mut a.encoded)
+    clear(mut a.ln1)
+    clear(mut a.ln1_mean)
+    clear(mut a.ln1_rstd)
+    clear(mut a.qkv)
+    clear(mut a.atty)
+    clear(mut a.preatt)
+    clear(mut a.att)
+    clear(mut a.attproj)
+    clear(mut a.residual2)
+    clear(mut a.ln2)
+    clear(mut a.ln2_mean)
+    clear(mut a.ln2_rstd)
+    clear(mut a.fch)
+    clear(mut a.fch_gelu)
+    clear(mut a.fcproj)
+    clear(mut a.residual3)
+    clear(mut a.lnf)
+    clear(mut a.lnf_mean)
+    clear(mut a.lnf_rstd)
+    clear(mut a.logits)
+    clear(mut a.probs)
+    clear(mut a.losses)
+}
+
+fn pack_len(s: Shape) -> u64 {
+    let c = s.c
+    let mut most = dense_f32.panel_len(c, s.vp)
+    for n in [
+        dense_f32.panel_len(s.vp, c),
+        dense_f32.panel_len(c, 4 * c),
+        dense_f32.panel_len(4 * c, c),
+        dense_f32.panel_len(c, 3 * c),
+        dense_f32.panel_len(3 * c, c),
+    ] {
+        most = std.order.max(most, n)
+    }
+    most
+}
+
+fn tokens(n: u64) -> List[u32] {
+    let mut out: List[u32] = list.with_capacity(n)
+    list.fill(mut out, n, 0u32)
+    take out
+}
+
+fn empty_part(s: Shape, b: u64) -> Part {
+    let none = Acts(
+        encoded: list.new(),
+        ln1: list.new(),
+        ln1_mean: list.new(),
+        ln1_rstd: list.new(),
+        qkv: list.new(),
+        atty: list.new(),
+        preatt: list.new(),
+        att: list.new(),
+        attproj: list.new(),
+        residual2: list.new(),
+        ln2: list.new(),
+        ln2_mean: list.new(),
+        ln2_rstd: list.new(),
+        fch: list.new(),
+        fch_gelu: list.new(),
+        fcproj: list.new(),
+        residual3: list.new(),
+        lnf: list.new(),
+        lnf_mean: list.new(),
+        lnf_rstd: list.new(),
+        logits: list.new(),
+        probs: list.new(),
+        losses: list.new(),
+    )
+    Part(
+        b: b,
+        acts: clone(none),
+        dacts: take none,
+        inputs: tokens(b * s.t),
+        targets: tokens(b * s.t),
+        pack: list.new(),
+        clean: true,
+    )
+}
+
+fn fill_part(mut p: Part, s: Shape) {
+    if list.len(p.pack) != 0 {
+        return
+    }
+    p.acts = new_acts(s, p.b)
+    p.dacts = new_acts(s, p.b)
+    p.pack = zeros(pack_len(s))
+    p.clean = true
+}
+
+fn part_bytes(s: Shape, b: u64) -> u64 {
+    (2 * acts_len(s, b) + pack_len(s) + 2 * b * s.t) * 4 + 1048576
+}
+
+fn shard_bytes(sh: Shard) -> u64 {
+    (4 * list.len(sh.params) + list.len(sh.pack)) * 4 + 1048576
+}
+
+fn split_parts(mut parts: List[Part], s: Shape, b: u64, workers: u64) {
+    let n = std.order.min(workers, b)
+    for i in 0u64 .. n {
+        let (b0, b1) = std.task.part_range(b, n, i)
+        list.push(mut parts, empty_part(s, b1 - b0))
+    }
+}
 
 /// Builds a model from a configuration and its parameters in llm.c tensor order.
 pub fn new_model(c: Config, take params: List[f32]) -> Model {
@@ -230,57 +371,61 @@ pub fn new_model(c: Config, take params: List[f32]) -> Model {
     if list.len(params) != n {
         fail("GPT-2 parameter count mismatch")
     }
-    Model(
-        config: c,
-        poffs: param_offsets(c),
+    let one = Shard(
+        index: 0,
+        count: 1,
         params: take params,
         grads: zeros(n),
         moment1: zeros(n),
         moment2: zeros(n),
-        acts: new_acts(c, 0, 0),
-        dacts: new_acts(c, 0, 0),
         pack: list.new(),
-        inputs: list.new(),
-        targets: list.new(),
+    )
+    Model(
+        config: c,
+        shape: shape_of(c, 0, 0),
+        shards: [take one],
+        weights: None,
+        parts: list.new(),
+        frozen: None,
+        workers: 1,
         batch: 0,
-        seq: 0,
         mean_loss: -1.0f32,
     )
 }
 
-/// Allocates every activation buffer for a batch shape. Later steps allocate nothing.
-pub fn prepare(mut model: Model, b: u64, t: u64) {
-    if b == 0 || t == 0 || t > model.config.max_seq_len {
+/// Fixes the batch shape and the number of workers, and allocates every buffer. With one
+/// worker the later calls allocate nothing. With more, each worker owns a range of rows of
+/// every parameter block, and up to `workers` batch slices run the passes in helper units.
+pub fn prepare(mut model: Model, b: u64, t: u64, workers: u64) {
+    if b == 0 || t == 0 || t > model.config.max_seq_len || workers == 0 {
         fail("GPT-2 batch shape out of range")
     }
     if model.batch != 0 {
-        if model.batch != b || model.seq != t {
+        if model.batch != b || model.shape.t != t || model.workers != workers {
             fail("GPT-2 batch shape changed")
         }
         return
     }
+    let s = shape_of(model.config, b, t)
     model.batch = b
-    model.seq = t
-    model.acts = new_acts(model.config, b, t)
-    model.dacts = new_acts(model.config, b, t)
-    let c = model.config.channels
-    let vp = model.config.padded_vocab_size
-    let mut most = dense_f32.panel_len(c, vp)
-    for n in [
-        dense_f32.panel_len(vp, c),
-        dense_f32.panel_len(c, 4 * c),
-        dense_f32.panel_len(4 * c, c),
-        dense_f32.panel_len(b * t, 4 * c),
-    ] {
-        most = std.order.max(most, n)
+    model.shape = s
+    model.workers = workers
+    let slices = std.order.min(workers, b)
+    let rows = (b + slices - 1) / slices * t
+    if workers == 1 {
+        model.shards[0].pack = zeros(dense_f32.panel_len(rows, 4 * s.c))
+    } else {
+        let mut one = option.unwrap(list.pop(mut model.shards))
+        let all = replace(mut one.params, list.new())
+        for w in 0u64 .. workers {
+            list.push(mut model.shards, new_shard(s, all, workers, w, rows))
+        }
+        model.weights = Some(shared.new(take all))
     }
-    model.pack = zeros(most)
-    let mut ins: List[u32] = list.with_capacity(b * t)
-    list.fill(mut ins, b * t, 0u32)
-    model.inputs = take ins
-    let mut tgs: List[u32] = list.with_capacity(b * t)
-    list.fill(mut tgs, b * t, 0u32)
-    model.targets = take tgs
+    split_parts(mut model.parts, s, b, workers)
+    for i in 0u64 .. list.len(model.parts) {
+        fill_part(mut model.parts[i], s)
+    }
 }
 
 pub fn config(model: Model) -> Config {
@@ -291,656 +436,163 @@ pub fn mean_loss(model: Model) -> f32 {
     model.mean_loss
 }
 
-pub fn parameters(model: Model) -> View[List[f32]] in model {
-    model.params
-}
-
-pub fn gradients(model: Model) -> View[List[f32]] in model {
-    model.grads
-}
-
-pub fn first_moments(model: Model) -> View[List[f32]] in model {
-    model.moment1
-}
-
-pub fn second_moments(model: Model) -> View[List[f32]] in model {
-    model.moment2
-}
-
-pub fn logits(model: Model) -> View[List[f32]] in model {
-    model.acts.logits
-}
-
-pub fn probabilities(model: Model) -> View[List[f32]] in model {
-    model.acts.probs
-}
-
-pub fn losses(model: Model) -> View[List[f32]] in model {
-    model.acts.losses
-}
-
-/// Offset of parameter tensor `n` (llm.c order, 0 to 15) in `parameters` and `gradients`.
+/// Offset of parameter tensor `n` (llm.c order, 0 to 15) in `Parameters` and `Gradients`.
 pub fn parameter_offset(model: Model, n: u64) -> u64 {
-    model.poffs[n]
+    model.shape.po[n]
 }
 
-fn encoder_forward(
-    mut out: List[f32],
-    inputs: List[u32],
-    params: List[f32],
-    wte: u64,
-    wpe: u64,
-    b: u64,
-    t: u64,
-    c: u64,
-) {
-    for bb in 0u64 .. b {
-        for tt in 0u64 .. t {
-            let o = (bb * t + tt) * c
-            let ix: u64 = int.widen(inputs[bb * t + tt])
-            let we = wte + ix * c
-            let pe = wpe + tt * c
-            for i in 0u64 .. c {
-                out[o + i] = params[we + i] + params[pe + i]
-            }
-        }
+fn append_part(mut out: List[f32], p: Part, s: Shape, which: Tensor) {
+    let bt = p.b * s.t
+    match which {
+        Logits => list.append(mut out, list.slice(p.acts.logits, 0, bt * s.vp)),
+        Probabilities => list.append(mut out, list.slice(p.acts.probs, 0, bt * s.vp)),
+        _ => list.append(mut out, list.slice(p.acts.losses, 0, bt)),
     }
 }
 
-fn encoder_backward(
-    mut grads: List[f32],
-    wte: u64,
-    wpe: u64,
-    dout: List[f32],
-    inputs: List[u32],
-    b: u64,
-    t: u64,
-    c: u64,
-) {
-    for bb in 0u64 .. b {
-        for tt in 0u64 .. t {
-            let d0 = (bb * t + tt) * c
-            let ix: u64 = int.widen(inputs[bb * t + tt])
-            let we = wte + ix * c
-            let pe = wpe + tt * c
-            for i in 0u64 .. c {
-                let d = dout[d0 + i]
-                grads[we + i] = grads[we + i] + d
-                grads[pe + i] = grads[pe + i] + d
-            }
-        }
+fn append_chain(mut out: List[f32], ch: Chain, s: Shape, which: Tensor) {
+    if let Cons(p, rest) = ch {
+        append_part(mut out, p, s, which)
+        append_chain(mut out, rest, s, which)
     }
 }
 
-fn layernorm_forward(
-    mut out: List[f32],
-    mut mean: List[f32],
-    mut rstd: List[f32],
-    at: u64,
-    inp: List[f32],
-    inp_at: u64,
-    params: List[f32],
-    weight: u64,
-    bias: u64,
-    rows: u64,
-    c: u64,
-) {
-    let eps = 1e-5f32
-    let cf: f32 = float.from_int(c)
-    for r in 0u64 .. rows {
-        let x = inp_at + r * c
-        let mut m = 0.0f32
-        for i in 0u64 .. c {
-            m = m + inp[x + i]
-        }
-        m = m / cf
-        let mut v = 0.0f32
-        for i in 0u64 .. c {
-            let xshift = inp[x + i] - m
-            v = v + xshift * xshift
-        }
-        v = v / cf
-        let s = 1.0f32 / float.sqrt(v + eps)
-        let o = (at + r) * c
-        for i in 0u64 .. c {
-            let n = s * (inp[x + i] - m)
-            out[o + i] = n * params[weight + i] + params[bias + i]
-        }
-        mean[at + r] = m
-        rstd[at + r] = s
-    }
-}
-
-fn layernorm_backward(
-    mut dinp: List[f32],
-    dinp_at: u64,
-    mut grads: List[f32],
-    dweight: u64,
-    dbias: u64,
-    dout: List[f32],
-    inp: List[f32],
-    inp_at: u64,
-    mean: List[f32],
-    rstd: List[f32],
-    at: u64,
-    params: List[f32],
-    weight: u64,
-    rows: u64,
-    c: u64,
-) {
-    let cf: f32 = float.from_int(c)
-    for r in 0u64 .. rows {
-        let dy = (at + r) * c
-        let x = inp_at + r * c
-        let dx = dinp_at + r * c
-        let mean_bt = mean[at + r]
-        let rstd_bt = rstd[at + r]
-        let mut dnorm_mean = 0.0f32
-        let mut dnorm_norm_mean = 0.0f32
-        for i in 0u64 .. c {
-            let norm_bti = (inp[x + i] - mean_bt) * rstd_bt
-            let dnorm_i = params[weight + i] * dout[dy + i]
-            dnorm_mean = dnorm_mean + dnorm_i
-            dnorm_norm_mean = dnorm_norm_mean + dnorm_i * norm_bti
-        }
-        dnorm_mean = dnorm_mean / cf
-        dnorm_norm_mean = dnorm_norm_mean / cf
-        for i in 0u64 .. c {
-            let norm_bti = (inp[x + i] - mean_bt) * rstd_bt
-            let g = dout[dy + i]
-            let dnorm_i = params[weight + i] * g
-            grads[dbias + i] = grads[dbias + i] + g
-            grads[dweight + i] = grads[dweight + i] + norm_bti * g
-            let mut dval = 0.0f32
-            dval = dval + dnorm_i
-            dval = dval - dnorm_mean
-            dval = dval - norm_bti * dnorm_norm_mean
-            dval = dval * rstd_bt
-            dinp[dx + i] = dinp[dx + i] + dval
-        }
-    }
-}
-
-fn matmul_forward(
-    mut out: List[f32],
-    out_at: u64,
-    inp: List[f32],
-    inp_at: u64,
-    params: List[f32],
-    weight: u64,
-    bias: u64,
-    rows: u64,
-    c: u64,
-    oc: u64,
-    mut pack: List[f32],
-) {
-    dense_f32.broadcast_rows(mut out, out_at, params, bias, rows, oc)
-    dense_f32.accumulate_transposed_into(
-        mut out,
-        out_at,
-        inp,
-        inp_at,
-        params,
-        weight,
-        rows,
-        oc,
-        c,
-        mut pack,
-    )
-}
-
-fn matmul_backward(
-    mut dinp: List[f32],
-    dinp_at: u64,
-    mut grads: List[f32],
-    dweight: u64,
-    dbias: Option[u64],
-    dout: List[f32],
-    dout_at: u64,
-    inp: List[f32],
-    inp_at: u64,
-    params: List[f32],
-    weight: u64,
-    rows: u64,
-    c: u64,
-    oc: u64,
-    mut pack: List[f32],
-) {
-    dense_f32.accumulate_into(
-        mut dinp,
-        dinp_at,
-        dout,
-        dout_at,
-        params,
-        weight,
-        rows,
-        c,
-        oc,
-        mut pack,
-    )
-    dense_f32.accumulate_transposed_a_into(
-        mut grads,
-        dweight,
-        dout,
-        dout_at,
-        inp,
-        inp_at,
-        oc,
-        c,
-        rows,
-        mut pack,
-    )
-    if let Some(at) = dbias {
-        dense_f32.accumulate_column_sums(mut grads, at, dout, dout_at, rows, oc)
-    }
-}
-
-fn attention_forward(
-    mut out: List[f32],
-    mut preatt: List[f32],
-    mut att: List[f32],
-    layer: u64,
-    inp: List[f32],
-    b: u64,
-    t: u64,
-    c: u64,
-    nh: u64,
-) {
-    let c3 = c * 3
-    let hs = c / nh
-    let hsf: f32 = float.from_int(hs)
-    let scale: f32 = float.narrow(1.0 / float.widen(float.sqrt(hsf)))
-    let qkv0 = layer * b * t * c3
-    let out0 = layer * b * t * c
-    let att0 = layer * b * nh * t * t
-    for bb in 0u64 .. b {
-        for tt in 0u64 .. t {
-            for h in 0u64 .. nh {
-                let q = qkv0 + bb * t * c3 + tt * c3 + h * hs
-                let a = att0 + bb * nh * t * t + h * t * t + tt * t
-                let mut maxval = -10000.0f32
-                for t2 in 0u64 .. tt + 1 {
-                    let k = qkv0 + bb * t * c3 + t2 * c3 + h * hs + c
-                    let mut val = 0.0f32
-                    for i in 0u64 .. hs {
-                        val = val + inp[q + i] * inp[k + i]
-                    }
-                    val = val * scale
-                    if float.gt(val, maxval) {
-                        maxval = val
-                    }
-                    preatt[a + t2] = val
-                }
-                let mut expsum = 0.0f32
-                for t2 in 0u64 .. tt + 1 {
-                    let expv = elementary_f32.exp(preatt[a + t2] - maxval)
-                    expsum = expsum + expv
-                    att[a + t2] = expv
-                }
-                let expsum_inv = if float.eq(expsum, 0.0f32) {
-                    0.0f32
-                } else {
-                    1.0f32 / expsum
-                }
-                for t2 in 0u64 .. t {
-                    if t2 <= tt {
-                        att[a + t2] = att[a + t2] * expsum_inv
-                    } else {
-                        att[a + t2] = 0.0f32
-                    }
-                }
-                let o = out0 + bb * t * c + tt * c + h * hs
-                for i in 0u64 .. hs {
-                    out[o + i] = 0.0f32
-                }
-                for t2 in 0u64 .. tt + 1 {
-                    let v = qkv0 + bb * t * c3 + t2 * c3 + h * hs + c * 2
-                    let w = att[a + t2]
-                    for i in 0u64 .. hs {
-                        out[o + i] = out[o + i] + w * inp[v + i]
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn attention_backward(
-    mut dinp: List[f32],
-    mut dpreatt: List[f32],
-    mut datt: List[f32],
-    layer: u64,
-    dout: List[f32],
-    inp: List[f32],
-    att: List[f32],
-    b: u64,
-    t: u64,
-    c: u64,
-    nh: u64,
-) {
-    let c3 = c * 3
-    let hs = c / nh
-    let hsf: f32 = float.from_int(hs)
-    let scale = 1.0f32 / float.sqrt(hsf)
-    let qkv0 = layer * b * t * c3
-    let out0 = layer * b * t * c
-    let att0 = layer * b * nh * t * t
-    for bb in 0u64 .. b {
-        for tt in 0u64 .. t {
-            for h in 0u64 .. nh {
-                let a = att0 + bb * nh * t * t + h * t * t + tt * t
-                let q = qkv0 + bb * t * c3 + tt * c3 + h * hs
-                let dy = out0 + bb * t * c + tt * c + h * hs
-                for t2 in 0u64 .. tt + 1 {
-                    let v = qkv0 + bb * t * c3 + t2 * c3 + h * hs + c * 2
-                    for i in 0u64 .. hs {
-                        datt[a + t2] = datt[a + t2] + inp[v + i] * dout[dy + i]
-                        dinp[v + i] = dinp[v + i] + att[a + t2] * dout[dy + i]
-                    }
-                }
-                for t2 in 0u64 .. tt + 1 {
-                    for t3 in 0u64 .. tt + 1 {
-                        let indicator = if t2 == t3 {
-                            1.0f32
-                        } else {
-                            0.0f32
-                        }
-                        let local_derivative = att[a + t2] * (indicator - att[a + t3])
-                        dpreatt[a + t3] = dpreatt[a + t3] + local_derivative * datt[a + t2]
-                    }
-                }
-                for t2 in 0u64 .. tt + 1 {
-                    let k = qkv0 + bb * t * c3 + t2 * c3 + h * hs + c
-                    for i in 0u64 .. hs {
-                        dinp[q + i] = dinp[q + i] + inp[k + i] * dpreatt[a + t2] * scale
-                        dinp[k + i] = dinp[k + i] + inp[q + i] * dpreatt[a + t2] * scale
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn gelu_scaling() -> f32 {
-    float.sqrt(float.narrow(2.0 / std.float.PI))
-}
-
-fn gelu_forward(mut out: List[f32], inp: List[f32], at: u64, n: u64) {
-    let s = gelu_scaling()
-    for i in at .. at + n {
-        let x = inp[i]
-        let cube = 0.044715f32 * x * x * x
-        out[i] = 0.5f32 * x * (1.0f32 + std.float.tanh_f32(s * (x + cube)))
-    }
-}
-
-fn gelu_backward(mut dinp: List[f32], inp: List[f32], dout: List[f32], at: u64, n: u64) {
-    let s = gelu_scaling()
-    let k = 3.0f32 * 0.044715f32
-    for i in at .. at + n {
-        let x = inp[i]
-        let cube = 0.044715f32 * x * x * x
-        let tanh_arg = s * (x + cube)
-        let tanh_out = std.float.tanh_f32(tanh_arg)
-        let cosh_out = std.float.cosh_f32(tanh_arg)
-        let sech_out = 1.0f32 / (cosh_out * cosh_out)
-        let local_grad = 0.5f32 * (1.0f32 + tanh_out)
-            + x * 0.5f32 * sech_out * s * (1.0f32 + k * x * x)
-        dinp[i] = dinp[i] + local_grad * dout[i]
-    }
-}
-
-fn residual_forward(
-    mut out: List[f32],
-    out_at: u64,
-    a: List[f32],
-    a_at: u64,
-    b: List[f32],
-    b_at: u64,
-    n: u64,
-) {
-    for i in 0u64 .. n {
-        out[out_at + i] = a[a_at + i] + b[b_at + i]
-    }
-}
-
-fn residual_backward(
-    mut da: List[f32],
-    da_at: u64,
-    mut db: List[f32],
-    db_at: u64,
-    dout: List[f32],
-    dout_at: u64,
-    n: u64,
-) {
-    for i in 0u64 .. n {
-        let d = dout[dout_at + i]
-        da[da_at + i] = da[da_at + i] + d
-        db[db_at + i] = db[db_at + i] + d
-    }
-}
-
-fn crossentropy_softmax_backward(
-    mut dlogits: List[f32],
-    dlosses: List[f32],
-    probs: List[f32],
-    targets: List[u32],
-    rows: u64,
-    v: u64,
-    vp: u64,
-) {
-    for r in 0u64 .. rows {
-        let dl = r * vp
-        let dloss = dlosses[r]
-        let ix: u64 = int.widen(targets[r])
-        for i in 0u64 .. v {
-            let indicator = if i == ix {
-                1.0f32
+/// Replaces `out` with a tensor in llm.c's layout: parameters, gradients and moments in
+/// parameter order, and logits, probabilities and losses for every row of the last batch.
+pub fn read(model: Model, which: Tensor, mut out: List[f32]) {
+    list.clear(mut out)
+    match which {
+        Logits | Probabilities | Losses => {
+            if let Some(ch) = model.frozen {
+                append_chain(mut out, ch, model.shape, which)
             } else {
-                0.0f32
+                for p in model.parts {
+                    append_part(mut out, p, model.shape, which)
+                }
             }
-            dlogits[dl + i] = dlogits[dl + i] + (probs[dl + i] - indicator) * dloss
-        }
+        },
+        _ => gather(mut out, model.shape, model.shards, which),
     }
 }
 
-fn layer_forward(
-    mut a: Acts,
-    mut pack: List[f32],
-    params: List[f32],
-    po: List[u64],
-    layer: u64,
-    b: u64,
-    t: u64,
-    c: u64,
-    nh: u64,
-) {
-    let bt = b * t
-    let lc = layer * bt * c
-    if layer == 0 {
-        layernorm_forward(
-            mut a.ln1,
-            mut a.ln1_mean,
-            mut a.ln1_rstd,
-            layer * bt,
-            a.encoded,
-            0,
-            params,
-            po[2] + layer * c,
-            po[3] + layer * c,
-            bt,
-            c,
-        )
-    } else {
-        layernorm_forward(
-            mut a.ln1,
-            mut a.ln1_mean,
-            mut a.ln1_rstd,
-            layer * bt,
-            a.residual3,
-            lc - bt * c,
-            params,
-            po[2] + layer * c,
-            po[3] + layer * c,
-            bt,
-            c,
-        )
+fn forward_unit(take w: Shared[List[f32]], take p: Part, s: Shape, with_targets: bool) -> Part {
+    let mut out = take p
+    fill_part(mut out, s)
+    forward_part(mut out, w, s, with_targets)
+    take out
+}
+
+fn backward_unit(take w: Shared[List[f32]], take p: Part, s: Shape) -> Part {
+    let mut out = take p
+    backward_part(mut out, w, s)
+    take out
+}
+
+fn share_weights(model: Model) -> Shared[List[f32]] {
+    match model.weights {
+        Some(w) => shared.share(w),
+        None => fail("GPT-2 weights are not shared"),
     }
-    matmul_forward(
-        mut a.qkv,
-        lc * 3,
-        a.ln1,
-        lc,
-        params,
-        po[4] + layer * 3 * c * c,
-        po[5] + layer * 3 * c,
-        bt,
-        c,
-        3 * c,
-        mut pack,
-    )
-    attention_forward(mut a.atty, mut a.preatt, mut a.att, layer, a.qkv, b, t, c, nh)
-    matmul_forward(
-        mut a.attproj,
-        lc,
-        a.atty,
-        lc,
-        params,
-        po[6] + layer * c * c,
-        po[7] + layer * c,
-        bt,
-        c,
-        c,
-        mut pack,
-    )
-    if layer == 0 {
-        residual_forward(mut a.residual2, lc, a.encoded, 0, a.attproj, lc, bt * c)
-    } else {
-        residual_forward(mut a.residual2, lc, a.residual3, lc - bt * c, a.attproj, lc, bt * c)
+}
+
+fn run_parts(tasks: Tasks, take w: Shared[List[f32]], mut parts: List[Part], s: Shape, forward: bool, with_targets: bool) waits {
+    let mut taken = replace(mut parts, list.new())
+    list.reverse(mut taken)
+    let mut jobs: List[Task[Part]] = list.with_capacity(list.len(taken))
+    while let Some(take p) = list.pop(mut taken) {
+        let n = part_bytes(s, p.b)
+        if forward {
+            list.push(mut jobs, task.spawn_unit(tasks, bytes n, shared.share(w), take p, s, with_targets, forward_unit))
+        } else {
+            list.push(mut jobs, task.spawn_unit(tasks, bytes n, shared.share(w), take p, s, backward_unit))
+        }
     }
-    layernorm_forward(
-        mut a.ln2,
-        mut a.ln2_mean,
-        mut a.ln2_rstd,
-        layer * bt,
-        a.residual2,
-        lc,
-        params,
-        po[8] + layer * c,
-        po[9] + layer * c,
-        bt,
-        c,
-    )
-    matmul_forward(
-        mut a.fch,
-        lc * 4,
-        a.ln2,
-        lc,
-        params,
-        po[10] + layer * 4 * c * c,
-        po[11] + layer * 4 * c,
-        bt,
-        c,
-        4 * c,
-        mut pack,
-    )
-    gelu_forward(mut a.fch_gelu, a.fch, lc * 4, bt * 4 * c)
-    matmul_forward(
-        mut a.fcproj,
-        lc,
-        a.fch_gelu,
-        lc * 4,
-        params,
-        po[12] + layer * 4 * c * c,
-        po[13] + layer * c,
-        bt,
-        4 * c,
-        c,
-        mut pack,
-    )
-    residual_forward(mut a.residual3, lc, a.residual2, lc, a.fcproj, lc, bt * c)
+    list.reverse(mut jobs)
+    while let Some(take j) = list.pop(mut jobs) {
+        list.push(mut parts, std.task.value(take j))
+    }
+}
+
+fn freeze(take parts: List[Part]) -> Shared[Chain] {
+    let mut rest = take parts
+    let mut ch = shared.new(Nil)
+    while let Some(take p) = list.pop(mut rest) {
+        ch = shared.new(Cons(shared.new(take p), take ch))
+    }
+    take ch
+}
+
+fn run_shards(tasks: Tasks, mut shards: List[Shard], ch: Option[Shared[Chain]], s: Shape, opt: Adam, c1: f32, c2: f32) waits {
+    let mut taken = replace(mut shards, list.new())
+    list.reverse(mut taken)
+    let mut jobs: List[Task[Shard]] = list.with_capacity(list.len(taken))
+    while let Some(take sh) = list.pop(mut taken) {
+        let n = shard_bytes(sh)
+        if let Some(c) = ch {
+            list.push(mut jobs, task.spawn_unit(tasks, bytes n, shared.share(c), take sh, s, grads_unit))
+        } else {
+            list.push(mut jobs, task.spawn_unit(tasks, bytes n, take sh, opt, c1, c2, adamw_unit))
+        }
+    }
+    list.reverse(mut jobs)
+    while let Some(take j) = list.pop(mut jobs) {
+        list.push(mut shards, std.task.value(take j))
+    }
 }
 
 /// Runs the forward pass. An empty `targets` skips the loss, leaving mean_loss at -1.
-pub fn forward(mut model: Model, inputs: List[u32], targets: List[u32]) -> f32 {
-    let b = model.batch
-    let t = model.seq
-    let bt = b * t
+pub fn forward(mut model: Model, tasks: Tasks, inputs: List[u32], targets: List[u32]) -> f32 waits {
+    let s = model.shape
+    let t = s.t
+    let bt = s.bt
     let with_targets = list.len(targets) != 0
-    if b == 0 || list.len(inputs) != bt || (with_targets && list.len(targets) != bt) {
+    if model.batch == 0 || list.len(inputs) != bt || (with_targets && list.len(targets) != bt) {
         fail("GPT-2 input shape mismatch")
     }
-    let cfg = model.config
     for i in 0u64 .. bt {
         let x: u64 = int.widen(inputs[i])
-        if x >= cfg.vocab_size {
+        if x >= s.v {
             fail("GPT-2 input token out of range")
         }
-        model.inputs[i] = inputs[i]
         if with_targets {
             let y: u64 = int.widen(targets[i])
-            if y >= cfg.vocab_size {
+            if y >= s.v {
                 fail("GPT-2 target token out of range")
             }
-            model.targets[i] = targets[i]
         }
     }
-    let c = cfg.channels
-    let l = cfg.num_layers
-    let v = cfg.vocab_size
-    let vp = cfg.padded_vocab_size
-    let po = view model.poffs
-    encoder_forward(mut model.acts.encoded, model.inputs, model.params, po[0], po[1], b, t, c)
-    for layer in 0u64 .. l {
-        layer_forward(
-            mut model.acts,
-            mut model.pack,
-            model.params,
-            po,
-            layer,
-            b,
-            t,
-            c,
-            cfg.num_heads,
-        )
+    if option.is_some(model.frozen) {
+        model.frozen = None
+        split_parts(mut model.parts, s, model.batch, model.workers)
     }
-    layernorm_forward(
-        mut model.acts.lnf,
-        mut model.acts.lnf_mean,
-        mut model.acts.lnf_rstd,
-        0,
-        model.acts.residual3,
-        (l - 1) * bt * c,
-        model.params,
-        po[14],
-        po[15],
-        bt,
-        c,
-    )
-    list.fill_slice(mut model.acts.logits, 0, bt * vp, 0.0f32)
-    dense_f32.accumulate_transposed_into(
-        mut model.acts.logits,
-        0,
-        model.acts.lnf,
-        0,
-        model.params,
-        po[0],
-        bt,
-        vp,
-        c,
-        mut model.pack,
-    )
-    dense_f32.softmax_rows_into(mut model.acts.probs, 0, model.acts.logits, 0, bt, vp, v)
+    let mut row = 0u64
+    for k in 0u64 .. list.len(model.parts) {
+        let n = model.parts[k].b * t
+        list.copy_from_slice(mut model.parts[k].inputs, 0, list.slice(inputs, row, row + n))
+        if with_targets {
+            list.copy_from_slice(mut model.parts[k].targets, 0, list.slice(targets, row, row + n))
+        }
+        row += n
+    }
+    if list.len(model.parts) == 1 {
+        fill_part(mut model.parts[0], s)
+        match model.weights {
+            Some(w) => forward_part(mut model.parts[0], w, s, with_targets),
+            None => forward_part(mut model.parts[0], model.shards[0].params, s, with_targets),
+        }
+    } else {
+        let w = share_weights(model)
+        run_parts(tasks, take w, mut model.parts, s, true, with_targets)
+    }
     if !with_targets {
         model.mean_loss = -1.0f32
         return model.mean_loss
     }
     let mut total = 0.0f32
-    for i in 0u64 .. bt {
-        let ix: u64 = int.widen(model.targets[i])
-        let loss = -elementary_f32.ln(model.acts.probs[i * vp + ix])
-        model.acts.losses[i] = loss
-        total = total + loss
+    for p in model.parts {
+        for i in 0u64 .. p.b * t {
+            total = total + p.acts.losses[i]
+        }
     }
     let btf: f32 = float.from_int(bt)
     model.mean_loss = total / btf
@@ -949,256 +601,56 @@ pub fn forward(mut model: Model, inputs: List[u32], targets: List[u32]) -> f32 {
 
 /// Zeroes the parameter and activation gradients.
 pub fn zero_grad(mut model: Model) {
-    clear(mut model.grads)
-    clear_acts(mut model.dacts)
-}
-
-fn layer_backward(
-    mut d: Acts,
-    mut grads: List[f32],
-    mut pack: List[f32],
-    a: Acts,
-    params: List[f32],
-    po: List[u64],
-    layer: u64,
-    b: u64,
-    t: u64,
-    c: u64,
-    nh: u64,
-) {
-    let bt = b * t
-    let lc = layer * bt * c
-    residual_backward(mut d.residual2, lc, mut d.fcproj, lc, d.residual3, lc, bt * c)
-    matmul_backward(
-        mut d.fch_gelu,
-        lc * 4,
-        mut grads,
-        po[12] + layer * 4 * c * c,
-        Some(po[13] + layer * c),
-        d.fcproj,
-        lc,
-        a.fch_gelu,
-        lc * 4,
-        params,
-        po[12] + layer * 4 * c * c,
-        bt,
-        4 * c,
-        c,
-        mut pack,
-    )
-    gelu_backward(mut d.fch, a.fch, d.fch_gelu, lc * 4, bt * 4 * c)
-    matmul_backward(
-        mut d.ln2,
-        lc,
-        mut grads,
-        po[10] + layer * 4 * c * c,
-        Some(po[11] + layer * 4 * c),
-        d.fch,
-        lc * 4,
-        a.ln2,
-        lc,
-        params,
-        po[10] + layer * 4 * c * c,
-        bt,
-        c,
-        4 * c,
-        mut pack,
-    )
-    layernorm_backward(
-        mut d.residual2,
-        lc,
-        mut grads,
-        po[8] + layer * c,
-        po[9] + layer * c,
-        d.ln2,
-        a.residual2,
-        lc,
-        a.ln2_mean,
-        a.ln2_rstd,
-        layer * bt,
-        params,
-        po[8] + layer * c,
-        bt,
-        c,
-    )
-    if layer == 0 {
-        residual_backward(mut d.encoded, 0, mut d.attproj, lc, d.residual2, lc, bt * c)
-    } else {
-        residual_backward(mut d.residual3, lc - bt * c, mut d.attproj, lc, d.residual2, lc, bt * c)
+    for w in 0u64 .. list.len(model.shards) {
+        clear(mut model.shards[w].grads)
     }
-    matmul_backward(
-        mut d.atty,
-        lc,
-        mut grads,
-        po[6] + layer * c * c,
-        Some(po[7] + layer * c),
-        d.attproj,
-        lc,
-        a.atty,
-        lc,
-        params,
-        po[6] + layer * c * c,
-        bt,
-        c,
-        c,
-        mut pack,
-    )
-    attention_backward(mut d.qkv, mut d.preatt, mut d.att, layer, d.atty, a.qkv, a.att, b, t, c, nh)
-    matmul_backward(
-        mut d.ln1,
-        lc,
-        mut grads,
-        po[4] + layer * 3 * c * c,
-        Some(po[5] + layer * 3 * c),
-        d.qkv,
-        lc * 3,
-        a.ln1,
-        lc,
-        params,
-        po[4] + layer * 3 * c * c,
-        bt,
-        c,
-        3 * c,
-        mut pack,
-    )
-    if layer == 0 {
-        layernorm_backward(
-            mut d.encoded,
-            0,
-            mut grads,
-            po[2] + layer * c,
-            po[3] + layer * c,
-            d.ln1,
-            a.encoded,
-            0,
-            a.ln1_mean,
-            a.ln1_rstd,
-            layer * bt,
-            params,
-            po[2] + layer * c,
-            bt,
-            c,
-        )
-    } else {
-        layernorm_backward(
-            mut d.residual3,
-            lc - bt * c,
-            mut grads,
-            po[2] + layer * c,
-            po[3] + layer * c,
-            d.ln1,
-            a.residual3,
-            lc - bt * c,
-            a.ln1_mean,
-            a.ln1_rstd,
-            layer * bt,
-            params,
-            po[2] + layer * c,
-            bt,
-            c,
-        )
+    for k in 0u64 .. list.len(model.parts) {
+        if !model.parts[k].clean {
+            clear_acts(mut model.parts[k].dacts)
+            model.parts[k].clean = true
+        }
     }
 }
 
 /// Accumulates gradients of the mean loss from the last forward pass with targets.
-pub fn backward(mut model: Model) {
-    if float.eq(model.mean_loss, -1.0f32) {
+pub fn backward(mut model: Model, tasks: Tasks) waits {
+    if float.eq(model.mean_loss, -1.0f32) || list.len(model.parts) == 0 {
         fail("GPT-2 backward needs a forward pass with targets")
     }
-    let cfg = model.config
-    let b = model.batch
-    let t = model.seq
-    let bt = b * t
-    let c = cfg.channels
-    let l = cfg.num_layers
-    let vp = cfg.padded_vocab_size
-    let po = view model.poffs
-    let btf: f32 = float.from_int(bt)
-    let dloss_mean = 1.0f32 / btf
-    list.fill_slice(mut model.dacts.losses, 0, bt, dloss_mean)
-    crossentropy_softmax_backward(
-        mut model.dacts.logits,
-        model.dacts.losses,
-        model.acts.probs,
-        model.targets,
-        bt,
-        cfg.vocab_size,
-        vp,
-    )
-    matmul_backward(
-        mut model.dacts.lnf,
-        0,
-        mut model.grads,
-        po[0],
-        None,
-        model.dacts.logits,
-        0,
-        model.acts.lnf,
-        0,
-        model.params,
-        po[0],
-        bt,
-        c,
-        vp,
-        mut model.pack,
-    )
-    let last = (l - 1) * bt * c
-    layernorm_backward(
-        mut model.dacts.residual3,
-        last,
-        mut model.grads,
-        po[14],
-        po[15],
-        model.dacts.lnf,
-        model.acts.residual3,
-        last,
-        model.acts.lnf_mean,
-        model.acts.lnf_rstd,
-        0,
-        model.params,
-        po[14],
-        bt,
-        c,
-    )
-    let mut layer = l
-    while layer > 0 {
-        layer -= 1
-        layer_backward(
-            mut model.dacts,
-            mut model.grads,
-            mut model.pack,
-            model.acts,
-            model.params,
-            po,
-            layer,
-            b,
-            t,
-            c,
-            cfg.num_heads,
-        )
+    let s = model.shape
+    if list.len(model.parts) == 1 {
+        match model.weights {
+            Some(w) => backward_part(mut model.parts[0], w, s),
+            None => backward_part(mut model.parts[0], model.shards[0].params, s),
+        }
+    } else {
+        let w = share_weights(model)
+        run_parts(tasks, take w, mut model.parts, s, false, false)
     }
-    encoder_backward(mut model.grads, po[0], po[1], model.dacts.encoded, model.inputs, b, t, c)
+    if list.len(model.shards) == 1 {
+        list_grads(mut model.shards[0], model.parts, s)
+        return
+    }
+    let ch = freeze(replace(mut model.parts, list.new()))
+    run_shards(tasks, mut model.shards, Some(shared.share(ch)), s, unused_adam(), 1.0f32, 1.0f32)
+    model.frozen = Some(take ch)
+}
+
+fn unused_adam() -> Adam {
+    Adam(learning_rate: 0.0f32, beta1: 0.0f32, beta2: 0.0f32, eps: 0.0f32, weight_decay: 0.0f32)
 }
 
 /// Applies one AdamW step with bias correction for step `step` (counted from 1).
-pub fn update(mut model: Model, opt: Adam, step: u32) {
+pub fn update(mut model: Model, tasks: Tasks, opt: Adam, step: u32) waits {
     let tf: f32 = float.from_int(step)
     let c1 = 1.0f32 - std.float.pow_f32(opt.beta1, tf)
     let c2 = 1.0f32 - std.float.pow_f32(opt.beta2, tf)
-    let one_minus_b1 = 1.0f32 - opt.beta1
-    let one_minus_b2 = 1.0f32 - opt.beta2
-    for i in 0u64 .. list.len(model.params) {
-        let param = model.params[i]
-        let grad = model.grads[i]
-        let m = opt.beta1 * model.moment1[i] + one_minus_b1 * grad
-        let v = opt.beta2 * model.moment2[i] + one_minus_b2 * grad * grad
-        let m_hat = m / c1
-        let v_hat = v / c2
-        model.moment1[i] = m
-        model.moment2[i] = v
-        model.params[
-            i
-        ] = param -
-            opt.learning_rate * (m_hat / (float.sqrt(v_hat) + opt.eps) + opt.weight_decay * param)
+    if list.len(model.shards) == 1 {
+        adamw(mut model.shards[0], opt, c1, c2)
+        return
     }
+    run_shards(tasks, mut model.shards, None, model.shape, opt, c1, c2)
+    let mut all: List[f32] = list.with_capacity_aligned(model.shape.po[16], 64)
+    gather(mut all, model.shape, model.shards, Parameters)
+    model.weights = Some(shared.new(take all))
 }

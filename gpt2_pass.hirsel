@@ -1,0 +1,640 @@
+//! One batch slice of the GPT-2 pass: the forward pass and the backward pass through the
+//! activations. Every loop keeps the order of the matching loop in train_gpt2.c.
+
+fn encoder_forward(
+    mut out: List[f32],
+    inputs: List[u32],
+    params: List[f32],
+    wte: u64,
+    wpe: u64,
+    b: u64,
+    t: u64,
+    c: u64,
+) {
+    for bb in 0u64 .. b {
+        for tt in 0u64 .. t {
+            let o = (bb * t + tt) * c
+            let ix: u64 = int.widen(inputs[bb * t + tt])
+            let we = wte + ix * c
+            let pe = wpe + tt * c
+            for i in 0u64 .. c {
+                out[o + i] = params[we + i] + params[pe + i]
+            }
+        }
+    }
+}
+
+fn layernorm_forward(
+    mut out: List[f32],
+    mut mean: List[f32],
+    mut rstd: List[f32],
+    at: u64,
+    inp: List[f32],
+    inp_at: u64,
+    params: List[f32],
+    weight: u64,
+    bias: u64,
+    rows: u64,
+    c: u64,
+) {
+    let eps = 1e-5f32
+    let cf: f32 = float.from_int(c)
+    for r in 0u64 .. rows {
+        let x = inp_at + r * c
+        let mut m = 0.0f32
+        for i in 0u64 .. c {
+            m = m + inp[x + i]
+        }
+        m = m / cf
+        let mut v = 0.0f32
+        for i in 0u64 .. c {
+            let xshift = inp[x + i] - m
+            v = v + xshift * xshift
+        }
+        v = v / cf
+        let s = 1.0f32 / float.sqrt(v + eps)
+        let o = (at + r) * c
+        for i in 0u64 .. c {
+            let n = s * (inp[x + i] - m)
+            out[o + i] = n * params[weight + i] + params[bias + i]
+        }
+        mean[at + r] = m
+        rstd[at + r] = s
+    }
+}
+
+fn matmul_forward(
+    mut out: List[f32],
+    out_at: u64,
+    inp: List[f32],
+    inp_at: u64,
+    params: List[f32],
+    weight: u64,
+    bias: u64,
+    rows: u64,
+    c: u64,
+    oc: u64,
+    mut pack: List[f32],
+) {
+    dense_f32.broadcast_rows(mut out, out_at, params, bias, rows, oc)
+    dense_f32.accumulate_transposed_into(
+        mut out,
+        out_at,
+        inp,
+        inp_at,
+        params,
+        weight,
+        rows,
+        oc,
+        c,
+        mut pack,
+    )
+}
+
+fn attention_forward(
+    mut out: List[f32],
+    mut preatt: List[f32],
+    mut att: List[f32],
+    layer: u64,
+    inp: List[f32],
+    b: u64,
+    t: u64,
+    c: u64,
+    nh: u64,
+) {
+    let c3 = c * 3
+    let hs = c / nh
+    let hsf: f32 = float.from_int(hs)
+    let scale: f32 = float.narrow(1.0 / float.widen(float.sqrt(hsf)))
+    let qkv0 = layer * b * t * c3
+    let out0 = layer * b * t * c
+    let att0 = layer * b * nh * t * t
+    for bb in 0u64 .. b {
+        for tt in 0u64 .. t {
+            for h in 0u64 .. nh {
+                let q = qkv0 + bb * t * c3 + tt * c3 + h * hs
+                let a = att0 + bb * nh * t * t + h * t * t + tt * t
+                let mut maxval = -10000.0f32
+                for t2 in 0u64 .. tt + 1 {
+                    let k = qkv0 + bb * t * c3 + t2 * c3 + h * hs + c
+                    let mut val = 0.0f32
+                    for i in 0u64 .. hs {
+                        val = val + inp[q + i] * inp[k + i]
+                    }
+                    val = val * scale
+                    if float.gt(val, maxval) {
+                        maxval = val
+                    }
+                    preatt[a + t2] = val
+                }
+                let mut expsum = 0.0f32
+                for t2 in 0u64 .. tt + 1 {
+                    let expv = elementary_f32.exp(preatt[a + t2] - maxval)
+                    expsum = expsum + expv
+                    att[a + t2] = expv
+                }
+                let expsum_inv = if float.eq(expsum, 0.0f32) {
+                    0.0f32
+                } else {
+                    1.0f32 / expsum
+                }
+                for t2 in 0u64 .. t {
+                    if t2 <= tt {
+                        att[a + t2] = att[a + t2] * expsum_inv
+                    } else {
+                        att[a + t2] = 0.0f32
+                    }
+                }
+                let o = out0 + bb * t * c + tt * c + h * hs
+                for i in 0u64 .. hs {
+                    out[o + i] = 0.0f32
+                }
+                for t2 in 0u64 .. tt + 1 {
+                    let v = qkv0 + bb * t * c3 + t2 * c3 + h * hs + c * 2
+                    let w = att[a + t2]
+                    for i in 0u64 .. hs {
+                        out[o + i] = out[o + i] + w * inp[v + i]
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn attention_backward(
+    mut dinp: List[f32],
+    mut dpreatt: List[f32],
+    mut datt: List[f32],
+    layer: u64,
+    dout: List[f32],
+    inp: List[f32],
+    att: List[f32],
+    b: u64,
+    t: u64,
+    c: u64,
+    nh: u64,
+) {
+    let c3 = c * 3
+    let hs = c / nh
+    let hsf: f32 = float.from_int(hs)
+    let scale = 1.0f32 / float.sqrt(hsf)
+    let qkv0 = layer * b * t * c3
+    let out0 = layer * b * t * c
+    let att0 = layer * b * nh * t * t
+    for bb in 0u64 .. b {
+        for tt in 0u64 .. t {
+            for h in 0u64 .. nh {
+                let a = att0 + bb * nh * t * t + h * t * t + tt * t
+                let q = qkv0 + bb * t * c3 + tt * c3 + h * hs
+                let dy = out0 + bb * t * c + tt * c + h * hs
+                for t2 in 0u64 .. tt + 1 {
+                    let v = qkv0 + bb * t * c3 + t2 * c3 + h * hs + c * 2
+                    for i in 0u64 .. hs {
+                        datt[a + t2] = datt[a + t2] + inp[v + i] * dout[dy + i]
+                        dinp[v + i] = dinp[v + i] + att[a + t2] * dout[dy + i]
+                    }
+                }
+                for t2 in 0u64 .. tt + 1 {
+                    for t3 in 0u64 .. tt + 1 {
+                        let indicator = if t2 == t3 {
+                            1.0f32
+                        } else {
+                            0.0f32
+                        }
+                        let local_derivative = att[a + t2] * (indicator - att[a + t3])
+                        dpreatt[a + t3] = dpreatt[a + t3] + local_derivative * datt[a + t2]
+                    }
+                }
+                for t2 in 0u64 .. tt + 1 {
+                    let k = qkv0 + bb * t * c3 + t2 * c3 + h * hs + c
+                    for i in 0u64 .. hs {
+                        dinp[q + i] = dinp[q + i] + inp[k + i] * dpreatt[a + t2] * scale
+                        dinp[k + i] = dinp[k + i] + inp[q + i] * dpreatt[a + t2] * scale
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn gelu_scaling() -> f32 {
+    float.sqrt(float.narrow(2.0 / std.float.PI))
+}
+
+fn gelu_forward(mut out: List[f32], inp: List[f32], at: u64, n: u64) {
+    let s = gelu_scaling()
+    for i in at .. at + n {
+        let x = inp[i]
+        let cube = 0.044715f32 * x * x * x
+        out[i] = 0.5f32 * x * (1.0f32 + std.float.tanh_f32(s * (x + cube)))
+    }
+}
+
+fn gelu_backward(mut dinp: List[f32], inp: List[f32], dout: List[f32], at: u64, n: u64) {
+    let s = gelu_scaling()
+    let k = 3.0f32 * 0.044715f32
+    for i in at .. at + n {
+        let x = inp[i]
+        let cube = 0.044715f32 * x * x * x
+        let tanh_arg = s * (x + cube)
+        let tanh_out = std.float.tanh_f32(tanh_arg)
+        let cosh_out = std.float.cosh_f32(tanh_arg)
+        let sech_out = 1.0f32 / (cosh_out * cosh_out)
+        let local_grad = 0.5f32 * (1.0f32 + tanh_out)
+            + x * 0.5f32 * sech_out * s * (1.0f32 + k * x * x)
+        dinp[i] = dinp[i] + local_grad * dout[i]
+    }
+}
+
+fn residual_forward(
+    mut out: List[f32],
+    out_at: u64,
+    a: List[f32],
+    a_at: u64,
+    b: List[f32],
+    b_at: u64,
+    n: u64,
+) {
+    for i in 0u64 .. n {
+        out[out_at + i] = a[a_at + i] + b[b_at + i]
+    }
+}
+
+fn residual_backward(
+    mut da: List[f32],
+    da_at: u64,
+    mut db: List[f32],
+    db_at: u64,
+    dout: List[f32],
+    dout_at: u64,
+    n: u64,
+) {
+    for i in 0u64 .. n {
+        let d = dout[dout_at + i]
+        da[da_at + i] = da[da_at + i] + d
+        db[db_at + i] = db[db_at + i] + d
+    }
+}
+
+fn crossentropy_softmax_backward(
+    mut dlogits: List[f32],
+    dlosses: List[f32],
+    probs: List[f32],
+    targets: List[u32],
+    rows: u64,
+    v: u64,
+    vp: u64,
+) {
+    for r in 0u64 .. rows {
+        let dl = r * vp
+        let dloss = dlosses[r]
+        let ix: u64 = int.widen(targets[r])
+        for i in 0u64 .. v {
+            let indicator = if i == ix {
+                1.0f32
+            } else {
+                0.0f32
+            }
+            dlogits[dl + i] = dlogits[dl + i] + (probs[dl + i] - indicator) * dloss
+        }
+    }
+}
+fn layernorm_backward_input(
+    mut dinp: List[f32],
+    dinp_at: u64,
+    dout: List[f32],
+    inp: List[f32],
+    inp_at: u64,
+    mean: List[f32],
+    rstd: List[f32],
+    at: u64,
+    params: List[f32],
+    weight: u64,
+    rows: u64,
+    c: u64,
+) {
+    let cf: f32 = float.from_int(c)
+    for r in 0u64 .. rows {
+        let dy = (at + r) * c
+        let x = inp_at + r * c
+        let dx = dinp_at + r * c
+        let mean_bt = mean[at + r]
+        let rstd_bt = rstd[at + r]
+        let mut dnorm_mean = 0.0f32
+        let mut dnorm_norm_mean = 0.0f32
+        for i in 0u64 .. c {
+            let norm_bti = (inp[x + i] - mean_bt) * rstd_bt
+            let dnorm_i = params[weight + i] * dout[dy + i]
+            dnorm_mean = dnorm_mean + dnorm_i
+            dnorm_norm_mean = dnorm_norm_mean + dnorm_i * norm_bti
+        }
+        dnorm_mean = dnorm_mean / cf
+        dnorm_norm_mean = dnorm_norm_mean / cf
+        for i in 0u64 .. c {
+            let norm_bti = (inp[x + i] - mean_bt) * rstd_bt
+            let dnorm_i = params[weight + i] * dout[dy + i]
+            let mut dval = 0.0f32
+            dval = dval + dnorm_i
+            dval = dval - dnorm_mean
+            dval = dval - norm_bti * dnorm_norm_mean
+            dval = dval * rstd_bt
+            dinp[dx + i] = dinp[dx + i] + dval
+        }
+    }
+}
+
+fn layer_forward(mut a: Acts, mut pack: List[f32], params: List[f32], s: Shape, layer: u64, b: u64) {
+    let t = s.t
+    let c = s.c
+    let po = s.po
+    let bt = b * t
+    let lc = layer * bt * c
+    if layer == 0 {
+        layernorm_forward(
+            mut a.ln1,
+            mut a.ln1_mean,
+            mut a.ln1_rstd,
+            layer * bt,
+            a.encoded,
+            0,
+            params,
+            po[2] + layer * c,
+            po[3] + layer * c,
+            bt,
+            c,
+        )
+    } else {
+        layernorm_forward(
+            mut a.ln1,
+            mut a.ln1_mean,
+            mut a.ln1_rstd,
+            layer * bt,
+            a.residual3,
+            lc - bt * c,
+            params,
+            po[2] + layer * c,
+            po[3] + layer * c,
+            bt,
+            c,
+        )
+    }
+    matmul_forward(
+        mut a.qkv,
+        lc * 3,
+        a.ln1,
+        lc,
+        params,
+        po[4] + layer * 3 * c * c,
+        po[5] + layer * 3 * c,
+        bt,
+        c,
+        3 * c,
+        mut pack,
+    )
+    attention_forward(mut a.atty, mut a.preatt, mut a.att, layer, a.qkv, b, t, c, s.nh)
+    matmul_forward(
+        mut a.attproj,
+        lc,
+        a.atty,
+        lc,
+        params,
+        po[6] + layer * c * c,
+        po[7] + layer * c,
+        bt,
+        c,
+        c,
+        mut pack,
+    )
+    if layer == 0 {
+        residual_forward(mut a.residual2, lc, a.encoded, 0, a.attproj, lc, bt * c)
+    } else {
+        residual_forward(mut a.residual2, lc, a.residual3, lc - bt * c, a.attproj, lc, bt * c)
+    }
+    layernorm_forward(
+        mut a.ln2,
+        mut a.ln2_mean,
+        mut a.ln2_rstd,
+        layer * bt,
+        a.residual2,
+        lc,
+        params,
+        po[8] + layer * c,
+        po[9] + layer * c,
+        bt,
+        c,
+    )
+    matmul_forward(
+        mut a.fch,
+        lc * 4,
+        a.ln2,
+        lc,
+        params,
+        po[10] + layer * 4 * c * c,
+        po[11] + layer * 4 * c,
+        bt,
+        c,
+        4 * c,
+        mut pack,
+    )
+    gelu_forward(mut a.fch_gelu, a.fch, lc * 4, bt * 4 * c)
+    matmul_forward(
+        mut a.fcproj,
+        lc,
+        a.fch_gelu,
+        lc * 4,
+        params,
+        po[12] + layer * 4 * c * c,
+        po[13] + layer * c,
+        bt,
+        4 * c,
+        c,
+        mut pack,
+    )
+    residual_forward(mut a.residual3, lc, a.residual2, lc, a.fcproj, lc, bt * c)
+}
+
+fn forward_part(mut p: Part, params: List[f32], s: Shape, with_targets: bool) {
+    let b = p.b
+    let t = s.t
+    let c = s.c
+    let bt = b * t
+    let vp = s.vp
+    encoder_forward(mut p.acts.encoded, p.inputs, params, s.po[0], s.po[1], b, t, c)
+    for layer in 0u64 .. s.l {
+        layer_forward(mut p.acts, mut p.pack, params, s, layer, b)
+    }
+    layernorm_forward(
+        mut p.acts.lnf,
+        mut p.acts.lnf_mean,
+        mut p.acts.lnf_rstd,
+        0,
+        p.acts.residual3,
+        (s.l - 1) * bt * c,
+        params,
+        s.po[14],
+        s.po[15],
+        bt,
+        c,
+    )
+    list.fill_slice(mut p.acts.logits, 0, bt * vp, 0.0f32)
+    dense_f32.accumulate_transposed_into(
+        mut p.acts.logits,
+        0,
+        p.acts.lnf,
+        0,
+        params,
+        s.po[0],
+        bt,
+        vp,
+        c,
+        mut p.pack,
+    )
+    dense_f32.softmax_rows_into(mut p.acts.probs, 0, p.acts.logits, 0, bt, vp, s.v)
+    if with_targets {
+        for i in 0u64 .. bt {
+            let ix: u64 = int.widen(p.targets[i])
+            p.acts.losses[i] = -elementary_f32.ln(p.acts.probs[i * vp + ix])
+        }
+    }
+}
+
+fn layer_backward(mut d: Acts, mut pack: List[f32], a: Acts, params: List[f32], s: Shape, layer: u64, b: u64) {
+    let t = s.t
+    let c = s.c
+    let po = s.po
+    let bt = b * t
+    let lc = layer * bt * c
+    residual_backward(mut d.residual2, lc, mut d.fcproj, lc, d.residual3, lc, bt * c)
+    dense_f32.accumulate_into(
+        mut d.fch_gelu,
+        lc * 4,
+        d.fcproj,
+        lc,
+        params,
+        po[12] + layer * 4 * c * c,
+        bt,
+        4 * c,
+        c,
+        mut pack,
+    )
+    gelu_backward(mut d.fch, a.fch, d.fch_gelu, lc * 4, bt * 4 * c)
+    dense_f32.accumulate_into(
+        mut d.ln2,
+        lc,
+        d.fch,
+        lc * 4,
+        params,
+        po[10] + layer * 4 * c * c,
+        bt,
+        c,
+        4 * c,
+        mut pack,
+    )
+    layernorm_backward_input(
+        mut d.residual2,
+        lc,
+        d.ln2,
+        a.residual2,
+        lc,
+        a.ln2_mean,
+        a.ln2_rstd,
+        layer * bt,
+        params,
+        po[8] + layer * c,
+        bt,
+        c,
+    )
+    if layer == 0 {
+        residual_backward(mut d.encoded, 0, mut d.attproj, lc, d.residual2, lc, bt * c)
+    } else {
+        residual_backward(mut d.residual3, lc - bt * c, mut d.attproj, lc, d.residual2, lc, bt * c)
+    }
+    dense_f32.accumulate_into(
+        mut d.atty,
+        lc,
+        d.attproj,
+        lc,
+        params,
+        po[6] + layer * c * c,
+        bt,
+        c,
+        c,
+        mut pack,
+    )
+    attention_backward(mut d.qkv, mut d.preatt, mut d.att, layer, d.atty, a.qkv, a.att, b, t, c, s.nh)
+    dense_f32.accumulate_into(
+        mut d.ln1,
+        lc,
+        d.qkv,
+        lc * 3,
+        params,
+        po[4] + layer * 3 * c * c,
+        bt,
+        c,
+        3 * c,
+        mut pack,
+    )
+    if layer == 0 {
+        layernorm_backward_input(
+            mut d.encoded,
+            0,
+            d.ln1,
+            a.encoded,
+            0,
+            a.ln1_mean,
+            a.ln1_rstd,
+            layer * bt,
+            params,
+            po[2] + layer * c,
+            bt,
+            c,
+        )
+    } else {
+        layernorm_backward_input(
+            mut d.residual3,
+            lc - bt * c,
+            d.ln1,
+            a.residual3,
+            lc - bt * c,
+            a.ln1_mean,
+            a.ln1_rstd,
+            layer * bt,
+            params,
+            po[2] + layer * c,
+            bt,
+            c,
+        )
+    }
+}
+
+fn backward_part(mut p: Part, params: List[f32], s: Shape) {
+    let b = p.b
+    let bt = b * s.t
+    let c = s.c
+    let vp = s.vp
+    let btf: f32 = float.from_int(s.bt)
+    list.fill_slice(mut p.dacts.losses, 0, bt, 1.0f32 / btf)
+    crossentropy_softmax_backward(mut p.dacts.logits, p.dacts.losses, p.acts.probs, p.targets, bt, s.v, vp)
+    dense_f32.accumulate_into(mut p.dacts.lnf, 0, p.dacts.logits, 0, params, s.po[0], bt, c, vp, mut p.pack)
+    let last = (s.l - 1) * bt * c
+    layernorm_backward_input(
+        mut p.dacts.residual3,
+        last,
+        p.dacts.lnf,
+        p.acts.residual3,
+        last,
+        p.acts.lnf_mean,
+        p.acts.lnf_rstd,
+        0,
+        params,
+        s.po[14],
+        bt,
+        c,
+    )
+    let mut layer = s.l
+    while layer > 0 {
+        layer -= 1
+        layer_backward(mut p.dacts, mut p.pack, p.acts, params, s, layer, b)
+    }
+    p.clean = false
+}

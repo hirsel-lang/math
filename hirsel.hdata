@@ -29,6 +29,8 @@ pkg_v1.Workspace(
             ("dense_f32.hirsel", "dense_f32"),
             ("elementary_f32.hirsel", "elementary_f32"),
             ("gpt2.hirsel", "gpt2"),
+            ("gpt2_pass.hirsel", "gpt2"),
+            ("gpt2_grads.hirsel", "gpt2"),
             ("fft.hirsel", "fft"),
             ("fft_radix.hirsel", "fft"),
             ("fft_bluestein.hirsel", "fft"),

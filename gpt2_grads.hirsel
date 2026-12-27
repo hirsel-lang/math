@@ -1,0 +1,298 @@
+//! Parameter shards: each worker owns a range of rows of every parameter block, sums the
+//! gradients of those rows over the batch slices in batch order, and applies AdamW to them.
+
+fn block_layers(s: Shape, n: u64) -> u64 {
+    if n <= 1 || n >= 14 {
+        return 1
+    }
+    s.l
+}
+
+fn block_rows(s: Shape, n: u64) -> u64 {
+    if n == 0 {
+        return s.vp
+    }
+    if n == 1 {
+        return s.maxt
+    }
+    if n == 4 || n == 5 {
+        return 3 * s.c
+    }
+    if n == 10 || n == 11 {
+        return 4 * s.c
+    }
+    s.c
+}
+
+fn block_cols(s: Shape, n: u64) -> u64 {
+    if n == 12 {
+        return 4 * s.c
+    }
+    if n <= 1 || n == 4 || n == 6 || n == 10 {
+        return s.c
+    }
+    1
+}
+
+fn block_at(s: Shape, n: u64, layer: u64) -> u64 {
+    s.po[n] + layer * block_rows(s, n) * block_cols(s, n)
+}
+
+fn shard_len(s: Shape, count: u64, index: u64) -> u64 {
+    let mut n = 0u64
+    for t in 0u64 .. 16 {
+        let (r0, r1) = std.task.part_range(block_rows(s, t), count, index)
+        n += block_layers(s, t) * (r1 - r0) * block_cols(s, t)
+    }
+    n
+}
+
+fn new_shard(s: Shape, all: List[f32], count: u64, index: u64, rows: u64) -> Shard {
+    let n = shard_len(s, count, index)
+    let mut params: List[f32] = list.with_capacity_aligned(n, 64)
+    for t in 0u64 .. 16 {
+        let (r0, r1) = std.task.part_range(block_rows(s, t), count, index)
+        let cols = block_cols(s, t)
+        for layer in 0u64 .. block_layers(s, t) {
+            let at = block_at(s, t, layer)
+            list.append(mut params, list.slice(all, at + r0 * cols, at + r1 * cols))
+        }
+    }
+    Shard(
+        index: index,
+        count: count,
+        params: take params,
+        grads: zeros(n),
+        moment1: zeros(n),
+        moment2: zeros(n),
+        pack: zeros(dense_f32.panel_len(rows, 4 * s.c)),
+    )
+}
+
+fn shard_field(sh: Shard, which: Tensor) -> View[List[f32]] in sh {
+    match which {
+        Gradients => sh.grads,
+        FirstMoments => sh.moment1,
+        SecondMoments => sh.moment2,
+        _ => sh.params,
+    }
+}
+
+fn gather(mut out: List[f32], s: Shape, shards: List[Shard], which: Tensor) {
+    let mut los: List[u64] = []
+    list.fill(mut los, list.len(shards), 0u64)
+    for t in 0u64 .. 16 {
+        let cols = block_cols(s, t)
+        for layer in 0u64 .. block_layers(s, t) {
+            for w in 0u64 .. list.len(shards) {
+                let sh = view shards[w]
+                let (r0, r1) = std.task.part_range(block_rows(s, t), sh.count, sh.index)
+                let n = (r1 - r0) * cols
+                list.append(mut out, list.slice(shard_field(sh, which), los[w], los[w] + n))
+                los[w] += n
+            }
+        }
+    }
+}
+
+fn weight_grads(
+    mut g: List[f32],
+    g_at: u64,
+    mut pack: List[f32],
+    dout: List[f32],
+    dout_at: u64,
+    oc: u64,
+    inp: List[f32],
+    inp_at: u64,
+    cols: u64,
+    r0: u64,
+    r1: u64,
+    rows: u64,
+) {
+    dense_f32.pack_panels(mut pack, inp, inp_at, cols, 1, rows, cols)
+    dense_f32.accumulate_panels(mut g, g_at, dout, dout_at + r0, 1, oc, pack, r1 - r0, cols, rows)
+}
+
+fn bias_grads(mut g: List[f32], g_at: u64, dout: List[f32], dout_at: u64, oc: u64, r0: u64, r1: u64, rows: u64) {
+    dense_f32.accumulate_column_sums(mut g, g_at, dout, dout_at + r0, rows, r1 - r0, oc)
+}
+
+fn norm_grads(
+    mut g: List[f32],
+    g_at: u64,
+    bias: bool,
+    dout: List[f32],
+    dout_at: u64,
+    inp: List[f32],
+    inp_at: u64,
+    mean: List[f32],
+    rstd: List[f32],
+    at: u64,
+    c: u64,
+    r0: u64,
+    r1: u64,
+    rows: u64,
+) {
+    for r in 0u64 .. rows {
+        let dy = dout_at + r * c
+        let x = inp_at + r * c
+        let mean_bt = mean[at + r]
+        let rstd_bt = rstd[at + r]
+        for i in r0 .. r1 {
+            let gi = g_at + i - r0
+            let d = dout[dy + i]
+            if bias {
+                g[gi] = g[gi] + d
+            } else {
+                let norm_bti = (inp[x + i] - mean_bt) * rstd_bt
+                g[gi] = g[gi] + norm_bti * d
+            }
+        }
+    }
+}
+
+fn block_grads(mut sh: Shard, lo: u64, n: u64, layer: u64, r0: u64, r1: u64, p: Part, s: Shape) {
+    let c = s.c
+    let bt = p.b * s.t
+    let lc = layer * bt * c
+    let a = view p.acts
+    let d = view p.dacts
+    if n == 0 {
+        weight_grads(mut sh.grads, lo, mut sh.pack, d.logits, 0, s.vp, a.lnf, 0, c, r0, r1, bt)
+    } else if n == 2 || n == 3 {
+        if layer == 0 {
+            norm_grads(mut sh.grads, lo, n == 3, d.ln1, lc, a.encoded, 0, a.ln1_mean, a.ln1_rstd, layer * bt, c, r0, r1, bt)
+        } else {
+            norm_grads(
+                mut sh.grads,
+                lo,
+                n == 3,
+                d.ln1,
+                lc,
+                a.residual3,
+                lc - bt * c,
+                a.ln1_mean,
+                a.ln1_rstd,
+                layer * bt,
+                c,
+                r0,
+                r1,
+                bt,
+            )
+        }
+    } else if n == 4 {
+        weight_grads(mut sh.grads, lo, mut sh.pack, d.qkv, lc * 3, 3 * c, a.ln1, lc, c, r0, r1, bt)
+    } else if n == 5 {
+        bias_grads(mut sh.grads, lo, d.qkv, lc * 3, 3 * c, r0, r1, bt)
+    } else if n == 6 {
+        weight_grads(mut sh.grads, lo, mut sh.pack, d.attproj, lc, c, a.atty, lc, c, r0, r1, bt)
+    } else if n == 7 {
+        bias_grads(mut sh.grads, lo, d.attproj, lc, c, r0, r1, bt)
+    } else if n == 8 || n == 9 {
+        norm_grads(mut sh.grads, lo, n == 9, d.ln2, lc, a.residual2, lc, a.ln2_mean, a.ln2_rstd, layer * bt, c, r0, r1, bt)
+    } else if n == 10 {
+        weight_grads(mut sh.grads, lo, mut sh.pack, d.fch, lc * 4, 4 * c, a.ln2, lc, c, r0, r1, bt)
+    } else if n == 11 {
+        bias_grads(mut sh.grads, lo, d.fch, lc * 4, 4 * c, r0, r1, bt)
+    } else if n == 12 {
+        weight_grads(mut sh.grads, lo, mut sh.pack, d.fcproj, lc, c, a.fch_gelu, lc * 4, 4 * c, r0, r1, bt)
+    } else if n == 13 {
+        bias_grads(mut sh.grads, lo, d.fcproj, lc, c, r0, r1, bt)
+    } else if n == 14 || n == 15 {
+        let last = (s.l - 1) * bt * c
+        norm_grads(mut sh.grads, lo, n == 15, d.lnf, 0, a.residual3, last, a.lnf_mean, a.lnf_rstd, 0, c, r0, r1, bt)
+    }
+}
+
+fn part_grads(mut sh: Shard, p: Part, s: Shape) {
+    let mut lo = 0u64
+    for n in 0u64 .. 16 {
+        let (r0, r1) = std.task.part_range(block_rows(s, n), sh.count, sh.index)
+        let cols = block_cols(s, n)
+        for layer in 0u64 .. block_layers(s, n) {
+            if r1 > r0 {
+                block_grads(mut sh, lo, n, layer, r0, r1, p, s)
+            }
+            lo += (r1 - r0) * cols
+        }
+    }
+}
+
+fn part_encoder_grads(mut sh: Shard, p: Part, s: Shape) {
+    let c = s.c
+    let t = s.t
+    let (v0, v1) = std.task.part_range(s.vp, sh.count, sh.index)
+    let (t0, t1) = std.task.part_range(s.maxt, sh.count, sh.index)
+    let pe = (v1 - v0) * c
+    let d = view p.dacts.encoded
+    for bb in 0u64 .. p.b {
+        for tt in 0u64 .. t {
+            let row = (bb * t + tt) * c
+            let ix: u64 = int.widen(p.inputs[bb * t + tt])
+            if ix >= v0 && ix < v1 {
+                let we = (ix - v0) * c
+                for i in 0u64 .. c {
+                    sh.grads[we + i] = sh.grads[we + i] + d[row + i]
+                }
+            }
+            if tt >= t0 && tt < t1 {
+                let at = pe + (tt - t0) * c
+                for i in 0u64 .. c {
+                    sh.grads[at + i] = sh.grads[at + i] + d[row + i]
+                }
+            }
+        }
+    }
+}
+
+fn list_grads(mut sh: Shard, parts: List[Part], s: Shape) {
+    for p in parts {
+        part_grads(mut sh, p, s)
+    }
+    for p in parts {
+        part_encoder_grads(mut sh, p, s)
+    }
+}
+
+fn chain_grads(mut sh: Shard, ch: Chain, s: Shape) {
+    if let Cons(p, rest) = ch {
+        part_grads(mut sh, p, s)
+        chain_grads(mut sh, rest, s)
+    }
+}
+
+fn chain_encoder_grads(mut sh: Shard, ch: Chain, s: Shape) {
+    if let Cons(p, rest) = ch {
+        part_encoder_grads(mut sh, p, s)
+        chain_encoder_grads(mut sh, rest, s)
+    }
+}
+
+fn grads_unit(take ch: Shared[Chain], take sh: Shard, s: Shape) -> Shard {
+    let mut out = take sh
+    chain_grads(mut out, ch, s)
+    chain_encoder_grads(mut out, ch, s)
+    take out
+}
+
+fn adamw(mut sh: Shard, opt: Adam, c1: f32, c2: f32) {
+    let one_minus_b1 = 1.0f32 - opt.beta1
+    let one_minus_b2 = 1.0f32 - opt.beta2
+    for i in 0u64 .. list.len(sh.params) {
+        let param = sh.params[i]
+        let grad = sh.grads[i]
+        let m = opt.beta1 * sh.moment1[i] + one_minus_b1 * grad
+        let v = opt.beta2 * sh.moment2[i] + one_minus_b2 * grad * grad
+        let m_hat = m / c1
+        let v_hat = v / c2
+        sh.moment1[i] = m
+        sh.moment2[i] = v
+        sh.params[i] = param - opt.learning_rate * (m_hat / (float.sqrt(v_hat) + opt.eps) + opt.weight_decay * param)
+    }
+}
+
+fn adamw_unit(take sh: Shard, opt: Adam, c1: f32, c2: f32) -> Shard {
+    let mut out = take sh
+    adamw(mut out, opt, c1, c2)
+    take out
+}

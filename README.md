@@ -66,22 +66,30 @@ products copy the right operand into column panels of eight in a caller's scratc
 `panel_len(k, n)` values, then update six rows of a panel at a time.
 
 `gpt2` reads a version 3 checkpoint from [llm.c](https://github.com/karpathy/llm.c) and runs
-its training step. `prepare` allocates the activations for one batch shape. After it,
-`forward`, `zero_grad`, `backward` and `update` allocate nothing. On an x86-64 CPU with FMA the
-logits, losses, gradients, parameters and moments are bit-equal to llm.c's `train_gpt2.c` at
-f1e2ace built with `-ffp-contract=off` and linked against glibc 2.43. glibc chooses its `expf`
-by CPU, and on CPUs without FMA two inputs round differently.
+its training step. `prepare` fixes the batch shape and a worker count and allocates the
+buffers. With one worker, `forward`, `zero_grad`, `backward` and `update` allocate nothing.
+With more, the batch rows are split into up to that many slices, and each slice runs the
+forward pass and the input gradients in a helper unit. Each worker then owns a range of rows
+of every parameter block. It sums the weight gradients of all slices in batch order and
+applies AdamW to its rows, so no sum is split and every worker count gives the same bits.
+Those steps move the slices into units and rebuild one shared copy of the weights each
+step. On an x86-64 CPU with FMA the logits, losses, gradients, parameters and moments are
+bit-equal to llm.c's `train_gpt2.c` at f1e2ace built with `-ffp-contract=off` and linked
+against glibc 2.43. glibc chooses its `expf` by CPU, and on CPUs without FMA two inputs
+round differently. `read` copies any of these tensors out in llm.c's layout.
 
 ```hirsel
 let mut model = result.unwrap(math.gpt2.from_checkpoint(raw))
-math.gpt2.prepare(mut model, 4, 64)
+math.gpt2.prepare(mut model, 4, 64, 4)
 let opt = math.gpt2.Adam(learning_rate: 1e-4f32, beta1: 0.9f32, beta2: 0.999f32, eps: 1e-8f32, weight_decay: 0.01f32)
 for step in 1u32 .. 11 {
-    let loss = math.gpt2.forward(mut model, inputs, targets)
+    let loss = math.gpt2.forward(mut model, tasks, inputs, targets)
     math.gpt2.zero_grad(mut model)
-    math.gpt2.backward(mut model)
-    math.gpt2.update(mut model, opt, step)
+    math.gpt2.backward(mut model, tasks)
+    math.gpt2.update(mut model, tasks, opt, step)
 }
+let mut params: List[f32] = list.new()
+math.gpt2.read(model, math.gpt2.Parameters, mut params)
 ```
 
 ## Build and verify
