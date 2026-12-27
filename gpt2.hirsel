@@ -56,6 +56,7 @@ pub opaque type Model: shareable + send {
     moment2: List[f32],
     acts: Acts,
     dacts: Acts,
+    pack: List[f32],
     inputs: List[u32],
     targets: List[u32],
     batch: u64,
@@ -238,6 +239,7 @@ pub fn new_model(c: Config, take params: List[f32]) -> Model {
         moment2: zeros(n),
         acts: new_acts(c, 0, 0),
         dacts: new_acts(c, 0, 0),
+        pack: list.new(),
         inputs: list.new(),
         targets: list.new(),
         batch: 0,
@@ -261,6 +263,18 @@ pub fn prepare(mut model: Model, b: u64, t: u64) {
     model.seq = t
     model.acts = new_acts(model.config, b, t)
     model.dacts = new_acts(model.config, b, t)
+    let c = model.config.channels
+    let vp = model.config.padded_vocab_size
+    let mut most = dense_f32.panel_len(c, vp)
+    for n in [
+        dense_f32.panel_len(vp, c),
+        dense_f32.panel_len(c, 4 * c),
+        dense_f32.panel_len(4 * c, c),
+        dense_f32.panel_len(b * t, 4 * c),
+    ] {
+        most = std.order.max(most, n)
+    }
+    model.pack = zeros(most)
     let mut ins: List[u32] = list.with_capacity(b * t)
     list.fill(mut ins, b * t, 0u32)
     model.inputs = take ins
@@ -458,9 +472,21 @@ fn matmul_forward(
     rows: u64,
     c: u64,
     oc: u64,
+    mut pack: List[f32],
 ) {
     dense_f32.broadcast_rows(mut out, out_at, params, bias, rows, oc)
-    dense_f32.accumulate_transposed_into(mut out, out_at, inp, inp_at, params, weight, rows, oc, c)
+    dense_f32.accumulate_transposed_into(
+        mut out,
+        out_at,
+        inp,
+        inp_at,
+        params,
+        weight,
+        rows,
+        oc,
+        c,
+        mut pack,
+    )
 }
 
 fn matmul_backward(
@@ -478,8 +504,20 @@ fn matmul_backward(
     rows: u64,
     c: u64,
     oc: u64,
+    mut pack: List[f32],
 ) {
-    dense_f32.accumulate_into(mut dinp, dinp_at, dout, dout_at, params, weight, rows, c, oc)
+    dense_f32.accumulate_into(
+        mut dinp,
+        dinp_at,
+        dout,
+        dout_at,
+        params,
+        weight,
+        rows,
+        c,
+        oc,
+        mut pack,
+    )
     dense_f32.accumulate_transposed_a_into(
         mut grads,
         dweight,
@@ -490,6 +528,7 @@ fn matmul_backward(
         oc,
         c,
         rows,
+        mut pack,
     )
     if let Some(at) = dbias {
         dense_f32.accumulate_column_sums(mut grads, at, dout, dout_at, rows, oc)
@@ -707,6 +746,7 @@ fn crossentropy_softmax_backward(
 
 fn layer_forward(
     mut a: Acts,
+    mut pack: List[f32],
     params: List[f32],
     po: List[u64],
     layer: u64,
@@ -757,6 +797,7 @@ fn layer_forward(
         bt,
         c,
         3 * c,
+        mut pack,
     )
     attention_forward(mut a.atty, mut a.preatt, mut a.att, layer, a.qkv, b, t, c, nh)
     matmul_forward(
@@ -770,6 +811,7 @@ fn layer_forward(
         bt,
         c,
         c,
+        mut pack,
     )
     if layer == 0 {
         residual_forward(mut a.residual2, lc, a.encoded, 0, a.attproj, lc, bt * c)
@@ -800,6 +842,7 @@ fn layer_forward(
         bt,
         c,
         4 * c,
+        mut pack,
     )
     gelu_forward(mut a.fch_gelu, a.fch, lc * 4, bt * 4 * c)
     matmul_forward(
@@ -813,6 +856,7 @@ fn layer_forward(
         bt,
         4 * c,
         c,
+        mut pack,
     )
     residual_forward(mut a.residual3, lc, a.residual2, lc, a.fcproj, lc, bt * c)
 }
@@ -848,7 +892,17 @@ pub fn forward(mut model: Model, inputs: List[u32], targets: List[u32]) -> f32 {
     let po = view model.poffs
     encoder_forward(mut model.acts.encoded, model.inputs, model.params, po[0], po[1], b, t, c)
     for layer in 0u64 .. l {
-        layer_forward(mut model.acts, model.params, po, layer, b, t, c, cfg.num_heads)
+        layer_forward(
+            mut model.acts,
+            mut model.pack,
+            model.params,
+            po,
+            layer,
+            b,
+            t,
+            c,
+            cfg.num_heads,
+        )
     }
     layernorm_forward(
         mut model.acts.lnf,
@@ -874,6 +928,7 @@ pub fn forward(mut model: Model, inputs: List[u32], targets: List[u32]) -> f32 {
         bt,
         vp,
         c,
+        mut model.pack,
     )
     dense_f32.softmax_rows_into(mut model.acts.probs, 0, model.acts.logits, 0, bt, vp, v)
     if !with_targets {
@@ -901,6 +956,7 @@ pub fn zero_grad(mut model: Model) {
 fn layer_backward(
     mut d: Acts,
     mut grads: List[f32],
+    mut pack: List[f32],
     a: Acts,
     params: List[f32],
     po: List[u64],
@@ -928,6 +984,7 @@ fn layer_backward(
         bt,
         4 * c,
         c,
+        mut pack,
     )
     gelu_backward(mut d.fch, a.fch, d.fch_gelu, lc * 4, bt * 4 * c)
     matmul_backward(
@@ -945,6 +1002,7 @@ fn layer_backward(
         bt,
         c,
         4 * c,
+        mut pack,
     )
     layernorm_backward(
         mut d.residual2,
@@ -983,6 +1041,7 @@ fn layer_backward(
         bt,
         c,
         c,
+        mut pack,
     )
     attention_backward(mut d.qkv, mut d.preatt, mut d.att, layer, d.atty, a.qkv, a.att, b, t, c, nh)
     matmul_backward(
@@ -1000,6 +1059,7 @@ fn layer_backward(
         bt,
         c,
         3 * c,
+        mut pack,
     )
     if layer == 0 {
         layernorm_backward(
@@ -1080,6 +1140,7 @@ pub fn backward(mut model: Model) {
         bt,
         c,
         vp,
+        mut model.pack,
     )
     let last = (l - 1) * bt * c
     layernorm_backward(
@@ -1105,6 +1166,7 @@ pub fn backward(mut model: Model) {
         layer_backward(
             mut model.dacts,
             mut model.grads,
+            mut model.pack,
             model.acts,
             model.params,
             po,

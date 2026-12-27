@@ -2,6 +2,8 @@
 //! Every sum runs serially in ascending index order, so results do not depend on blocking,
 //! vector width or worker count, and match a plain C loop compiled without contraction.
 
+const PANEL: u64 = 8
+
 fn check(xs: List[f32], at: u64, n: u64) {
     let Some(end) = int.checked_add(at, n) else {
         fail("f32 kernel range overflows")
@@ -18,6 +20,312 @@ fn check2(xs: List[f32], at: u64, r: u64, c: u64) {
     check(xs, at, n)
 }
 
+fn check_strided(xs: List[f32], at: u64, rows: u64, row_stride: u64, cols: u64, col_stride: u64) {
+    if rows == 0 || cols == 0 {
+        return
+    }
+    let Some(r) = int.checked_mul(rows - 1, row_stride) else {
+        fail("f32 kernel shape overflows")
+    }
+    let Some(c) = int.checked_mul(cols - 1, col_stride) else {
+        fail("f32 kernel shape overflows")
+    }
+    let Some(last) = int.checked_add(r, c) else {
+        fail("f32 kernel shape overflows")
+    }
+    check(xs, at, last + 1)
+}
+
+/// Length of the panel buffer `pack_panels` fills for a k x n operand.
+pub fn panel_len(k: u64, n: u64) -> u64 {
+    (n + PANEL - 1) / PANEL * PANEL * k
+}
+
+/// Copies the k x n operand B, with B[p,j] at `b_at + p*row_stride + j*col_stride`, into
+/// column panels of eight for `accumulate_panels`. The last panel is padded with zeros.
+pub fn pack_panels(
+    mut panels: List[f32],
+    b: List[f32],
+    b_at: u64,
+    row_stride: u64,
+    col_stride: u64,
+    k: u64,
+    n: u64,
+) {
+    check(panels, 0, panel_len(k, n))
+    check_strided(b, b_at, k, row_stride, n, col_stride)
+    let full = n / PANEL
+    for jp in 0u64 .. full {
+        let base = jp * PANEL * k
+        let col = b_at + jp * PANEL * col_stride
+        if col_stride == 1 {
+            for p in 0u64 .. k {
+                let src = col + p * row_stride
+                list.copy_from_slice(mut panels, base + p * PANEL, list.slice(b, src, src + PANEL))
+            }
+        } else {
+            for jj in 0u64 .. PANEL {
+                let src = col + jj * col_stride
+                for p in 0u64 .. k {
+                    panels[base + p * PANEL + jj] = b[src + p * row_stride]
+                }
+            }
+        }
+    }
+    let rest = n - full * PANEL
+    if rest != 0 {
+        let base = full * PANEL * k
+        list.fill_slice(mut panels, base, PANEL * k, 0.0f32)
+        for jj in 0u64 .. rest {
+            let src = b_at + (full * PANEL + jj) * col_stride
+            for p in 0u64 .. k {
+                panels[base + p * PANEL + jj] = b[src + p * row_stride]
+            }
+        }
+    }
+}
+
+fn block6(
+    mut c: List[f32],
+    c_at: u64,
+    ldc: u64,
+    a: List[f32],
+    a_at: u64,
+    ars: u64,
+    acs: u64,
+    panels: List[f32],
+    pan: u64,
+    k: u64,
+) {
+    let mut x0: Simd[f32, 8] = list.lanes(c, c_at)
+    let mut x1: Simd[f32, 8] = list.lanes(c, c_at + ldc)
+    let mut x2: Simd[f32, 8] = list.lanes(c, c_at + 2 * ldc)
+    let mut x3: Simd[f32, 8] = list.lanes(c, c_at + 3 * ldc)
+    let mut x4: Simd[f32, 8] = list.lanes(c, c_at + 4 * ldc)
+    let mut x5: Simd[f32, 8] = list.lanes(c, c_at + 5 * ldc)
+    let mut pa = a_at
+    let mut pb = pan
+    let ku = k / 4 * 4
+    let mut p = 0u64
+    while p < ku {
+        let b0: Simd[f32, 8] = list.lanes(panels, pb)
+        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b0))
+        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b0))
+        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + 2 * ars]), b0))
+        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + 3 * ars]), b0))
+        x4 = simd.add(x4, simd.mul(simd.splat(a[pa + 4 * ars]), b0))
+        x5 = simd.add(x5, simd.mul(simd.splat(a[pa + 5 * ars]), b0))
+        pa += acs
+        let b1: Simd[f32, 8] = list.lanes(panels, pb + 8)
+        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b1))
+        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b1))
+        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + 2 * ars]), b1))
+        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + 3 * ars]), b1))
+        x4 = simd.add(x4, simd.mul(simd.splat(a[pa + 4 * ars]), b1))
+        x5 = simd.add(x5, simd.mul(simd.splat(a[pa + 5 * ars]), b1))
+        pa += acs
+        let b2: Simd[f32, 8] = list.lanes(panels, pb + 16)
+        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b2))
+        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b2))
+        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + 2 * ars]), b2))
+        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + 3 * ars]), b2))
+        x4 = simd.add(x4, simd.mul(simd.splat(a[pa + 4 * ars]), b2))
+        x5 = simd.add(x5, simd.mul(simd.splat(a[pa + 5 * ars]), b2))
+        pa += acs
+        let b3: Simd[f32, 8] = list.lanes(panels, pb + 24)
+        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b3))
+        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b3))
+        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + 2 * ars]), b3))
+        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + 3 * ars]), b3))
+        x4 = simd.add(x4, simd.mul(simd.splat(a[pa + 4 * ars]), b3))
+        x5 = simd.add(x5, simd.mul(simd.splat(a[pa + 5 * ars]), b3))
+        pa += acs
+        pb += 4 * PANEL
+        p += 4
+    }
+    while p < k {
+        let b0: Simd[f32, 8] = list.lanes(panels, pb)
+        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b0))
+        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b0))
+        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + 2 * ars]), b0))
+        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + 3 * ars]), b0))
+        x4 = simd.add(x4, simd.mul(simd.splat(a[pa + 4 * ars]), b0))
+        x5 = simd.add(x5, simd.mul(simd.splat(a[pa + 5 * ars]), b0))
+        pa += acs
+        pb += PANEL
+        p += 1
+    }
+    list.set_lanes(mut c, c_at, x0)
+    list.set_lanes(mut c, c_at + ldc, x1)
+    list.set_lanes(mut c, c_at + 2 * ldc, x2)
+    list.set_lanes(mut c, c_at + 3 * ldc, x3)
+    list.set_lanes(mut c, c_at + 4 * ldc, x4)
+    list.set_lanes(mut c, c_at + 5 * ldc, x5)
+}
+
+fn block4(
+    mut c: List[f32],
+    c_at: u64,
+    ldc: u64,
+    a: List[f32],
+    a_at: u64,
+    ars: u64,
+    acs: u64,
+    panels: List[f32],
+    pan: u64,
+    k: u64,
+) {
+    let mut x0: Simd[f32, 8] = list.lanes(c, c_at)
+    let mut x1: Simd[f32, 8] = list.lanes(c, c_at + ldc)
+    let mut x2: Simd[f32, 8] = list.lanes(c, c_at + 2 * ldc)
+    let mut x3: Simd[f32, 8] = list.lanes(c, c_at + 3 * ldc)
+    let mut pa = a_at
+    let mut pb = pan
+    let ku = k / 4 * 4
+    let mut p = 0u64
+    while p < ku {
+        let b0: Simd[f32, 8] = list.lanes(panels, pb)
+        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b0))
+        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b0))
+        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + 2 * ars]), b0))
+        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + 3 * ars]), b0))
+        pa += acs
+        let b1: Simd[f32, 8] = list.lanes(panels, pb + 8)
+        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b1))
+        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b1))
+        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + 2 * ars]), b1))
+        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + 3 * ars]), b1))
+        pa += acs
+        let b2: Simd[f32, 8] = list.lanes(panels, pb + 16)
+        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b2))
+        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b2))
+        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + 2 * ars]), b2))
+        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + 3 * ars]), b2))
+        pa += acs
+        let b3: Simd[f32, 8] = list.lanes(panels, pb + 24)
+        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b3))
+        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b3))
+        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + 2 * ars]), b3))
+        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + 3 * ars]), b3))
+        pa += acs
+        pb += 4 * PANEL
+        p += 4
+    }
+    while p < k {
+        let b0: Simd[f32, 8] = list.lanes(panels, pb)
+        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b0))
+        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b0))
+        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + 2 * ars]), b0))
+        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + 3 * ars]), b0))
+        pa += acs
+        pb += PANEL
+        p += 1
+    }
+    list.set_lanes(mut c, c_at, x0)
+    list.set_lanes(mut c, c_at + ldc, x1)
+    list.set_lanes(mut c, c_at + 2 * ldc, x2)
+    list.set_lanes(mut c, c_at + 3 * ldc, x3)
+}
+
+fn block1(
+    mut c: List[f32],
+    c_at: u64,
+    ldc: u64,
+    a: List[f32],
+    a_at: u64,
+    ars: u64,
+    acs: u64,
+    panels: List[f32],
+    pan: u64,
+    k: u64,
+) {
+    let mut x0: Simd[f32, 8] = list.lanes(c, c_at)
+    let mut pa = a_at
+    let mut pb = pan
+    let ku = k / 4 * 4
+    let mut p = 0u64
+    while p < ku {
+        let b0: Simd[f32, 8] = list.lanes(panels, pb)
+        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b0))
+        pa += acs
+        let b1: Simd[f32, 8] = list.lanes(panels, pb + 8)
+        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b1))
+        pa += acs
+        let b2: Simd[f32, 8] = list.lanes(panels, pb + 16)
+        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b2))
+        pa += acs
+        let b3: Simd[f32, 8] = list.lanes(panels, pb + 24)
+        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b3))
+        pa += acs
+        pb += 4 * PANEL
+        p += 4
+    }
+    while p < k {
+        let b0: Simd[f32, 8] = list.lanes(panels, pb)
+        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b0))
+        pa += acs
+        pb += PANEL
+        p += 1
+    }
+    list.set_lanes(mut c, c_at, x0)
+}
+
+/// C += A * B for C (m x n, rows `n` apart at `c_at`), A(i,p) at `a_at + i*a_row + p*a_col`,
+/// and B packed by `pack_panels`. Each C[i,j] adds A(i,0)*B[0,j], A(i,1)*B[1,j], ... in order.
+pub fn accumulate_panels(
+    mut c: List[f32],
+    c_at: u64,
+    a: List[f32],
+    a_at: u64,
+    a_row: u64,
+    a_col: u64,
+    panels: List[f32],
+    m: u64,
+    n: u64,
+    k: u64,
+) {
+    check2(c, c_at, m, n)
+    check_strided(a, a_at, m, a_row, k, a_col)
+    check(panels, 0, panel_len(k, n))
+    if k == 0 {
+        return
+    }
+    let full = n / PANEL
+    let m6 = m / 6 * 6
+    let m4 = m6 + (m - m6) / 4 * 4
+    for jp in 0u64 .. full {
+        let pan = jp * PANEL * k
+        let col = c_at + jp * PANEL
+        let mut i = 0u64
+        while i < m6 {
+            block6(mut c, col + i * n, n, a, a_at + i * a_row, a_row, a_col, panels, pan, k)
+            i += 6
+        }
+        while i < m4 {
+            block4(mut c, col + i * n, n, a, a_at + i * a_row, a_row, a_col, panels, pan, k)
+            i += 4
+        }
+        while i < m {
+            block1(mut c, col + i * n, n, a, a_at + i * a_row, a_row, a_col, panels, pan, k)
+            i += 1
+        }
+    }
+    let rest = n - full * PANEL
+    if rest != 0 {
+        let pan = full * PANEL * k
+        for i in 0u64 .. m {
+            for jj in 0u64 .. rest {
+                let at = c_at + i * n + full * PANEL + jj
+                let mut v = c[at]
+                for p in 0u64 .. k {
+                    v = v + a[a_at + i * a_row + p * a_col] * panels[pan + p * PANEL + jj]
+                }
+                c[at] = v
+            }
+        }
+    }
+}
+
 /// Sets each of the `m` rows of the m x n block at `c_at` to the n values at `row_at`.
 pub fn broadcast_rows(mut c: List[f32], c_at: u64, row: List[f32], row_at: u64, m: u64, n: u64) {
     check2(c, c_at, m, n)
@@ -28,8 +336,8 @@ pub fn broadcast_rows(mut c: List[f32], c_at: u64, row: List[f32], row_at: u64, 
     }
 }
 
-/// C += A * transpose(B) for A (m x k), B (n x k) and C (m x n).
-/// Each C[i,j] adds A[i,0]*B[j,0], A[i,1]*B[j,1], ... in order.
+/// C += A * transpose(B) for A (m x k), B (n x k) and C (m x n), using `scratch` of at least
+/// `panel_len(k, n)`. Each C[i,j] adds A[i,0]*B[j,0], A[i,1]*B[j,1], ... in order.
 pub fn accumulate_transposed_into(
     mut c: List[f32],
     c_at: u64,
@@ -40,22 +348,14 @@ pub fn accumulate_transposed_into(
     m: u64,
     n: u64,
     k: u64,
+    mut scratch: List[f32],
 ) {
-    check2(c, c_at, m, n)
-    check2(a, a_at, m, k)
-    check2(b, b_at, n, k)
-    for i in 0u64 .. m {
-        for j in 0u64 .. n {
-            let mut v = c[c_at + i * n + j]
-            for p in 0u64 .. k {
-                v = v + a[a_at + i * k + p] * b[b_at + j * k + p]
-            }
-            c[c_at + i * n + j] = v
-        }
-    }
+    pack_panels(mut scratch, b, b_at, 1, k, k, n)
+    accumulate_panels(mut c, c_at, a, a_at, k, 1, scratch, m, n, k)
 }
 
-/// C += A * B for A (m x k), B (k x n) and C (m x n), adding the k products in order.
+/// C += A * B for A (m x k), B (k x n) and C (m x n), using `scratch` of at least
+/// `panel_len(k, n)` and adding the k products in order.
 pub fn accumulate_into(
     mut c: List[f32],
     c_at: u64,
@@ -66,21 +366,14 @@ pub fn accumulate_into(
     m: u64,
     n: u64,
     k: u64,
+    mut scratch: List[f32],
 ) {
-    check2(c, c_at, m, n)
-    check2(a, a_at, m, k)
-    check2(b, b_at, k, n)
-    for i in 0u64 .. m {
-        for p in 0u64 .. k {
-            let s = a[a_at + i * k + p]
-            for j in 0u64 .. n {
-                c[c_at + i * n + j] = c[c_at + i * n + j] + s * b[b_at + p * n + j]
-            }
-        }
-    }
+    pack_panels(mut scratch, b, b_at, n, 1, k, n)
+    accumulate_panels(mut c, c_at, a, a_at, k, 1, scratch, m, n, k)
 }
 
-/// C += transpose(A) * B for A (k x m), B (k x n) and C (m x n), adding the k products in order.
+/// C += transpose(A) * B for A (k x m), B (k x n) and C (m x n), using `scratch` of at least
+/// `panel_len(k, n)` and adding the k products in order.
 pub fn accumulate_transposed_a_into(
     mut c: List[f32],
     c_at: u64,
@@ -91,18 +384,10 @@ pub fn accumulate_transposed_a_into(
     m: u64,
     n: u64,
     k: u64,
+    mut scratch: List[f32],
 ) {
-    check2(c, c_at, m, n)
-    check2(a, a_at, k, m)
-    check2(b, b_at, k, n)
-    for i in 0u64 .. m {
-        for p in 0u64 .. k {
-            let s = a[a_at + p * m + i]
-            for j in 0u64 .. n {
-                c[c_at + i * n + j] = c[c_at + i * n + j] + s * b[b_at + p * n + j]
-            }
-        }
-    }
+    pack_panels(mut scratch, b, b_at, n, 1, k, n)
+    accumulate_panels(mut c, c_at, a, a_at, 1, m, scratch, m, n, k)
 }
 
 /// c[j] += a[0,j] + a[1,j] + ... over the m rows of the m x n block at `a_at`, in row order.
@@ -116,10 +401,24 @@ pub fn accumulate_column_sums(
 ) {
     check(c, c_at, n)
     check2(a, a_at, m, n)
-    for i in 0u64 .. m {
-        for j in 0u64 .. n {
-            c[c_at + j] = c[c_at + j] + a[a_at + i * n + j]
+    let n8 = n / 8 * 8
+    let mut j = 0u64
+    while j < n8 {
+        let mut x: Simd[f32, 8] = list.lanes(c, c_at + j)
+        for i in 0u64 .. m {
+            let y: Simd[f32, 8] = list.lanes(a, a_at + i * n + j)
+            x = simd.add(x, y)
         }
+        list.set_lanes(mut c, c_at + j, x)
+        j += 8
+    }
+    while j < n {
+        let mut v = c[c_at + j]
+        for i in 0u64 .. m {
+            v = v + a[a_at + i * n + j]
+        }
+        c[c_at + j] = v
+        j += 1
     }
 }
 

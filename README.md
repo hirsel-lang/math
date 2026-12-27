@@ -61,7 +61,9 @@ nonfinite query point returns `None`.
 
 `dense_f32` works on flat `List[f32]` buffers addressed by offset, so a caller can keep
 every tensor of a model in one allocation. Each output element sums its products serially in
-ascending index order, as a plain C loop does without floating-point contraction.
+ascending index order, as a plain C loop does without floating-point contraction. The
+products copy the right operand into column panels of eight in a caller's scratch list of
+`panel_len(k, n)` values, then update six rows of a panel at a time.
 
 `gpt2` reads a version 3 checkpoint from [llm.c](https://github.com/karpathy/llm.c) and runs
 its training step. `prepare` allocates the activations for one batch shape. After it,
@@ -101,6 +103,8 @@ distributions against NumPy, SciPy and mpmath values pinned at fixed inputs, and
 datasets.
 `elementary_f32_laws.hirsel` checks `exp` and `ln` against glibc 2.43 at range bounds,
 subnormals and inputs where a correctly rounded result differs.
+`dense_f32_laws.hirsel` checks the three products on shapes that are not multiples of the
+tile, against exact integer results.
 `accuracy_laws.hirsel` holds distributions and vector lengths to a
 limit in units in the last place, including subnormal and near-overflow inputs,
 against values computed to at least 120 digits.

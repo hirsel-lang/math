@@ -1,0 +1,96 @@
+fn ai(i: u64, p: u64) -> f64 {
+    float.from_int((i * 7 + p * 3) % 9) - 4.0
+}
+
+fn bi(p: u64, j: u64) -> f64 {
+    float.from_int((p * 5 + j * 2) % 7) - 3.0
+}
+
+fn ci(i: u64, j: u64) -> f64 {
+    float.from_int((i + j) % 3)
+}
+
+fn f(x: f64) -> f32 {
+    float.narrow(x)
+}
+
+fn expected(i: u64, j: u64, k: u64) -> f32 {
+    let mut v = ci(i, j)
+    for p in 0u64 .. k {
+        v = v + ai(i, p) * bi(p, j)
+    }
+    f(v)
+}
+
+fn start(m: u64, n: u64) -> List[f32] {
+    let mut c: List[f32] = list.new()
+    for i in 0u64 .. m {
+        for j in 0u64 .. n {
+            list.push(mut c, f(ci(i, j)))
+        }
+    }
+    c
+}
+
+fn same(c: List[f32], m: u64, n: u64, k: u64) -> bool {
+    for i in 0u64 .. m {
+        for j in 0u64 .. n {
+            if !float.eq(c[i * n + j], expected(i, j, k)) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// bug: A wrong row block boundary, column tail offset, panel padding or unrolled-step remainder
+/// drops or repeats a product for shapes that are not multiples of the tile.
+/// oracle: Products and sums of small integers, exact in both f64 and f32.
+@test
+pub fn accumulate_matches_integer_products() -> Result[(), String] {
+    let m = 11u64
+    let n = 11u64
+    let k = 6u64
+    let mut a: List[f32] = list.new()
+    let mut at: List[f32] = list.new()
+    let mut b: List[f32] = list.new()
+    let mut bt: List[f32] = list.new()
+    for i in 0u64 .. m {
+        for p in 0u64 .. k {
+            list.push(mut a, f(ai(i, p)))
+        }
+    }
+    for p in 0u64 .. k {
+        for i in 0u64 .. m {
+            list.push(mut at, f(ai(i, p)))
+        }
+    }
+    for p in 0u64 .. k {
+        for j in 0u64 .. n {
+            list.push(mut b, f(bi(p, j)))
+        }
+    }
+    for j in 0u64 .. n {
+        for p in 0u64 .. k {
+            list.push(mut bt, f(bi(p, j)))
+        }
+    }
+    let mut scratch: List[f32] = list.new()
+    list.fill(mut scratch, panel_len(k, n), 0.0f32)
+    let mut c = start(m, n)
+    accumulate_into(mut c, 0, a, 0, b, 0, m, n, k, mut scratch)
+    if !same(c, m, n, k) {
+        return Error("accumulate_into differs")
+    }
+    let mut c = start(m, n)
+    accumulate_transposed_into(mut c, 0, a, 0, bt, 0, m, n, k, mut scratch)
+    if !same(c, m, n, k) {
+        return Error("accumulate_transposed_into differs")
+    }
+    let mut c = start(m, n)
+    accumulate_transposed_a_into(mut c, 0, at, 0, b, 0, m, n, k, mut scratch)
+    if !same(c, m, n, k) {
+        return Error("accumulate_transposed_a_into differs")
+    }
+    Ok(())
+}
