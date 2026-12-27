@@ -454,7 +454,11 @@ fn append_part(mut out: List[f32], p: Part, s: Shape, which: Tensor) {
     match which {
         Logits => list.append(mut out, list.slice(p.acts.logits, 0, bt * s.vp)),
         Probabilities => list.append(mut out, list.slice(p.acts.probs, 0, bt * s.vp)),
-        _ => list.append(mut out, list.slice(p.acts.losses, 0, bt)),
+        Parameters
+            | Gradients
+            | FirstMoments
+            | SecondMoments
+            | Losses => list.append(mut out, list.slice(p.acts.losses, 0, bt)),
     }
 }
 
@@ -479,7 +483,10 @@ pub fn read(model: Model, which: Tensor, mut out: List[f32]) {
                 }
             }
         },
-        _ => gather(mut out, model.shape, model.shards, which),
+        Parameters
+            | Gradients
+            | FirstMoments
+            | SecondMoments => gather(mut out, model.shape, model.shards, which),
     }
 }
 

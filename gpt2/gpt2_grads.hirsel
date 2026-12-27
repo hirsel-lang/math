@@ -74,7 +74,7 @@ fn shard_field(sh: Shard, which: Tensor) -> View[List[f32]] in sh {
         Gradients => sh.grads,
         FirstMoments => sh.moment1,
         SecondMoments => sh.moment2,
-        _ => sh.params,
+        Parameters | Logits | Probabilities | Losses => sh.params,
     }
 }
 
