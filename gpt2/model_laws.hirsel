@@ -1,0 +1,77 @@
+fn trained(tasks: Tasks, workers: u64, mut out: List[List[f32]]) waits {
+    let c = Config(
+        max_seq_len: 8,
+        vocab_size: 11,
+        padded_vocab_size: 16,
+        num_layers: 2,
+        num_heads: 2,
+        channels: 8,
+    )
+    let n = parameter_count(c)
+    let mut params: List[f32] = list.with_capacity(n)
+    let mut h = 12345u64
+    for _ in 0u64 .. n {
+        h = int.wrapping_add(int.wrapping_mul(h, 6364136223846793005u64), 1442695040888963407u64)
+        let v: f32 = float.from_int((h >> 40) % 2001)
+        list.push(mut params, (v - 1000.0f32) * 0.0005f32)
+    }
+    let mut inputs: List[u32] = list.new()
+    let mut targets: List[u32] = list.new()
+    for i in 0u32 .. 15 {
+        list.push(mut inputs, (i * 7u32 + 3u32) % 11u32)
+        list.push(mut targets, (i * 5u32 + 1u32) % 11u32)
+    }
+    let mut model = new_model(c, take params)
+    prepare(mut model, 3, 5, workers)
+    let opt = Adam(
+        learning_rate: 0.01f32,
+        beta1: 0.9f32,
+        beta2: 0.999f32,
+        eps: 1e-8f32,
+        weight_decay: 0.01f32,
+    )
+    for step in 1u32 .. 4 {
+        let _ = forward(mut model, tasks, inputs, targets)
+        zero_grad(mut model)
+        backward(mut model, tasks)
+        update(mut model, tasks, opt, step)
+    }
+    let _ = forward(mut model, tasks, inputs, targets)
+    for which in [
+        Parameters,
+        Gradients,
+        FirstMoments,
+        SecondMoments,
+        Logits,
+        Probabilities,
+        Losses,
+    ] {
+        let mut xs: List[f32] = list.new()
+        read(model, which, mut xs)
+        list.push(mut out, take xs)
+    }
+}
+
+/// A split that divides one sum between workers, or gives a row to two workers or to none,
+/// changes the bits of some tensor.
+/// oracle: The serial order fixes every result, so any worker count gives the bits of one worker.
+@test
+pub fn worker_count_does_not_change_any_bit(tasks: Tasks) -> Result[(), String] waits {
+    let mut one: List[List[f32]] = list.new()
+    trained(tasks, 1, mut one)
+    for workers in [2u64, 4u64] {
+        let mut many: List[List[f32]] = list.new()
+        trained(tasks, workers, mut many)
+        for t in 0u64 .. list.len(one) {
+            if list.len(one[t]) != list.len(many[t]) {
+                return Error("tensor \(t) length differs at \(workers) workers")
+            }
+            for i in 0u64 .. list.len(one[t]) {
+                if float.to_bits32(one[t][i]) != float.to_bits32(many[t][i]) {
+                    return Error("tensor \(t) element \(i) differs at \(workers) workers")
+                }
+            }
+        }
+    }
+    Ok(())
+}

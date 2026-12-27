@@ -23,7 +23,14 @@ pub type Adam: codec {
 }
 
 /// A tensor that `read` copies out in llm.c's layout.
-pub type Tensor = Parameters | Gradients | FirstMoments | SecondMoments | Logits | Probabilities | Losses
+pub type Tensor =
+    Parameters
+    | Gradients
+    | FirstMoments
+    | SecondMoments
+    | Logits
+    | Probabilities
+    | Losses
 
 type Shape: cross {
     c: u64,
@@ -194,6 +201,7 @@ pub fn from_checkpoint(raw: Bytes) -> Result[Model, Error] {
     }
     Ok(new_model(c, take params))
 }
+
 fn shape_of(cfg: Config, b: u64, t: u64) -> Shape {
     let offs = param_offsets(cfg)
     let mut po: Inline[u64, 17] = [0; 17]
@@ -283,13 +291,13 @@ fn clear_acts(mut a: Acts) {
 
 fn pack_len(s: Shape) -> u64 {
     let c = s.c
-    let mut most = dense_f32.panel_len(c, s.vp)
+    let mut most = math.dense_f32.panel_len(c, s.vp)
     for n in [
-        dense_f32.panel_len(s.vp, c),
-        dense_f32.panel_len(c, 4 * c),
-        dense_f32.panel_len(4 * c, c),
-        dense_f32.panel_len(c, 3 * c),
-        dense_f32.panel_len(3 * c, c),
+        math.dense_f32.panel_len(s.vp, c),
+        math.dense_f32.panel_len(c, 4 * c),
+        math.dense_f32.panel_len(4 * c, c),
+        math.dense_f32.panel_len(c, 3 * c),
+        math.dense_f32.panel_len(3 * c, c),
     ] {
         most = std.order.max(most, n)
     }
@@ -413,7 +421,7 @@ pub fn prepare(mut model: Model, b: u64, t: u64, workers: u64) {
     let slices = std.order.min(workers, b)
     let rows = (b + slices - 1) / slices * t
     if workers == 1 {
-        model.shards[0].pack = zeros(dense_f32.panel_len(rows, 4 * s.c))
+        model.shards[0].pack = zeros(math.dense_f32.panel_len(rows, 4 * s.c))
     } else {
         let mut one = option.unwrap(list.pop(mut model.shards))
         let all = replace(mut one.params, list.new())
@@ -495,16 +503,37 @@ fn share_weights(model: Model) -> Shared[List[f32]] {
     }
 }
 
-fn run_parts(tasks: Tasks, take w: Shared[List[f32]], mut parts: List[Part], s: Shape, forward: bool, with_targets: bool) waits {
+fn run_parts(
+    tasks: Tasks,
+    take w: Shared[List[f32]],
+    mut parts: List[Part],
+    s: Shape,
+    forward: bool,
+    with_targets: bool,
+) waits {
     let mut taken = replace(mut parts, list.new())
     list.reverse(mut taken)
     let mut jobs: List[Task[Part]] = list.with_capacity(list.len(taken))
     while let Some(take p) = list.pop(mut taken) {
         let n = part_bytes(s, p.b)
         if forward {
-            list.push(mut jobs, task.spawn_unit(tasks, bytes n, shared.share(w), take p, s, with_targets, forward_unit))
+            list.push(
+                mut jobs,
+                task.spawn_unit(
+                    tasks,
+                    bytes n,
+                    shared.share(w),
+                    take p,
+                    s,
+                    with_targets,
+                    forward_unit,
+                ),
+            )
         } else {
-            list.push(mut jobs, task.spawn_unit(tasks, bytes n, shared.share(w), take p, s, backward_unit))
+            list.push(
+                mut jobs,
+                task.spawn_unit(tasks, bytes n, shared.share(w), take p, s, backward_unit),
+            )
         }
     }
     list.reverse(mut jobs)
@@ -522,14 +551,25 @@ fn freeze(take parts: List[Part]) -> Shared[Chain] {
     take ch
 }
 
-fn run_shards(tasks: Tasks, mut shards: List[Shard], ch: Option[Shared[Chain]], s: Shape, opt: Adam, c1: f32, c2: f32) waits {
+fn run_shards(
+    tasks: Tasks,
+    mut shards: List[Shard],
+    ch: Option[Shared[Chain]],
+    s: Shape,
+    opt: Adam,
+    c1: f32,
+    c2: f32,
+) waits {
     let mut taken = replace(mut shards, list.new())
     list.reverse(mut taken)
     let mut jobs: List[Task[Shard]] = list.with_capacity(list.len(taken))
     while let Some(take sh) = list.pop(mut taken) {
         let n = shard_bytes(sh)
         if let Some(c) = ch {
-            list.push(mut jobs, task.spawn_unit(tasks, bytes n, shared.share(c), take sh, s, grads_unit))
+            list.push(
+                mut jobs,
+                task.spawn_unit(tasks, bytes n, shared.share(c), take sh, s, grads_unit),
+            )
         } else {
             list.push(mut jobs, task.spawn_unit(tasks, bytes n, take sh, opt, c1, c2, adamw_unit))
         }

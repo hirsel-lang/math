@@ -65,7 +65,7 @@ fn new_shard(s: Shape, all: List[f32], count: u64, index: u64, rows: u64) -> Sha
         grads: zeros(n),
         moment1: zeros(n),
         moment2: zeros(n),
-        pack: zeros(dense_f32.panel_len(rows, 4 * s.c)),
+        pack: zeros(math.dense_f32.panel_len(rows, 4 * s.c)),
     )
 }
 
@@ -109,12 +109,32 @@ fn weight_grads(
     r1: u64,
     rows: u64,
 ) {
-    dense_f32.pack_panels(mut pack, inp, inp_at, cols, 1, rows, cols)
-    dense_f32.accumulate_panels(mut g, g_at, dout, dout_at + r0, 1, oc, pack, r1 - r0, cols, rows)
+    math.dense_f32.pack_panels(mut pack, inp, inp_at, cols, 1, rows, cols)
+    math.dense_f32.accumulate_panels(
+        mut g,
+        g_at,
+        dout,
+        dout_at + r0,
+        1,
+        oc,
+        pack,
+        r1 - r0,
+        cols,
+        rows,
+    )
 }
 
-fn bias_grads(mut g: List[f32], g_at: u64, dout: List[f32], dout_at: u64, oc: u64, r0: u64, r1: u64, rows: u64) {
-    dense_f32.accumulate_column_sums(mut g, g_at, dout, dout_at + r0, rows, r1 - r0, oc)
+fn bias_grads(
+    mut g: List[f32],
+    g_at: u64,
+    dout: List[f32],
+    dout_at: u64,
+    oc: u64,
+    r0: u64,
+    r1: u64,
+    rows: u64,
+) {
+    math.dense_f32.accumulate_column_sums(mut g, g_at, dout, dout_at + r0, rows, r1 - r0, oc)
 }
 
 fn norm_grads(
@@ -161,7 +181,22 @@ fn block_grads(mut sh: Shard, lo: u64, n: u64, layer: u64, r0: u64, r1: u64, p: 
         weight_grads(mut sh.grads, lo, mut sh.pack, d.logits, 0, s.vp, a.lnf, 0, c, r0, r1, bt)
     } else if n == 2 || n == 3 {
         if layer == 0 {
-            norm_grads(mut sh.grads, lo, n == 3, d.ln1, lc, a.encoded, 0, a.ln1_mean, a.ln1_rstd, layer * bt, c, r0, r1, bt)
+            norm_grads(
+                mut sh.grads,
+                lo,
+                n == 3,
+                d.ln1,
+                lc,
+                a.encoded,
+                0,
+                a.ln1_mean,
+                a.ln1_rstd,
+                layer * bt,
+                c,
+                r0,
+                r1,
+                bt,
+            )
         } else {
             norm_grads(
                 mut sh.grads,
@@ -189,18 +224,61 @@ fn block_grads(mut sh: Shard, lo: u64, n: u64, layer: u64, r0: u64, r1: u64, p: 
     } else if n == 7 {
         bias_grads(mut sh.grads, lo, d.attproj, lc, c, r0, r1, bt)
     } else if n == 8 || n == 9 {
-        norm_grads(mut sh.grads, lo, n == 9, d.ln2, lc, a.residual2, lc, a.ln2_mean, a.ln2_rstd, layer * bt, c, r0, r1, bt)
+        norm_grads(
+            mut sh.grads,
+            lo,
+            n == 9,
+            d.ln2,
+            lc,
+            a.residual2,
+            lc,
+            a.ln2_mean,
+            a.ln2_rstd,
+            layer * bt,
+            c,
+            r0,
+            r1,
+            bt,
+        )
     } else if n == 10 {
         weight_grads(mut sh.grads, lo, mut sh.pack, d.fch, lc * 4, 4 * c, a.ln2, lc, c, r0, r1, bt)
     } else if n == 11 {
         bias_grads(mut sh.grads, lo, d.fch, lc * 4, 4 * c, r0, r1, bt)
     } else if n == 12 {
-        weight_grads(mut sh.grads, lo, mut sh.pack, d.fcproj, lc, c, a.fch_gelu, lc * 4, 4 * c, r0, r1, bt)
+        weight_grads(
+            mut sh.grads,
+            lo,
+            mut sh.pack,
+            d.fcproj,
+            lc,
+            c,
+            a.fch_gelu,
+            lc * 4,
+            4 * c,
+            r0,
+            r1,
+            bt,
+        )
     } else if n == 13 {
         bias_grads(mut sh.grads, lo, d.fcproj, lc, c, r0, r1, bt)
     } else if n == 14 || n == 15 {
         let last = (s.l - 1) * bt * c
-        norm_grads(mut sh.grads, lo, n == 15, d.lnf, 0, a.residual3, last, a.lnf_mean, a.lnf_rstd, 0, c, r0, r1, bt)
+        norm_grads(
+            mut sh.grads,
+            lo,
+            n == 15,
+            d.lnf,
+            0,
+            a.residual3,
+            last,
+            a.lnf_mean,
+            a.lnf_rstd,
+            0,
+            c,
+            r0,
+            r1,
+            bt,
+        )
     }
 }
 
@@ -287,7 +365,10 @@ fn adamw(mut sh: Shard, opt: Adam, c1: f32, c2: f32) {
         let v_hat = v / c2
         sh.moment1[i] = m
         sh.moment2[i] = v
-        sh.params[i] = param - opt.learning_rate * (m_hat / (float.sqrt(v_hat) + opt.eps) + opt.weight_decay * param)
+        sh.params[
+            i
+        ] = param -
+            opt.learning_rate * (m_hat / (float.sqrt(v_hat) + opt.eps) + opt.weight_decay * param)
     }
 }
 

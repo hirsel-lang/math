@@ -76,8 +76,8 @@ fn matmul_forward(
     oc: u64,
     mut pack: List[f32],
 ) {
-    dense_f32.broadcast_rows(mut out, out_at, params, bias, rows, oc)
-    dense_f32.accumulate_transposed_into(
+    math.dense_f32.broadcast_rows(mut out, out_at, params, bias, rows, oc)
+    math.dense_f32.accumulate_transposed_into(
         mut out,
         out_at,
         inp,
@@ -129,7 +129,7 @@ fn attention_forward(
                 }
                 let mut expsum = 0.0f32
                 for t2 in 0u64 .. tt + 1 {
-                    let expv = elementary_f32.exp(preatt[a + t2] - maxval)
+                    let expv = math.elementary_f32.exp(preatt[a + t2] - maxval)
                     expsum = expsum + expv
                     att[a + t2] = expv
                 }
@@ -299,6 +299,7 @@ fn crossentropy_softmax_backward(
         }
     }
 }
+
 fn layernorm_backward_input(
     mut dinp: List[f32],
     dinp_at: u64,
@@ -343,7 +344,14 @@ fn layernorm_backward_input(
     }
 }
 
-fn layer_forward(mut a: Acts, mut pack: List[f32], params: List[f32], s: Shape, layer: u64, b: u64) {
+fn layer_forward(
+    mut a: Acts,
+    mut pack: List[f32],
+    params: List[f32],
+    s: Shape,
+    layer: u64,
+    b: u64,
+) {
     let t = s.t
     let c = s.c
     let po = s.po
@@ -477,7 +485,7 @@ fn forward_part(mut p: Part, params: List[f32], s: Shape, with_targets: bool) {
         c,
     )
     list.fill_slice(mut p.acts.logits, 0, bt * vp, 0.0f32)
-    dense_f32.accumulate_transposed_into(
+    math.dense_f32.accumulate_transposed_into(
         mut p.acts.logits,
         0,
         p.acts.lnf,
@@ -489,23 +497,31 @@ fn forward_part(mut p: Part, params: List[f32], s: Shape, with_targets: bool) {
         c,
         mut p.pack,
     )
-    dense_f32.softmax_rows_into(mut p.acts.probs, 0, p.acts.logits, 0, bt, vp, s.v)
+    math.dense_f32.softmax_rows_into(mut p.acts.probs, 0, p.acts.logits, 0, bt, vp, s.v)
     if with_targets {
         for i in 0u64 .. bt {
             let ix: u64 = int.widen(p.targets[i])
-            p.acts.losses[i] = -elementary_f32.ln(p.acts.probs[i * vp + ix])
+            p.acts.losses[i] = -math.elementary_f32.ln(p.acts.probs[i * vp + ix])
         }
     }
 }
 
-fn layer_backward(mut d: Acts, mut pack: List[f32], a: Acts, params: List[f32], s: Shape, layer: u64, b: u64) {
+fn layer_backward(
+    mut d: Acts,
+    mut pack: List[f32],
+    a: Acts,
+    params: List[f32],
+    s: Shape,
+    layer: u64,
+    b: u64,
+) {
     let t = s.t
     let c = s.c
     let po = s.po
     let bt = b * t
     let lc = layer * bt * c
     residual_backward(mut d.residual2, lc, mut d.fcproj, lc, d.residual3, lc, bt * c)
-    dense_f32.accumulate_into(
+    math.dense_f32.accumulate_into(
         mut d.fch_gelu,
         lc * 4,
         d.fcproj,
@@ -518,7 +534,7 @@ fn layer_backward(mut d: Acts, mut pack: List[f32], a: Acts, params: List[f32], 
         mut pack,
     )
     gelu_backward(mut d.fch, a.fch, d.fch_gelu, lc * 4, bt * 4 * c)
-    dense_f32.accumulate_into(
+    math.dense_f32.accumulate_into(
         mut d.ln2,
         lc,
         d.fch,
@@ -549,7 +565,7 @@ fn layer_backward(mut d: Acts, mut pack: List[f32], a: Acts, params: List[f32], 
     } else {
         residual_backward(mut d.residual3, lc - bt * c, mut d.attproj, lc, d.residual2, lc, bt * c)
     }
-    dense_f32.accumulate_into(
+    math.dense_f32.accumulate_into(
         mut d.atty,
         lc,
         d.attproj,
@@ -561,8 +577,20 @@ fn layer_backward(mut d: Acts, mut pack: List[f32], a: Acts, params: List[f32], 
         c,
         mut pack,
     )
-    attention_backward(mut d.qkv, mut d.preatt, mut d.att, layer, d.atty, a.qkv, a.att, b, t, c, s.nh)
-    dense_f32.accumulate_into(
+    attention_backward(
+        mut d.qkv,
+        mut d.preatt,
+        mut d.att,
+        layer,
+        d.atty,
+        a.qkv,
+        a.att,
+        b,
+        t,
+        c,
+        s.nh,
+    )
+    math.dense_f32.accumulate_into(
         mut d.ln1,
         lc,
         d.qkv,
@@ -614,8 +642,27 @@ fn backward_part(mut p: Part, params: List[f32], s: Shape) {
     let vp = s.vp
     let btf: f32 = float.from_int(s.bt)
     list.fill_slice(mut p.dacts.losses, 0, bt, 1.0f32 / btf)
-    crossentropy_softmax_backward(mut p.dacts.logits, p.dacts.losses, p.acts.probs, p.targets, bt, s.v, vp)
-    dense_f32.accumulate_into(mut p.dacts.lnf, 0, p.dacts.logits, 0, params, s.po[0], bt, c, vp, mut p.pack)
+    crossentropy_softmax_backward(
+        mut p.dacts.logits,
+        p.dacts.losses,
+        p.acts.probs,
+        p.targets,
+        bt,
+        s.v,
+        vp,
+    )
+    math.dense_f32.accumulate_into(
+        mut p.dacts.lnf,
+        0,
+        p.dacts.logits,
+        0,
+        params,
+        s.po[0],
+        bt,
+        c,
+        vp,
+        mut p.pack,
+    )
     let last = (s.l - 1) * bt * c
     layernorm_backward_input(
         mut p.dacts.residual3,

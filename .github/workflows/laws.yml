@@ -25,9 +25,12 @@ jobs:
       paths: |-
         .
         tools/bench
+        gpt2
       tests: |-
         .
+        gpt2 --grant Tasks
       required: |-
+        hirsel.ai/gpt2@1/model/worker_count_does_not_change_any_bit
         hirsel.ai/math@1/aabb2/affine_shear_uses_both_axes
         hirsel.ai/math@1/aabb3/aabb_transform_contains_all_corners_and_is_tight
         hirsel.ai/math@1/aabb3/ray_parallel_to_a_boundary
@@ -89,7 +92,7 @@ jobs:
         hirsel.ai/math@1/vec2/perpendicular_preserves_length_and_orientation
         hirsel.ai/math@1/vec3/cross_is_orthogonal_and_anticommutes
         hirsel.ai/math@1/vec4/normalize_uses_all_four_coordinates
-      floors: '{".": 61}'
+      floors: '{".": 61, "gpt2 --grant Tasks": 1}'
 
   consumer:
     runs-on: ubuntu-24.04

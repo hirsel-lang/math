@@ -1,6 +1,13 @@
 // hirsel.lock: written by hirsel; do not edit.
 pkg_v1.Lock(
     packages: [
+        ("hirsel.ai/gpt2@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "gpt2",
+            ),
+            edges: ["hirsel.ai/math@1", "std@1"],
+        )),
         ("hirsel.ai/math@1", LockRow(
             kind: Member(
                 version: "1.0.3",
