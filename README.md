@@ -1,7 +1,8 @@
 # Hirsel math
 
 `hirsel.ai/math@1` provides double-precision geometry, linear algebra,
-Fourier transforms, statistics, and probability distributions. It uses only
+Fourier transforms, statistics, and probability distributions, plus single-precision
+dense kernels and GPT-2 training. It uses only
 `std@1` and binds with `authority: []`. CI runs it on the qualified Hirsel release.
 The packed package's authority audit reports `pure`.
 
@@ -21,6 +22,9 @@ let z = math.vec3.cross(x, y)
 | `fft` | Reusable complex and real FFT plans for power-of-two and arbitrary lengths |
 | `stats` | Mergeable moments, correlation, least-squares fits, selection, and quantiles |
 | `dist` | Uniform, normal, exponential, Bernoulli, binomial, Poisson, and categorical distributions |
+| `dense_f32` | Single-precision row-major products, transposed products, column sums, and row softmax over offsets |
+| `elementary_f32` | Single-precision `exp` and `ln` that equal x86-64 glibc on every input |
+| `gpt2` | GPT-2 checkpoint loading, forward pass, cross-entropy loss, backward pass, and AdamW |
 
 Geometry uses right-handed coordinates, column vectors, column-major fixed-size
 matrices, radians, and a clip depth of 0 to 1. FFTs use separate real and imaginary
@@ -53,6 +57,31 @@ corner contact. Results are in traversal order. Nearest queries return up to
 `k` IDs by Euclidean distance to the rectangle, then by ascending ID. A
 nonfinite query point returns `None`.
 
+## Single-precision training
+
+`dense_f32` works on flat `List[f32]` buffers addressed by offset, so a caller can keep
+every tensor of a model in one allocation. Each output element sums its products serially in
+ascending index order, as a plain C loop does without floating-point contraction.
+
+`gpt2` reads a version 3 checkpoint from [llm.c](https://github.com/karpathy/llm.c) and runs
+its training step. `prepare` allocates the activations for one batch shape. After it,
+`forward`, `zero_grad`, `backward` and `update` allocate nothing. On an x86-64 CPU with FMA the
+logits, losses, gradients, parameters and moments are bit-equal to llm.c's `train_gpt2.c` at
+f1e2ace built with `-ffp-contract=off` and linked against glibc 2.43. glibc chooses its `expf`
+by CPU, and on CPUs without FMA two inputs round differently.
+
+```hirsel
+let mut model = result.unwrap(math.gpt2.from_checkpoint(raw))
+math.gpt2.prepare(mut model, 4, 64)
+let opt = math.gpt2.Adam(learning_rate: 1e-4f32, beta1: 0.9f32, beta2: 0.999f32, eps: 1e-8f32, weight_decay: 0.01f32)
+for step in 1u32 .. 11 {
+    let loss = math.gpt2.forward(mut model, inputs, targets)
+    math.gpt2.zero_grad(mut model)
+    math.gpt2.backward(mut model)
+    math.gpt2.update(mut model, opt, step)
+}
+```
+
 ## Build and verify
 
 Install Hirsel 0.5.0 or later, put it on `PATH`, and run these commands
@@ -70,6 +99,8 @@ CI packs the library, binds the archive with empty authority in
 distributions against NumPy, SciPy and mpmath values pinned at fixed inputs, and
 `stats_nist_laws.hirsel` checks all eleven NIST StRD linear least squares
 datasets.
+`elementary_f32_laws.hirsel` checks `exp` and `ln` against glibc 2.43 at range bounds,
+subnormals and inputs where a correctly rounded result differs.
 `accuracy_laws.hirsel` holds distributions and vector lengths to a
 limit in units in the last place, including subnormal and near-overflow inputs,
 against values computed to at least 120 digits.

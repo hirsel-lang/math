@@ -1,0 +1,65 @@
+const EXP_CASES: Inline[
+    u32,
+    20,
+] = [
+    0x4202422fu32,
+    0x56fc9f1cu32,
+    0x37ff7f01u32,
+    0x3f800100u32,
+    0x42b17217u32,
+    0x7f7fff84u32,
+    0x42b17218u32,
+    0x7f800000u32,
+    0xc2cff1b4u32,
+    0x00000001u32,
+    0xc2cff1b5u32,
+    0x00000000u32,
+    0xc2aeac50u32,
+    0x007fffe6u32,
+    0xbf800000u32,
+    0x3ebc5ab2u32,
+    0x00000000u32,
+    0x3f800000u32,
+    0xff800000u32,
+    0x00000000u32,
+]
+
+const LN_CASES: Inline[
+    u32,
+    14,
+] = [
+    0x00002447u32,
+    0xc2bc48fdu32,
+    0x00000001u32,
+    0xc2ce8ed0u32,
+    0x3f7fffffu32,
+    0xb3800000u32,
+    0x3f800001u32,
+    0x33ffffffu32,
+    0x7f7fffffu32,
+    0x42b17218u32,
+    0x3f330000u32,
+    0xbeb73077u32,
+    0x3f32ffffu32,
+    0xbeb7307au32,
+]
+
+/// bug: A dropped fused step, a wrong table index or a misplaced range bound moves a result one unit
+/// away from glibc, which llm.c's softmax, attention and loss inherit.
+/// oracle: Static glibc 2.43 expf (FMA variant) and logf on an x86-64-v3 CPU.
+@test
+pub fn exp_and_ln_match_glibc() -> Result[(), String] {
+    for i in 0u64 .. 10 {
+        let got = float.to_bits32(exp(float.from_bits32(EXP_CASES[2 * i])))
+        if got != EXP_CASES[2 * i + 1] {
+            return Error("exp differs from glibc")
+        }
+    }
+    for i in 0u64 .. 7 {
+        let got = float.to_bits32(ln(float.from_bits32(LN_CASES[2 * i])))
+        if got != LN_CASES[2 * i + 1] {
+            return Error("ln differs from glibc")
+        }
+    }
+    Ok(())
+}

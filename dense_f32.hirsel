@@ -1,0 +1,164 @@
+//! Row-major FP32 dense kernels over offsets into flat lists.
+//! Every sum runs serially in ascending index order, so results do not depend on blocking,
+//! vector width or worker count, and match a plain C loop compiled without contraction.
+
+fn check(xs: List[f32], at: u64, n: u64) {
+    let Some(end) = int.checked_add(at, n) else {
+        fail("f32 kernel range overflows")
+    }
+    if end > list.len(xs) {
+        fail("f32 kernel range out of bounds")
+    }
+}
+
+fn check2(xs: List[f32], at: u64, r: u64, c: u64) {
+    let Some(n) = int.checked_mul(r, c) else {
+        fail("f32 kernel shape overflows")
+    }
+    check(xs, at, n)
+}
+
+/// Sets each of the `m` rows of the m x n block at `c_at` to the n values at `row_at`.
+pub fn broadcast_rows(mut c: List[f32], c_at: u64, row: List[f32], row_at: u64, m: u64, n: u64) {
+    check2(c, c_at, m, n)
+    check(row, row_at, n)
+    let src = list.slice(row, row_at, row_at + n)
+    for i in 0u64 .. m {
+        list.copy_from_slice(mut c, c_at + i * n, src)
+    }
+}
+
+/// C += A * transpose(B) for A (m x k), B (n x k) and C (m x n).
+/// Each C[i,j] adds A[i,0]*B[j,0], A[i,1]*B[j,1], ... in order.
+pub fn accumulate_transposed_into(
+    mut c: List[f32],
+    c_at: u64,
+    a: List[f32],
+    a_at: u64,
+    b: List[f32],
+    b_at: u64,
+    m: u64,
+    n: u64,
+    k: u64,
+) {
+    check2(c, c_at, m, n)
+    check2(a, a_at, m, k)
+    check2(b, b_at, n, k)
+    for i in 0u64 .. m {
+        for j in 0u64 .. n {
+            let mut v = c[c_at + i * n + j]
+            for p in 0u64 .. k {
+                v = v + a[a_at + i * k + p] * b[b_at + j * k + p]
+            }
+            c[c_at + i * n + j] = v
+        }
+    }
+}
+
+/// C += A * B for A (m x k), B (k x n) and C (m x n), adding the k products in order.
+pub fn accumulate_into(
+    mut c: List[f32],
+    c_at: u64,
+    a: List[f32],
+    a_at: u64,
+    b: List[f32],
+    b_at: u64,
+    m: u64,
+    n: u64,
+    k: u64,
+) {
+    check2(c, c_at, m, n)
+    check2(a, a_at, m, k)
+    check2(b, b_at, k, n)
+    for i in 0u64 .. m {
+        for p in 0u64 .. k {
+            let s = a[a_at + i * k + p]
+            for j in 0u64 .. n {
+                c[c_at + i * n + j] = c[c_at + i * n + j] + s * b[b_at + p * n + j]
+            }
+        }
+    }
+}
+
+/// C += transpose(A) * B for A (k x m), B (k x n) and C (m x n), adding the k products in order.
+pub fn accumulate_transposed_a_into(
+    mut c: List[f32],
+    c_at: u64,
+    a: List[f32],
+    a_at: u64,
+    b: List[f32],
+    b_at: u64,
+    m: u64,
+    n: u64,
+    k: u64,
+) {
+    check2(c, c_at, m, n)
+    check2(a, a_at, k, m)
+    check2(b, b_at, k, n)
+    for i in 0u64 .. m {
+        for p in 0u64 .. k {
+            let s = a[a_at + p * m + i]
+            for j in 0u64 .. n {
+                c[c_at + i * n + j] = c[c_at + i * n + j] + s * b[b_at + p * n + j]
+            }
+        }
+    }
+}
+
+/// c[j] += a[0,j] + a[1,j] + ... over the m rows of the m x n block at `a_at`, in row order.
+pub fn accumulate_column_sums(
+    mut c: List[f32],
+    c_at: u64,
+    a: List[f32],
+    a_at: u64,
+    m: u64,
+    n: u64,
+) {
+    check(c, c_at, n)
+    check2(a, a_at, m, n)
+    for i in 0u64 .. m {
+        for j in 0u64 .. n {
+            c[c_at + j] = c[c_at + j] + a[a_at + i * n + j]
+        }
+    }
+}
+
+/// Row softmax over the first `active` of every `stride` columns, with the maximum starting
+/// at -10000 and the padding columns set to zero. Uses `elementary_f32.exp`.
+pub fn softmax_rows_into(
+    mut out: List[f32],
+    out_at: u64,
+    x: List[f32],
+    x_at: u64,
+    rows: u64,
+    stride: u64,
+    active: u64,
+) {
+    if active > stride {
+        fail("f32 softmax width exceeds its stride")
+    }
+    check2(out, out_at, rows, stride)
+    check2(x, x_at, rows, stride)
+    for r in 0u64 .. rows {
+        let xi = x_at + r * stride
+        let oi = out_at + r * stride
+        let mut maxval = -10000.0f32
+        for j in 0u64 .. active {
+            if float.gt(x[xi + j], maxval) {
+                maxval = x[xi + j]
+            }
+        }
+        let mut sum = 0.0f32
+        for j in 0u64 .. active {
+            let e = elementary_f32.exp(x[xi + j] - maxval)
+            out[oi + j] = e
+            sum = sum + e
+        }
+        for j in 0u64 .. active {
+            out[oi + j] = out[oi + j] / sum
+        }
+        for j in active .. stride {
+            out[oi + j] = 0.0f32
+        }
+    }
+}
