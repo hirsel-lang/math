@@ -85,152 +85,42 @@ pub fn pack_panels(
     }
 }
 
-fn block6(
-    mut c: List[f32],
-    c_at: u64,
-    ldc: u64,
-    a: List[f32],
-    a_at: u64,
-    ars: u64,
-    acs: u64,
-    panels: List[f32],
-    pan: u64,
-    k: u64,
-) {
-    let mut x0: Simd[f32, 8] = list.lanes(c, c_at)
-    let mut x1: Simd[f32, 8] = list.lanes(c, c_at + ldc)
-    let mut x2: Simd[f32, 8] = list.lanes(c, c_at + 2 * ldc)
-    let mut x3: Simd[f32, 8] = list.lanes(c, c_at + 3 * ldc)
-    let mut x4: Simd[f32, 8] = list.lanes(c, c_at + 4 * ldc)
-    let mut x5: Simd[f32, 8] = list.lanes(c, c_at + 5 * ldc)
-    let mut pa = a_at
-    let r2 = 2 * ars
-    let r3 = 3 * ars
-    let r4 = 4 * ars
-    let r5 = 5 * ars
-    let mut pb = pan
-    let ku = k / 4 * 4
-    let mut p = 0u64
-    while p < ku {
-        let b0: Simd[f32, 8] = list.lanes(panels, pb)
-        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b0))
-        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b0))
-        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + r2]), b0))
-        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + r3]), b0))
-        x4 = simd.add(x4, simd.mul(simd.splat(a[pa + r4]), b0))
-        x5 = simd.add(x5, simd.mul(simd.splat(a[pa + r5]), b0))
-        pa += acs
-        let b1: Simd[f32, 8] = list.lanes(panels, pb + 8)
-        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b1))
-        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b1))
-        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + r2]), b1))
-        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + r3]), b1))
-        x4 = simd.add(x4, simd.mul(simd.splat(a[pa + r4]), b1))
-        x5 = simd.add(x5, simd.mul(simd.splat(a[pa + r5]), b1))
-        pa += acs
-        let b2: Simd[f32, 8] = list.lanes(panels, pb + 16)
-        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b2))
-        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b2))
-        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + r2]), b2))
-        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + r3]), b2))
-        x4 = simd.add(x4, simd.mul(simd.splat(a[pa + r4]), b2))
-        x5 = simd.add(x5, simd.mul(simd.splat(a[pa + r5]), b2))
-        pa += acs
-        let b3: Simd[f32, 8] = list.lanes(panels, pb + 24)
-        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b3))
-        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b3))
-        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + r2]), b3))
-        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + r3]), b3))
-        x4 = simd.add(x4, simd.mul(simd.splat(a[pa + r4]), b3))
-        x5 = simd.add(x5, simd.mul(simd.splat(a[pa + r5]), b3))
-        pa += acs
-        pb += 4 * PANEL
-        p += 4
+fn pack_rows3(mut ap: List[f32], a: List[f32], a_at: u64, a_row: u64, a_col: u64, k: u64) {
+    let mut q = 0u64
+    let mut src = a_at
+    for _ in 0u64 .. k {
+        ap[q] = a[src]
+        ap[q + 1] = a[src + a_row]
+        ap[q + 2] = a[src + 2 * a_row]
+        q += 3
+        src += a_col
     }
-    while p < k {
-        let b0: Simd[f32, 8] = list.lanes(panels, pb)
-        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b0))
-        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b0))
-        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + r2]), b0))
-        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + r3]), b0))
-        x4 = simd.add(x4, simd.mul(simd.splat(a[pa + r4]), b0))
-        x5 = simd.add(x5, simd.mul(simd.splat(a[pa + r5]), b0))
-        pa += acs
-        pb += PANEL
-        p += 1
-    }
-    list.set_lanes(mut c, c_at, x0)
-    list.set_lanes(mut c, c_at + ldc, x1)
-    list.set_lanes(mut c, c_at + 2 * ldc, x2)
-    list.set_lanes(mut c, c_at + 3 * ldc, x3)
-    list.set_lanes(mut c, c_at + 4 * ldc, x4)
-    list.set_lanes(mut c, c_at + 5 * ldc, x5)
 }
 
-fn block4(
+fn block3(
     mut c: List[f32],
     c_at: u64,
     ldc: u64,
-    a: List[f32],
-    a_at: u64,
-    ars: u64,
-    acs: u64,
+    ap: List[f32],
     panels: List[f32],
     pan: u64,
     k: u64,
 ) {
+    check(ap, 0, 3 * k)
+    check(panels, pan, PANEL * k)
     let mut x0: Simd[f32, 8] = list.lanes(c, c_at)
     let mut x1: Simd[f32, 8] = list.lanes(c, c_at + ldc)
     let mut x2: Simd[f32, 8] = list.lanes(c, c_at + 2 * ldc)
-    let mut x3: Simd[f32, 8] = list.lanes(c, c_at + 3 * ldc)
-    let mut pa = a_at
-    let r2 = 2 * ars
-    let r3 = 3 * ars
-    let mut pb = pan
-    let ku = k / 4 * 4
-    let mut p = 0u64
-    while p < ku {
-        let b0: Simd[f32, 8] = list.lanes(panels, pb)
-        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b0))
-        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b0))
-        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + r2]), b0))
-        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + r3]), b0))
-        pa += acs
-        let b1: Simd[f32, 8] = list.lanes(panels, pb + 8)
-        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b1))
-        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b1))
-        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + r2]), b1))
-        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + r3]), b1))
-        pa += acs
-        let b2: Simd[f32, 8] = list.lanes(panels, pb + 16)
-        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b2))
-        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b2))
-        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + r2]), b2))
-        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + r3]), b2))
-        pa += acs
-        let b3: Simd[f32, 8] = list.lanes(panels, pb + 24)
-        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b3))
-        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b3))
-        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + r2]), b3))
-        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + r3]), b3))
-        pa += acs
-        pb += 4 * PANEL
-        p += 4
-    }
-    while p < k {
-        let b0: Simd[f32, 8] = list.lanes(panels, pb)
-        x0 = simd.add(x0, simd.mul(simd.splat(a[pa]), b0))
-        x1 = simd.add(x1, simd.mul(simd.splat(a[pa + ars]), b0))
-        x2 = simd.add(x2, simd.mul(simd.splat(a[pa + r2]), b0))
-        x3 = simd.add(x3, simd.mul(simd.splat(a[pa + r3]), b0))
-        pa += acs
-        pb += PANEL
-        p += 1
+    for p in 0u64 .. k {
+        let b: Simd[f32, 8] = list.lanes(panels, pan + p * PANEL)
+        let q = p * 3
+        x0 = simd.add(x0, simd.mul(simd.splat(ap[q]), b))
+        x1 = simd.add(x1, simd.mul(simd.splat(ap[q + 1]), b))
+        x2 = simd.add(x2, simd.mul(simd.splat(ap[q + 2]), b))
     }
     list.set_lanes(mut c, c_at, x0)
     list.set_lanes(mut c, c_at + ldc, x1)
     list.set_lanes(mut c, c_at + 2 * ldc, x2)
-    list.set_lanes(mut c, c_at + 3 * ldc, x3)
 }
 
 fn block1(
@@ -297,23 +187,24 @@ pub fn accumulate_panels(
         return
     }
     let full = n / PANEL
-    let m6 = m / 6 * 6
-    let m4 = m6 + (m - m6) / 4 * 4
+    let mr = m / 3 * 3
+    let mut ap: List[f32] = list.new()
+    list.fill(mut ap, 3 * k, 0.0f32)
+    let mut i = 0u64
+    while i < mr {
+        pack_rows3(mut ap, a, a_at + i * a_row, a_row, a_col, k)
+        for jp in 0u64 .. full {
+            block3(mut c, c_at + i * n + jp * PANEL, n, ap, panels, jp * PANEL * k, k)
+        }
+        i += 3
+    }
     for jp in 0u64 .. full {
         let pan = jp * PANEL * k
         let col = c_at + jp * PANEL
-        let mut i = 0u64
-        while i < m6 {
-            block6(mut c, col + i * n, n, a, a_at + i * a_row, a_row, a_col, panels, pan, k)
-            i += 6
-        }
-        while i < m4 {
-            block4(mut c, col + i * n, n, a, a_at + i * a_row, a_row, a_col, panels, pan, k)
-            i += 4
-        }
-        while i < m {
-            block1(mut c, col + i * n, n, a, a_at + i * a_row, a_row, a_col, panels, pan, k)
-            i += 1
+        let mut r = mr
+        while r < m {
+            block1(mut c, col + r * n, n, a, a_at + r * a_row, a_row, a_col, panels, pan, k)
+            r += 1
         }
     }
     let rest = n - full * PANEL
