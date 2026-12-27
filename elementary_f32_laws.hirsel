@@ -44,11 +44,75 @@ const LN_CASES: Inline[
     0xbeb7307au32,
 ]
 
+const TANH_CASES: Inline[
+    u32,
+    26,
+] = [
+    0x00000001u32,
+    0x00000001u32,
+    0x80000000u32,
+    0x80000000u32,
+    0x33800000u32,
+    0x33800000u32,
+    0x39000000u32,
+    0x39000000u32,
+    0x3a000000u32,
+    0x39ffffffu32,
+    0x3f000000u32,
+    0x3eec9a9fu32,
+    0xbfc00000u32,
+    0xbf67b7ccu32,
+    0x41102cb3u32,
+    0x3f7fffffu32,
+    0x41102cb4u32,
+    0x3f800000u32,
+    0xc1200000u32,
+    0xbf800000u32,
+    0x7f800000u32,
+    0x3f800000u32,
+    0xff800000u32,
+    0xbf800000u32,
+    0x7fc00000u32,
+    0x7fc00000u32,
+]
+
+const COSH_CASES: Inline[
+    u32,
+    26,
+] = [
+    0x00000000u32,
+    0x3f800000u32,
+    0x32000000u32,
+    0x3f800000u32,
+    0x39000000u32,
+    0x3f800000u32,
+    0x3c000000u32,
+    0x3f800100u32,
+    0x3f000000u32,
+    0x3f90560cu32,
+    0xc0a00000u32,
+    0x42946b7eu32,
+    0x3fc01045u32,
+    0x40169f34u32,
+    0x415e0a9cu32,
+    0x4901e378u32,
+    0x3eb69a93u32,
+    0x3f883a32u32,
+    0x42b2d4fcu32,
+    0x7f7fffecu32,
+    0x42b2d4fdu32,
+    0x7f800000u32,
+    0x7f800000u32,
+    0x7f800000u32,
+    0x7fc00000u32,
+    0x7fc00000u32,
+]
+
 /// bug: A dropped fused step, a wrong table index or a misplaced range bound moves a result one unit
-/// away from glibc, which llm.c's softmax, attention and loss inherit.
-/// oracle: Static glibc 2.43 expf (FMA variant) and logf on an x86-64-v3 CPU.
+/// away from glibc, which llm.c's softmax, attention, loss and GELU inherit.
+/// oracle: Static glibc 2.43 expf (FMA variant), logf, tanhf and coshf on an x86-64-v3 CPU.
 @test
-pub fn exp_and_ln_match_glibc() -> Result[(), String] {
+pub fn elementary_functions_match_glibc() -> Result[(), String] {
     for i in 0u64 .. 10 {
         let got = float.to_bits32(exp(float.from_bits32(EXP_CASES[2 * i])))
         if got != EXP_CASES[2 * i + 1] {
@@ -59,6 +123,18 @@ pub fn exp_and_ln_match_glibc() -> Result[(), String] {
         let got = float.to_bits32(ln(float.from_bits32(LN_CASES[2 * i])))
         if got != LN_CASES[2 * i + 1] {
             return Error("ln differs from glibc")
+        }
+    }
+    for i in 0u64 .. 13 {
+        let got = float.to_bits32(tanh(float.from_bits32(TANH_CASES[2 * i])))
+        if got != TANH_CASES[2 * i + 1] {
+            return Error("tanh differs from glibc at case \(i)")
+        }
+    }
+    for i in 0u64 .. 13 {
+        let got = float.to_bits32(cosh(float.from_bits32(COSH_CASES[2 * i])))
+        if got != COSH_CASES[2 * i + 1] {
+            return Error("cosh differs from glibc at case \(i)")
         }
     }
     Ok(())

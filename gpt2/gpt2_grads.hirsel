@@ -109,7 +109,7 @@ fn weight_grads(
     r1: u64,
     rows: u64,
 ) {
-    math.dense_f32.pack_panels(mut pack, inp, inp_at, cols, 1, rows, cols)
+    math.dense_f32.pack_panels(mut pack, 0, inp, inp_at, cols, 1, rows, cols)
     math.dense_f32.accumulate_panels(
         mut g,
         g_at,
@@ -118,6 +118,7 @@ fn weight_grads(
         1,
         oc,
         pack,
+        0,
         r1 - r0,
         cols,
         rows,
@@ -356,7 +357,34 @@ fn grads_unit(take ch: Shared[Chain], take sh: Shard, s: Shape) -> Shard {
 fn adamw(mut sh: Shard, opt: Adam, c1: f32, c2: f32) {
     let one_minus_b1 = 1.0f32 - opt.beta1
     let one_minus_b2 = 1.0f32 - opt.beta2
-    for i in 0u64 .. list.len(sh.params) {
+    let n = list.len(sh.params)
+    let n8 = n / 8 * 8
+    let b1: Simd[f32, 8] = simd.splat(opt.beta1)
+    let b2: Simd[f32, 8] = simd.splat(opt.beta2)
+    let mb1: Simd[f32, 8] = simd.splat(one_minus_b1)
+    let mb2: Simd[f32, 8] = simd.splat(one_minus_b2)
+    let c1v: Simd[f32, 8] = simd.splat(c1)
+    let c2v: Simd[f32, 8] = simd.splat(c2)
+    let lr: Simd[f32, 8] = simd.splat(opt.learning_rate)
+    let eps: Simd[f32, 8] = simd.splat(opt.eps)
+    let wd: Simd[f32, 8] = simd.splat(opt.weight_decay)
+    let mut i = 0u64
+    while i < n8 {
+        let param: Simd[f32, 8] = list.lanes(sh.params, i)
+        let grad: Simd[f32, 8] = list.lanes(sh.grads, i)
+        let m1: Simd[f32, 8] = list.lanes(sh.moment1, i)
+        let m2: Simd[f32, 8] = list.lanes(sh.moment2, i)
+        let m = simd.add(simd.mul(b1, m1), simd.mul(mb1, grad))
+        let v = simd.add(simd.mul(b2, m2), simd.mul(simd.mul(mb2, grad), grad))
+        let m_hat = simd.div(m, c1v)
+        let v_hat = simd.div(v, c2v)
+        list.set_lanes(mut sh.moment1, i, m)
+        list.set_lanes(mut sh.moment2, i, v)
+        let step = simd.add(simd.div(m_hat, simd.add(simd.sqrt(v_hat), eps)), simd.mul(wd, param))
+        list.set_lanes(mut sh.params, i, simd.sub(param, simd.mul(lr, step)))
+        i += 8
+    }
+    while i < n {
         let param = sh.params[i]
         let grad = sh.grads[i]
         let m = opt.beta1 * sh.moment1[i] + one_minus_b1 * grad
@@ -369,6 +397,7 @@ fn adamw(mut sh: Shard, opt: Adam, c1: f32, c2: f32) {
             i
         ] = param -
             opt.learning_rate * (m_hat / (float.sqrt(v_hat) + opt.eps) + opt.weight_decay * param)
+        i += 1
     }
 }
 

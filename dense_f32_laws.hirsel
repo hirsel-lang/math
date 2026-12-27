@@ -43,14 +43,7 @@ fn same(c: List[f32], m: u64, n: u64, k: u64) -> bool {
     true
 }
 
-/// bug: A wrong row block boundary, column tail offset, panel padding or unrolled-step remainder
-/// drops or repeats a product for shapes that are not multiples of the tile.
-/// oracle: Products and sums of small integers, exact in both f64 and f32.
-@test
-pub fn accumulate_matches_integer_products() -> Result[(), String] {
-    let m = 11u64
-    let n = 11u64
-    let k = 6u64
+fn products_match(m: u64, n: u64, k: u64) -> Result[(), String] {
     let mut a: List[f32] = list.new()
     let mut at: List[f32] = list.new()
     let mut b: List[f32] = list.new()
@@ -80,17 +73,28 @@ pub fn accumulate_matches_integer_products() -> Result[(), String] {
     let mut c = start(m, n)
     accumulate_into(mut c, 0, a, 0, b, 0, m, n, k, mut scratch)
     if !same(c, m, n, k) {
-        return Error("accumulate_into differs")
+        return Error("accumulate_into differs at \(m) x \(n) x \(k)")
     }
     let mut c = start(m, n)
     accumulate_transposed_into(mut c, 0, a, 0, bt, 0, m, n, k, mut scratch)
     if !same(c, m, n, k) {
-        return Error("accumulate_transposed_into differs")
+        return Error("accumulate_transposed_into differs at \(m) x \(n) x \(k)")
     }
     let mut c = start(m, n)
     accumulate_transposed_a_into(mut c, 0, at, 0, b, 0, m, n, k, mut scratch)
     if !same(c, m, n, k) {
-        return Error("accumulate_transposed_a_into differs")
+        return Error("accumulate_transposed_a_into differs at \(m) x \(n) x \(k)")
     }
+    Ok(())
+}
+
+/// bug: A wrong row or depth block boundary, column tail offset, panel padding or unrolled-step
+/// remainder drops or repeats a product for shapes that are not multiples of the tile.
+/// oracle: Products and sums of small integers, exact in both f64 and f32.
+@test
+pub fn accumulate_matches_integer_products() -> Result[(), String] {
+    products_match(11, 11, 6)?
+    products_match(11, 35, 7)?
+    products_match(131, 17, 263)?
     Ok(())
 }

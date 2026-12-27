@@ -69,26 +69,82 @@ fn matmul_forward(
     inp: List[f32],
     inp_at: u64,
     params: List[f32],
-    weight: u64,
+    panels: List[f32],
+    panels_at: u64,
     bias: u64,
     rows: u64,
     c: u64,
     oc: u64,
-    mut pack: List[f32],
 ) {
     math.dense_f32.broadcast_rows(mut out, out_at, params, bias, rows, oc)
-    math.dense_f32.accumulate_transposed_into(
+    math.dense_f32.accumulate_panels(
         mut out,
         out_at,
         inp,
         inp_at,
-        params,
-        weight,
+        c,
+        1,
+        panels,
+        panels_at,
         rows,
         oc,
         c,
-        mut pack,
     )
+}
+
+const LANES: Inline[u32, 8] = [0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32]
+
+fn lanes8(x: f32) -> Simd[f32, 8] {
+    simd.splat(x)
+}
+
+fn lane_mask(valid: u64) -> Simd[u32, 8] {
+    let iota: Simd[u32, 8] = simd.from(LANES)
+    let n: u32 = int.truncate(std.order.min(valid, 8))
+    simd.lt(iota, simd.splat(n))
+}
+
+fn row_lanes(xs: List[f32], at: u64, j: u64, t: u64) -> Simd[f32, 8] {
+    if j + 8 <= t {
+        return list.lanes(xs, at)
+    }
+    let mut tmp: Inline[f32, 8] = [0.0f32; 8]
+    for l in 0u64 .. t - j {
+        tmp[l] = xs[at + l]
+    }
+    simd.from(tmp)
+}
+
+fn set_row_lanes(mut xs: List[f32], at: u64, j: u64, t: u64, valid: u64, v: Simd[f32, 8]) {
+    if valid >= 8 {
+        list.set_lanes(mut xs, at, v)
+    } else if j + 8 <= t {
+        let old: Simd[f32, 8] = list.lanes(xs, at)
+        list.set_lanes(mut xs, at, simd.select(lane_mask(valid), v, old))
+    } else {
+        let mut tmp: Inline[f32, 8] = [0.0f32; 8]
+        inline.set_lanes(mut tmp, 0, v)
+        for l in 0u64 .. valid {
+            xs[at + l] = tmp[l]
+        }
+    }
+}
+
+fn transpose_heads(
+    mut dst: List[f32],
+    tp: u64,
+    inp: List[f32],
+    at: u64,
+    stride: u64,
+    t: u64,
+    hs: u64,
+) {
+    for t2 in 0u64 .. t {
+        let row = at + t2 * stride
+        for i in 0u64 .. hs {
+            dst[i * tp + t2] = inp[row + i]
+        }
+    }
 }
 
 fn attention_forward(
@@ -104,31 +160,42 @@ fn attention_forward(
 ) {
     let c3 = c * 3
     let hs = c / nh
+    let hs8 = hs / 8 * 8
+    let tp = (t + 7) / 8 * 8
     let hsf: f32 = float.from_int(hs)
     let scale: f32 = float.narrow(1.0 / float.widen(float.sqrt(hsf)))
     let qkv0 = layer * b * t * c3
     let out0 = layer * b * t * c
     let att0 = layer * b * nh * t * t
+    let mut kt: List[f32] = list.new()
+    list.fill(mut kt, hs * tp, 0.0f32)
     for bb in 0u64 .. b {
-        for tt in 0u64 .. t {
-            for h in 0u64 .. nh {
-                let q = qkv0 + bb * t * c3 + tt * c3 + h * hs
+        for h in 0u64 .. nh {
+            let base = qkv0 + bb * t * c3 + h * hs
+            transpose_heads(mut kt, tp, inp, base + c, c3, t, hs)
+            for tt in 0u64 .. t {
+                let n = tt + 1
+                let q = base + tt * c3
                 let a = att0 + bb * nh * t * t + h * t * t + tt * t
-                let mut maxval = -10000.0f32
-                for t2 in 0u64 .. tt + 1 {
-                    let k = qkv0 + bb * t * c3 + t2 * c3 + h * hs + c
-                    let mut val = 0.0f32
+                let mut j = 0u64
+                while j < n {
+                    let mut acc: Simd[f32, 8] = simd.splat(0.0f32)
                     for i in 0u64 .. hs {
-                        val = val + inp[q + i] * inp[k + i]
+                        let kv: Simd[f32, 8] = list.lanes(kt, i * tp + j)
+                        acc = simd.add(acc, simd.mul(lanes8(inp[q + i]), kv))
                     }
-                    val = val * scale
+                    set_row_lanes(mut preatt, a + j, j, t, n - j, simd.mul(acc, lanes8(scale)))
+                    j += 8
+                }
+                let mut maxval = -10000.0f32
+                for t2 in 0u64 .. n {
+                    let val = preatt[a + t2]
                     if float.gt(val, maxval) {
                         maxval = val
                     }
-                    preatt[a + t2] = val
                 }
                 let mut expsum = 0.0f32
-                for t2 in 0u64 .. tt + 1 {
+                for t2 in 0u64 .. n {
                     let expv = math.elementary_f32.exp(preatt[a + t2] - maxval)
                     expsum = expsum + expv
                     att[a + t2] = expv
@@ -138,23 +205,38 @@ fn attention_forward(
                 } else {
                     1.0f32 / expsum
                 }
-                for t2 in 0u64 .. t {
-                    if t2 <= tt {
-                        att[a + t2] = att[a + t2] * expsum_inv
+                let inv: Simd[f32, 8] = simd.splat(expsum_inv)
+                let zero: Simd[f32, 8] = simd.splat(0.0f32)
+                j = 0
+                while j < t {
+                    let v = row_lanes(att, a + j, j, t)
+                    let live = if n > j {
+                        n - j
                     } else {
-                        att[a + t2] = 0.0f32
+                        0
                     }
+                    let r = simd.select(lane_mask(live), simd.mul(v, inv), zero)
+                    set_row_lanes(mut att, a + j, j, t, t - j, r)
+                    j += 8
                 }
                 let o = out0 + bb * t * c + tt * c + h * hs
-                for i in 0u64 .. hs {
-                    out[o + i] = 0.0f32
-                }
-                for t2 in 0u64 .. tt + 1 {
-                    let v = qkv0 + bb * t * c3 + t2 * c3 + h * hs + c * 2
-                    let w = att[a + t2]
-                    for i in 0u64 .. hs {
-                        out[o + i] = out[o + i] + w * inp[v + i]
+                let mut i = 0u64
+                while i < hs8 {
+                    let mut acc: Simd[f32, 8] = simd.splat(0.0f32)
+                    for t2 in 0u64 .. n {
+                        let vv: Simd[f32, 8] = list.lanes(inp, base + t2 * c3 + c * 2 + i)
+                        acc = simd.add(acc, simd.mul(lanes8(att[a + t2]), vv))
                     }
+                    list.set_lanes(mut out, o + i, acc)
+                    i += 8
+                }
+                while i < hs {
+                    let mut x = 0.0f32
+                    for t2 in 0u64 .. n {
+                        x = x + att[a + t2] * inp[base + t2 * c3 + c * 2 + i]
+                    }
+                    out[o + i] = x
+                    i += 1
                 }
             }
         }
@@ -176,40 +258,92 @@ fn attention_backward(
 ) {
     let c3 = c * 3
     let hs = c / nh
+    let hs8 = hs / 8 * 8
+    let tp = (t + 7) / 8 * 8
     let hsf: f32 = float.from_int(hs)
     let scale = 1.0f32 / float.sqrt(hsf)
+    let sv: Simd[f32, 8] = simd.splat(scale)
     let qkv0 = layer * b * t * c3
     let out0 = layer * b * t * c
     let att0 = layer * b * nh * t * t
+    let iota: Simd[u32, 8] = simd.from(LANES)
+    let one: Simd[f32, 8] = simd.splat(1.0f32)
+    let zero: Simd[f32, 8] = simd.splat(0.0f32)
+    let mut vt: List[f32] = list.new()
+    list.fill(mut vt, hs * tp, 0.0f32)
     for bb in 0u64 .. b {
-        for tt in 0u64 .. t {
-            for h in 0u64 .. nh {
+        for h in 0u64 .. nh {
+            let base = qkv0 + bb * t * c3 + h * hs
+            transpose_heads(mut vt, tp, inp, base + c * 2, c3, t, hs)
+            for tt in 0u64 .. t {
+                let n = tt + 1
                 let a = att0 + bb * nh * t * t + h * t * t + tt * t
-                let q = qkv0 + bb * t * c3 + tt * c3 + h * hs
+                let q = base + tt * c3
                 let dy = out0 + bb * t * c + tt * c + h * hs
-                for t2 in 0u64 .. tt + 1 {
-                    let v = qkv0 + bb * t * c3 + t2 * c3 + h * hs + c * 2
+                let mut j = 0u64
+                while j < n {
+                    let mut acc = row_lanes(datt, a + j, j, t)
                     for i in 0u64 .. hs {
-                        datt[a + t2] = datt[a + t2] + inp[v + i] * dout[dy + i]
+                        let vv: Simd[f32, 8] = list.lanes(vt, i * tp + j)
+                        acc = simd.add(acc, simd.mul(vv, lanes8(dout[dy + i])))
+                    }
+                    set_row_lanes(mut datt, a + j, j, t, n - j, acc)
+                    j += 8
+                }
+                for t2 in 0u64 .. n {
+                    let v = base + t2 * c3 + c * 2
+                    let w: Simd[f32, 8] = simd.splat(att[a + t2])
+                    let mut i = 0u64
+                    while i < hs8 {
+                        let d: Simd[f32, 8] = list.lanes(dinp, v + i)
+                        let g: Simd[f32, 8] = list.lanes(dout, dy + i)
+                        list.set_lanes(mut dinp, v + i, simd.add(d, simd.mul(w, g)))
+                        i += 8
+                    }
+                    while i < hs {
                         dinp[v + i] = dinp[v + i] + att[a + t2] * dout[dy + i]
+                        i += 1
                     }
                 }
-                for t2 in 0u64 .. tt + 1 {
-                    for t3 in 0u64 .. tt + 1 {
-                        let indicator = if t2 == t3 {
-                            1.0f32
-                        } else {
-                            0.0f32
-                        }
-                        let local_derivative = att[a + t2] * (indicator - att[a + t3])
-                        dpreatt[a + t3] = dpreatt[a + t3] + local_derivative * datt[a + t2]
+                j = 0
+                while j < n {
+                    let mut acc = row_lanes(dpreatt, a + j, j, t)
+                    let at3 = row_lanes(att, a + j, j, t)
+                    let t3: Simd[u32, 8] = simd.wrapping_add(iota, simd.splat(int.truncate(j)))
+                    for t2 in 0u64 .. n {
+                        let t2v: u32 = int.truncate(t2)
+                        let indicator = simd.select(simd.eq(t3, simd.splat(t2v)), one, zero)
+                        let local = simd.mul(lanes8(att[a + t2]), simd.sub(indicator, at3))
+                        acc = simd.add(acc, simd.mul(local, lanes8(datt[a + t2])))
                     }
+                    set_row_lanes(mut dpreatt, a + j, j, t, n - j, acc)
+                    j += 8
                 }
-                for t2 in 0u64 .. tt + 1 {
-                    let k = qkv0 + bb * t * c3 + t2 * c3 + h * hs + c
-                    for i in 0u64 .. hs {
+                for t2 in 0u64 .. n {
+                    let k = base + t2 * c3 + c
+                    let dp: Simd[f32, 8] = simd.splat(dpreatt[a + t2])
+                    let mut i = 0u64
+                    while i < hs8 {
+                        let kv: Simd[f32, 8] = list.lanes(inp, k + i)
+                        let qv: Simd[f32, 8] = list.lanes(inp, q + i)
+                        let dq: Simd[f32, 8] = list.lanes(dinp, q + i)
+                        list.set_lanes(
+                            mut dinp,
+                            q + i,
+                            simd.add(dq, simd.mul(simd.mul(kv, dp), sv)),
+                        )
+                        let dk: Simd[f32, 8] = list.lanes(dinp, k + i)
+                        list.set_lanes(
+                            mut dinp,
+                            k + i,
+                            simd.add(dk, simd.mul(simd.mul(qv, dp), sv)),
+                        )
+                        i += 8
+                    }
+                    while i < hs {
                         dinp[q + i] = dinp[q + i] + inp[k + i] * dpreatt[a + t2] * scale
                         dinp[k + i] = dinp[k + i] + inp[q + i] * dpreatt[a + t2] * scale
+                        i += 1
                     }
                 }
             }
@@ -226,7 +360,7 @@ fn gelu_forward(mut out: List[f32], inp: List[f32], at: u64, n: u64) {
     for i in at .. at + n {
         let x = inp[i]
         let cube = 0.044715f32 * x * x * x
-        out[i] = 0.5f32 * x * (1.0f32 + std.float.tanh_f32(s * (x + cube)))
+        out[i] = 0.5f32 * x * (1.0f32 + math.elementary_f32.tanh(s * (x + cube)))
     }
 }
 
@@ -237,8 +371,8 @@ fn gelu_backward(mut dinp: List[f32], inp: List[f32], dout: List[f32], at: u64, 
         let x = inp[i]
         let cube = 0.044715f32 * x * x * x
         let tanh_arg = s * (x + cube)
-        let tanh_out = std.float.tanh_f32(tanh_arg)
-        let cosh_out = std.float.cosh_f32(tanh_arg)
+        let tanh_out = math.elementary_f32.tanh(tanh_arg)
+        let cosh_out = math.elementary_f32.cosh(tanh_arg)
         let sech_out = 1.0f32 / (cosh_out * cosh_out)
         let local_grad = 0.5f32 * (1.0f32 + tanh_out)
             + x * 0.5f32 * sech_out * s * (1.0f32 + k * x * x)
@@ -344,14 +478,7 @@ fn layernorm_backward_input(
     }
 }
 
-fn layer_forward(
-    mut a: Acts,
-    mut pack: List[f32],
-    params: List[f32],
-    s: Shape,
-    layer: u64,
-    b: u64,
-) {
+fn layer_forward(mut a: Acts, params: List[f32], panels: List[f32], s: Shape, layer: u64, b: u64) {
     let t = s.t
     let c = s.c
     let po = s.po
@@ -392,12 +519,12 @@ fn layer_forward(
         a.ln1,
         lc,
         params,
-        po[4] + layer * 3 * c * c,
+        panels,
+        panel_at(s, 4, layer, false),
         po[5] + layer * 3 * c,
         bt,
         c,
         3 * c,
-        mut pack,
     )
     attention_forward(mut a.atty, mut a.preatt, mut a.att, layer, a.qkv, b, t, c, s.nh)
     matmul_forward(
@@ -406,12 +533,12 @@ fn layer_forward(
         a.atty,
         lc,
         params,
-        po[6] + layer * c * c,
+        panels,
+        panel_at(s, 6, layer, false),
         po[7] + layer * c,
         bt,
         c,
         c,
-        mut pack,
     )
     if layer == 0 {
         residual_forward(mut a.residual2, lc, a.encoded, 0, a.attproj, lc, bt * c)
@@ -437,12 +564,12 @@ fn layer_forward(
         a.ln2,
         lc,
         params,
-        po[10] + layer * 4 * c * c,
+        panels,
+        panel_at(s, 10, layer, false),
         po[11] + layer * 4 * c,
         bt,
         c,
         4 * c,
-        mut pack,
     )
     gelu_forward(mut a.fch_gelu, a.fch, lc * 4, bt * 4 * c)
     matmul_forward(
@@ -451,17 +578,17 @@ fn layer_forward(
         a.fch_gelu,
         lc * 4,
         params,
-        po[12] + layer * 4 * c * c,
+        panels,
+        panel_at(s, 12, layer, false),
         po[13] + layer * c,
         bt,
         4 * c,
         c,
-        mut pack,
     )
     residual_forward(mut a.residual3, lc, a.residual2, lc, a.fcproj, lc, bt * c)
 }
 
-fn forward_part(mut p: Part, params: List[f32], s: Shape, with_targets: bool) {
+fn forward_part(mut p: Part, params: List[f32], panels: List[f32], s: Shape, with_targets: bool) {
     let b = p.b
     let t = s.t
     let c = s.c
@@ -469,7 +596,7 @@ fn forward_part(mut p: Part, params: List[f32], s: Shape, with_targets: bool) {
     let vp = s.vp
     encoder_forward(mut p.acts.encoded, p.inputs, params, s.po[0], s.po[1], b, t, c)
     for layer in 0u64 .. s.l {
-        layer_forward(mut p.acts, mut p.pack, params, s, layer, b)
+        layer_forward(mut p.acts, params, panels, s, layer, b)
     }
     layernorm_forward(
         mut p.acts.lnf,
@@ -485,17 +612,18 @@ fn forward_part(mut p: Part, params: List[f32], s: Shape, with_targets: bool) {
         c,
     )
     list.fill_slice(mut p.acts.logits, 0, bt * vp, 0.0f32)
-    math.dense_f32.accumulate_transposed_into(
+    math.dense_f32.accumulate_panels(
         mut p.acts.logits,
         0,
         p.acts.lnf,
         0,
-        params,
-        s.po[0],
+        c,
+        1,
+        panels,
+        panel_at(s, 0, 0, false),
         bt,
         vp,
         c,
-        mut p.pack,
     )
     math.dense_f32.softmax_rows_into(mut p.acts.probs, 0, p.acts.logits, 0, bt, vp, s.v)
     if with_targets {
@@ -508,9 +636,9 @@ fn forward_part(mut p: Part, params: List[f32], s: Shape, with_targets: bool) {
 
 fn layer_backward(
     mut d: Acts,
-    mut pack: List[f32],
     a: Acts,
     params: List[f32],
+    panels: List[f32],
     s: Shape,
     layer: u64,
     b: u64,
@@ -521,30 +649,32 @@ fn layer_backward(
     let bt = b * t
     let lc = layer * bt * c
     residual_backward(mut d.residual2, lc, mut d.fcproj, lc, d.residual3, lc, bt * c)
-    math.dense_f32.accumulate_into(
+    math.dense_f32.accumulate_panels(
         mut d.fch_gelu,
         lc * 4,
         d.fcproj,
         lc,
-        params,
-        po[12] + layer * 4 * c * c,
+        c,
+        1,
+        panels,
+        panel_at(s, 12, layer, true),
         bt,
         4 * c,
         c,
-        mut pack,
     )
     gelu_backward(mut d.fch, a.fch, d.fch_gelu, lc * 4, bt * 4 * c)
-    math.dense_f32.accumulate_into(
+    math.dense_f32.accumulate_panels(
         mut d.ln2,
         lc,
         d.fch,
         lc * 4,
-        params,
-        po[10] + layer * 4 * c * c,
+        4 * c,
+        1,
+        panels,
+        panel_at(s, 10, layer, true),
         bt,
         c,
         4 * c,
-        mut pack,
     )
     layernorm_backward_input(
         mut d.residual2,
@@ -565,17 +695,18 @@ fn layer_backward(
     } else {
         residual_backward(mut d.residual3, lc - bt * c, mut d.attproj, lc, d.residual2, lc, bt * c)
     }
-    math.dense_f32.accumulate_into(
+    math.dense_f32.accumulate_panels(
         mut d.atty,
         lc,
         d.attproj,
         lc,
-        params,
-        po[6] + layer * c * c,
+        c,
+        1,
+        panels,
+        panel_at(s, 6, layer, true),
         bt,
         c,
         c,
-        mut pack,
     )
     attention_backward(
         mut d.qkv,
@@ -590,17 +721,18 @@ fn layer_backward(
         c,
         s.nh,
     )
-    math.dense_f32.accumulate_into(
+    math.dense_f32.accumulate_panels(
         mut d.ln1,
         lc,
         d.qkv,
         lc * 3,
-        params,
-        po[4] + layer * 3 * c * c,
+        3 * c,
+        1,
+        panels,
+        panel_at(s, 4, layer, true),
         bt,
         c,
         3 * c,
-        mut pack,
     )
     if layer == 0 {
         layernorm_backward_input(
@@ -635,7 +767,7 @@ fn layer_backward(
     }
 }
 
-fn backward_part(mut p: Part, params: List[f32], s: Shape) {
+fn backward_part(mut p: Part, params: List[f32], panels: List[f32], s: Shape) {
     let b = p.b
     let bt = b * s.t
     let c = s.c
@@ -651,17 +783,18 @@ fn backward_part(mut p: Part, params: List[f32], s: Shape) {
         s.v,
         vp,
     )
-    math.dense_f32.accumulate_into(
+    math.dense_f32.accumulate_panels(
         mut p.dacts.lnf,
         0,
         p.dacts.logits,
         0,
-        params,
-        s.po[0],
+        vp,
+        1,
+        panels,
+        panel_at(s, 0, 0, true),
         bt,
         c,
         vp,
-        mut p.pack,
     )
     let last = (s.l - 1) * bt * c
     layernorm_backward_input(
@@ -681,7 +814,7 @@ fn backward_part(mut p: Part, params: List[f32], s: Shape) {
     let mut layer = s.l
     while layer > 0 {
         layer -= 1
-        layer_backward(mut p.dacts, mut p.pack, p.acts, params, s, layer, b)
+        layer_backward(mut p.dacts, p.acts, params, panels, s, layer, b)
     }
     p.clean = false
 }

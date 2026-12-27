@@ -76,7 +76,6 @@ type Part: shareable + cross {
     dacts: Acts,
     inputs: List[u32],
     targets: List[u32],
-    pack: List[f32],
     clean: bool
 }
 
@@ -92,11 +91,18 @@ type Shard: shareable + cross {
     pack: List[f32]
 }
 
+type Weights: shareable + cross {
+    params: List[f32],
+    panels: List[f32]
+}
+
 pub opaque type Model: shareable + send {
     config: Config,
     shape: Shape,
     shards: List[Shard],
-    weights: Option[Shared[List[f32]]],
+    panels: List[f32],
+    weights: Option[Shared[Weights]],
+    fresh: bool,
     parts: List[Part],
     frozen: Option[Shared[Chain]],
     workers: u64,
@@ -289,19 +295,66 @@ fn clear_acts(mut a: Acts) {
     clear(mut a.losses)
 }
 
-fn pack_len(s: Shape) -> u64 {
-    let c = s.c
-    let mut most = math.dense_f32.panel_len(c, s.vp)
-    for n in [
-        math.dense_f32.panel_len(s.vp, c),
-        math.dense_f32.panel_len(c, 4 * c),
-        math.dense_f32.panel_len(4 * c, c),
-        math.dense_f32.panel_len(c, 3 * c),
-        math.dense_f32.panel_len(3 * c, c),
-    ] {
-        most = std.order.max(most, n)
+fn is_weight(n: u64) -> bool {
+    n == 0 || n == 4 || n == 6 || n == 10 || n == 12
+}
+
+fn panel_size(s: Shape, n: u64, back: bool) -> u64 {
+    if back {
+        return math.dense_f32.panel_len(block_rows(s, n), block_cols(s, n))
     }
-    most
+    math.dense_f32.panel_len(block_cols(s, n), block_rows(s, n))
+}
+
+fn block_panels(s: Shape, n: u64) -> u64 {
+    block_layers(s, n) * (panel_size(s, n, false) + panel_size(s, n, true))
+}
+
+/// Offset of weight block `n` of `layer` in the panels: packed as the transposed operand of
+/// the forward product, or when `back` as the operand of the backward input product.
+fn panel_at(s: Shape, n: u64, layer: u64, back: bool) -> u64 {
+    let mut at = 0u64
+    for m in 0u64 .. n {
+        if is_weight(m) {
+            at += block_panels(s, m)
+        }
+    }
+    if back {
+        at += block_layers(s, n) * panel_size(s, n, false)
+    }
+    at + layer * panel_size(s, n, back)
+}
+
+fn panels_len(s: Shape) -> u64 {
+    let mut n = 0u64
+    for m in 0u64 .. 16 {
+        if is_weight(m) {
+            n += block_panels(s, m)
+        }
+    }
+    n
+}
+
+fn pack_weights(mut panels: List[f32], params: List[f32], s: Shape) {
+    for n in 0u64 .. 16 {
+        if is_weight(n) {
+            let rows = block_rows(s, n)
+            let cols = block_cols(s, n)
+            for layer in 0u64 .. block_layers(s, n) {
+                let at = block_at(s, n, layer)
+                let fwd = panel_at(s, n, layer, false)
+                let back = panel_at(s, n, layer, true)
+                math.dense_f32.pack_panels(mut panels, fwd, params, at, 1, cols, cols, rows)
+                math.dense_f32.pack_panels(mut panels, back, params, at, cols, 1, rows, cols)
+            }
+        }
+    }
+}
+
+fn packed(take params: List[f32], s: Shape) -> Shared[Weights] {
+    let mut panels = zeros(panels_len(s))
+    pack_weights(mut panels, params, s)
+    shared.new(Weights(params: take params, panels: take panels))
 }
 
 fn tokens(n: u64) -> List[u32] {
@@ -342,23 +395,21 @@ fn empty_part(s: Shape, b: u64) -> Part {
         dacts: take none,
         inputs: tokens(b * s.t),
         targets: tokens(b * s.t),
-        pack: list.new(),
         clean: true,
     )
 }
 
 fn fill_part(mut p: Part, s: Shape) {
-    if list.len(p.pack) != 0 {
+    if list.len(p.acts.encoded) != 0 {
         return
     }
     p.acts = new_acts(s, p.b)
     p.dacts = new_acts(s, p.b)
-    p.pack = zeros(pack_len(s))
     p.clean = true
 }
 
 fn part_bytes(s: Shape, b: u64) -> u64 {
-    (2 * acts_len(s, b) + pack_len(s) + 2 * b * s.t) * 4 + 1048576
+    (2 * acts_len(s, b) + 2 * b * s.t) * 4 + 1048576
 }
 
 fn shard_bytes(sh: Shard) -> u64 {
@@ -392,7 +443,9 @@ pub fn new_model(c: Config, take params: List[f32]) -> Model {
         config: c,
         shape: shape_of(c, 0, 0),
         shards: [take one],
+        panels: list.new(),
         weights: None,
+        fresh: false,
         parts: list.new(),
         frozen: None,
         workers: 1,
@@ -422,13 +475,15 @@ pub fn prepare(mut model: Model, b: u64, t: u64, workers: u64) {
     let rows = (b + slices - 1) / slices * t
     if workers == 1 {
         model.shards[0].pack = zeros(math.dense_f32.panel_len(rows, 4 * s.c))
+        model.panels = zeros(panels_len(s))
     } else {
         let mut one = option.unwrap(list.pop(mut model.shards))
         let all = replace(mut one.params, list.new())
         for w in 0u64 .. workers {
             list.push(mut model.shards, new_shard(s, all, workers, w, rows))
         }
-        model.weights = Some(shared.new(take all))
+        model.weights = Some(packed(take all, s))
+        model.fresh = true
     }
     split_parts(mut model.parts, s, b, workers)
     for i in 0u64 .. list.len(model.parts) {
@@ -490,20 +545,35 @@ pub fn read(model: Model, which: Tensor, mut out: List[f32]) {
     }
 }
 
-fn forward_unit(take w: Shared[List[f32]], take p: Part, s: Shape, with_targets: bool) -> Part {
+fn forward_unit(take w: Shared[Weights], take p: Part, s: Shape, with_targets: bool) -> Part {
     let mut out = take p
     fill_part(mut out, s)
-    forward_part(mut out, w, s, with_targets)
+    forward_part(mut out, w.params, w.panels, s, with_targets)
     take out
 }
 
-fn backward_unit(take w: Shared[List[f32]], take p: Part, s: Shape) -> Part {
+fn backward_unit(take w: Shared[Weights], take p: Part, s: Shape) -> Part {
     let mut out = take p
-    backward_part(mut out, w, s)
+    backward_part(mut out, w.params, w.panels, s)
     take out
 }
 
-fn share_weights(model: Model) -> Shared[List[f32]] {
+fn refresh(mut model: Model) {
+    if model.fresh {
+        return
+    }
+    let s = model.shape
+    if list.len(model.shards) == 1 {
+        pack_weights(mut model.panels, model.shards[0].params, s)
+    } else {
+        let mut all: List[f32] = list.with_capacity_aligned(s.po[16], 64)
+        gather(mut all, s, model.shards, Parameters)
+        model.weights = Some(packed(take all, s))
+    }
+    model.fresh = true
+}
+
+fn share_weights(model: Model) -> Shared[Weights] {
     match model.weights {
         Some(w) => shared.share(w),
         None => fail("GPT-2 weights are not shared"),
@@ -512,7 +582,7 @@ fn share_weights(model: Model) -> Shared[List[f32]] {
 
 fn run_parts(
     tasks: Tasks,
-    take w: Shared[List[f32]],
+    take w: Shared[Weights],
     mut parts: List[Part],
     s: Shape,
     forward: bool,
@@ -621,11 +691,18 @@ pub fn forward(mut model: Model, tasks: Tasks, inputs: List[u32], targets: List[
         }
         row += n
     }
+    refresh(mut model)
     if list.len(model.parts) == 1 {
         fill_part(mut model.parts[0], s)
         match model.weights {
-            Some(w) => forward_part(mut model.parts[0], w, s, with_targets),
-            None => forward_part(mut model.parts[0], model.shards[0].params, s, with_targets),
+            Some(w) => forward_part(mut model.parts[0], w.params, w.panels, s, with_targets),
+            None => forward_part(
+                mut model.parts[0],
+                model.shards[0].params,
+                model.panels,
+                s,
+                with_targets,
+            ),
         }
     } else {
         let w = share_weights(model)
@@ -665,10 +742,11 @@ pub fn backward(mut model: Model, tasks: Tasks) waits {
         fail("GPT-2 backward needs a forward pass with targets")
     }
     let s = model.shape
+    refresh(mut model)
     if list.len(model.parts) == 1 {
         match model.weights {
-            Some(w) => backward_part(mut model.parts[0], w, s),
-            None => backward_part(mut model.parts[0], model.shards[0].params, s),
+            Some(w) => backward_part(mut model.parts[0], w.params, w.panels, s),
+            None => backward_part(mut model.parts[0], model.shards[0].params, model.panels, s),
         }
     } else {
         let w = share_weights(model)
@@ -692,12 +770,11 @@ pub fn update(mut model: Model, tasks: Tasks, opt: Adam, step: u32) waits {
     let tf: f32 = float.from_int(step)
     let c1 = 1.0f32 - std.float.pow_f32(opt.beta1, tf)
     let c2 = 1.0f32 - std.float.pow_f32(opt.beta2, tf)
+    model.fresh = false
     if list.len(model.shards) == 1 {
         adamw(mut model.shards[0], opt, c1, c2)
         return
     }
+    model.weights = None
     run_shards(tasks, mut model.shards, None, model.shape, opt, c1, c2)
-    let mut all: List[f32] = list.with_capacity_aligned(model.shape.po[16], 64)
-    gather(mut all, model.shape, model.shards, Parameters)
-    model.weights = Some(shared.new(take all))
 }

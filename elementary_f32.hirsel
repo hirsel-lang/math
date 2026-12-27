@@ -1,6 +1,7 @@
-//! Binary32 exp and ln that equal the x86-64 glibc results on every input.
-//! Ported from Arm Optimized Routines (MIT), see NOTICES.md. The exp variant is the
-//! fused-multiply-add form glibc selects on CPUs with FMA.
+//! Binary32 exp, ln, tanh and cosh that equal the x86-64 glibc results on every input.
+//! exp and ln are ported from Arm Optimized Routines (MIT), tanh and cosh from the CORE-MATH
+//! code glibc 2.43 ships (MIT), see NOTICES.md. The exp variant is the fused-multiply-add
+//! form glibc selects on CPUs with FMA.
 
 const EXP_TAB: Inline[
     u64,
@@ -169,4 +170,209 @@ pub fn ln(x: f32) -> f32 noalloc {
     let y1 = LN_A1 * r + LN_A2
     let y2 = LN_A0 * r2 + y1
     float.narrow(y2 * r2 + (y0 + r))
+}
+
+const TANH_N0: f64 = 1.0
+
+const TANH_N1: f64 = 0.14869591254532963
+
+const TANH_N2: f64 = 0.00551287098907202
+
+const TANH_N3: f64 = 7.653349704714027e-05
+
+const TANH_N4: f64 = 4.4724281332217524e-07
+
+const TANH_N5: f64 = 1.0666590627970085e-09
+
+const TANH_N6: f64 = 8.352093632538344e-13
+
+const TANH_N7: f64 = 9.376645859884988e-17
+
+const TANH_D0: f64 = 1.0
+
+const TANH_D1: f64 = 0.4820292458786627
+
+const TANH_D2: f64 = 0.03285595294862704
+
+const TANH_D3: f64 = 0.0007262056643542124
+
+const TANH_D4: f64 = 6.510296665448557e-06
+
+const TANH_D5: f64 = 2.4619801106746077e-08
+
+const TANH_D6: f64 = 3.5204157099784045e-11
+
+const TANH_D7: f64 = 1.2726168760182741e-14
+
+const TANH_THIRD: f32 = -0.3333333432674408f32
+
+/// Hyperbolic tangent rounded as glibc's tanhf rounds it.
+pub fn tanh(x: f32) -> f32 noalloc {
+    let ux = float.to_bits32(x)
+    let e = (ux >> 23) & 0xff
+    if e == 0xff {
+        if ux << 9 != 0 {
+            return x + x
+        }
+        if ux >> 31 != 0 {
+            return -1.0f32
+        }
+        return 1.0f32
+    }
+    if e < 115 {
+        if e < 102 {
+            if ux << 1 == 0 {
+                return x
+            }
+            return float.mul_add(-x, float.abs(x), x)
+        }
+        let x2 = x * x
+        return float.mul_add(x, TANH_THIRD * x2, x)
+    }
+    if ux << 1 > 0x41102cb3u32 << 1 {
+        let sign = ux & 0x80000000u32
+        return float.from_bits32(sign | 0x3f800000u32) - float.from_bits32(sign | 0x33000000u32)
+    }
+    let z = float.widen(x)
+    let z2 = z * z
+    let z4 = z2 * z2
+    let z8 = z4 * z4
+    let mut n0 = TANH_N0 + z2 * TANH_N1
+    let n2 = TANH_N2 + z2 * TANH_N3
+    let mut n4 = TANH_N4 + z2 * TANH_N5
+    let n6 = TANH_N6 + z2 * TANH_N7
+    n0 = n0 + z4 * n2
+    n4 = n4 + z4 * n6
+    n0 = n0 + z8 * n4
+    let mut d0 = TANH_D0 + z2 * TANH_D1
+    let d2 = TANH_D2 + z2 * TANH_D3
+    let mut d4 = TANH_D4 + z2 * TANH_D5
+    let d6 = TANH_D6 + z2 * TANH_D7
+    d0 = d0 + z4 * d2
+    d4 = d4 + z4 * d6
+    d0 = d0 + z8 * d4
+    float.narrow(z * n0 / d0)
+}
+
+const COSH_TB: Inline[
+    u64,
+    32,
+] = [
+    0x3fe0000000000000u64,
+    0x3fe059b0d3158574u64,
+    0x3fe0b5586cf9890fu64,
+    0x3fe11301d0125b51u64,
+    0x3fe172b83c7d517bu64,
+    0x3fe1d4873168b9aau64,
+    0x3fe2387a6e756238u64,
+    0x3fe29e9df51fdee1u64,
+    0x3fe306fe0a31b715u64,
+    0x3fe371a7373aa9cbu64,
+    0x3fe3dea64c123422u64,
+    0x3fe44e086061892du64,
+    0x3fe4bfdad5362a27u64,
+    0x3fe5342b569d4f82u64,
+    0x3fe5ab07dd485429u64,
+    0x3fe6247eb03a5585u64,
+    0x3fe6a09e667f3bcdu64,
+    0x3fe71f75e8ec5f74u64,
+    0x3fe7a11473eb0187u64,
+    0x3fe82589994cce13u64,
+    0x3fe8ace5422aa0dbu64,
+    0x3fe93737b0cdc5e5u64,
+    0x3fe9c49182a3f090u64,
+    0x3fea5503b23e255du64,
+    0x3feae89f995ad3adu64,
+    0x3feb7f76f2fb5e47u64,
+    0x3fec199bdd85529cu64,
+    0x3fecb720dcef9069u64,
+    0x3fed5818dcfba487u64,
+    0x3fedfc97337b9b5fu64,
+    0x3feea4afa2a490dau64,
+    0x3fef50765b6e4540u64,
+]
+
+const COSH_C0: f64 = 1.0
+
+const COSH_C1: f64 = 0.021660849391257477
+
+const COSH_C2: f64 = 0.0002345984913513542
+
+const COSH_C3: f64 = 1.6938658699950235e-06
+
+const COSH_CH0: f64 = 1.0
+
+const COSH_CH1: f64 = 0.02166084939249829
+
+const COSH_CH2: f64 = 0.0002345961982022468
+
+const COSH_CH3: f64 = 1.6938509724129055e-06
+
+const COSH_CH4: f64 = 9.172562701702629e-09
+
+const COSH_CH5: f64 = 3.973729405780548e-11
+
+const COSH_CH6: f64 = 1.4345723178374038e-13
+
+const COSH_CP0: f64 = 0.4999999999999984
+
+const COSH_CP1: f64 = 0.04166666666748819
+
+const COSH_CP2: f64 = 0.0013888887416776143
+
+const COSH_CP3: f64 = 2.4812354013894482e-05
+
+const COSH_INV: f64 = 46.16624130844683
+
+const COSH_INV_HI: f64 = 46.16624128818512
+
+const COSH_INV_LO: f64 = 2.026170940661134e-08
+
+const ROUND_SHIFT: f64 = 6755399441055744.0
+
+/// Hyperbolic cosine rounded as glibc's coshf rounds it.
+pub fn cosh(x: f32) -> f32 noalloc {
+    let ax = float.to_bits32(x) << 1
+    if ax > 0x8565a9f8u32 {
+        if ax >= 0xff000000u32 && ax << 8 != 0 {
+            return x + x
+        }
+        return float.from_bits32(0x7f800000u32)
+    }
+    let z = float.widen(x)
+    if ax < 0x7c000000u32 {
+        if ax < 0x74000000u32 {
+            if ax < 0x66000000u32 {
+                return float.mul_add(float.abs(x), 0.0000000298023223876953125f32, 1.0f32)
+            }
+            return 0.5f32 * x * x + 1.0f32
+        }
+        let z2 = z * z
+        let z4 = z2 * z2
+        return float.narrow(
+            1.0 + z2 * ((COSH_CP0 + z2 * COSH_CP1) + z4 * (COSH_CP2 + z2 * COSH_CP3)),
+        )
+    }
+    let a = COSH_INV * z
+    let jp = float.to_bits64(a + ROUND_SHIFT)
+    let ia = float.from_bits64(jp) - ROUND_SHIFT
+    let mut h = a - ia
+    let mut h2 = h * h
+    let jm = int.wrapping_sub(0u64, jp)
+    let sp = float.from_bits64(int.wrapping_add(COSH_TB[jp & 31], (jp >> 5) << 52))
+    let sm = float.from_bits64(int.wrapping_add(COSH_TB[jm & 31], (jm >> 5) << 52))
+    let mut te = COSH_C0 + h2 * COSH_C2
+    let mut to = COSH_C1 + h2 * COSH_C3
+    let mut r = sp * (te + h * to) + sm * (te - h * to)
+    let ub = float.narrow(r)
+    let lb = float.narrow(r - 1.45e-10 * r)
+    if !float.eq(ub, lb) {
+        h = (COSH_INV_HI * z - ia) + COSH_INV_LO * z
+        h2 = h * h
+        te = COSH_CH0 + h2 * COSH_CH2 + (h2 * h2) * (COSH_CH4 + h2 * COSH_CH6)
+        to = COSH_CH1 + h2 * (COSH_CH3 + h2 * COSH_CH5)
+        r = sp * (te + h * to) + sm * (te - h * to)
+        return float.narrow(r)
+    }
+    ub
 }

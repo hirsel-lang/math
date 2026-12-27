@@ -45,7 +45,7 @@ jobs:
         hirsel.ai/math@1/dist/results_stay_within_their_ulp_budget
         hirsel.ai/math@1/dist/sample_goodness_of_fit
         hirsel.ai/math@1/dist/sample_moments_in_band
-        hirsel.ai/math@1/elementary_f32/exp_and_ln_match_glibc
+        hirsel.ai/math@1/elementary_f32/elementary_functions_match_glibc
         hirsel.ai/math@1/fft/inverse_round_trips
         hirsel.ai/math@1/fft/linearity_and_shift
         hirsel.ai/math@1/fft/matches_naive_dft
