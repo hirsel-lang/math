@@ -250,7 +250,13 @@ pub fn cholesky_factor_and_refusal() -> Result[(), String] {
     let bad = from_fixture(2, 2, [1.0, 2.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     match cholesky(take bad) {
         Error(NotPositiveDefinite(1)) => Ok(()),
-        _ => Error("indefinite Schur complement must refuse at row one"),
+        Ok(..)
+            | Error(
+                matrix.Singular(..)
+                    | matrix.NotPositiveDefinite(..)
+                    | matrix.RankDeficient(..)
+                    | matrix.TooLarge,
+            ) => Error("indefinite Schur complement must refuse at row one"),
     }
 }
 
@@ -288,7 +294,13 @@ pub fn qr_is_orthogonal_and_solves_least_squares() -> Result[(), String] {
     let mut rhs = fixture(3, 1, 0)
     match qr_solve(f_bad, mut rhs) {
         Error(RankDeficient(1)) => Ok(()),
-        _ => Error("duplicate column must refuse at column one"),
+        Ok(..)
+            | Error(
+                matrix.Singular(..)
+                    | matrix.NotPositiveDefinite(..)
+                    | matrix.RankDeficient(..)
+                    | matrix.TooLarge,
+            ) => Error("duplicate column must refuse at column one"),
     }
 }
 
@@ -299,7 +311,13 @@ pub fn singular_is_an_error_not_infinity() -> Result[(), String] {
     let a = from_fixture(2, 2, [2.0, 4.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     match lu(take a) {
         Error(Singular(1)) => Ok(()),
-        _ => Error("proportional rows have one pivot"),
+        Ok(..)
+            | Error(
+                matrix.Singular(..)
+                    | matrix.NotPositiveDefinite(..)
+                    | matrix.RankDeficient(..)
+                    | matrix.TooLarge,
+            ) => Error("proportional rows have one pivot"),
     }
 }
 
