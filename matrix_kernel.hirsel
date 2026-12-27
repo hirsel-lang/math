@@ -12,10 +12,23 @@ fn axpy_at(mut y: List[f64], yo: u64, a: f64, x: List[f64], xo: u64, n: u64) {
     if yo + n > list.len(y) {
         fail("axpy destination range")
     }
-    let mut i: u64 = 0
-    while i < n {
-        y[yo + i] = y[yo + i] + a * src[i]
-        i += 1
+    let mut i = n
+    let scale4: Simd[f64, 4] = simd.splat(a)
+    while i >= 4 {
+        i -= 4
+        let dst4: Simd[f64, 4] = list.lanes(y, yo + i)
+        let src4: Simd[f64, 4] = list.lanes(src, i)
+        list.set_lanes(mut y, yo + i, simd.add(dst4, simd.mul(scale4, src4)))
+    }
+    if i >= 2 {
+        i -= 2
+        let scale2: Simd[f64, 2] = simd.splat(a)
+        let dst2: Simd[f64, 2] = list.lanes(y, yo + i)
+        let src2: Simd[f64, 2] = list.lanes(src, i)
+        list.set_lanes(mut y, yo + i, simd.add(dst2, simd.mul(scale2, src2)))
+    }
+    if i != 0 {
+        y[yo] = y[yo] + a * src[0]
     }
 }
 
@@ -57,10 +70,23 @@ fn subtract_row(mut xs: List[f64], destination: u64, source: u64, coefficient: f
     if destination + width > size || source + width > size {
         fail("matrix row update out of range")
     }
-    let mut j: u64 = 0
-    while j < width {
-        xs[destination + j] = xs[destination + j] - coefficient * xs[source + j]
-        j += 1
+    let mut j = width
+    let scale4: Simd[f64, 4] = simd.splat(coefficient)
+    while j >= 4 {
+        j -= 4
+        let dst4: Simd[f64, 4] = list.lanes(xs, destination + j)
+        let src4: Simd[f64, 4] = list.lanes(xs, source + j)
+        list.set_lanes(mut xs, destination + j, simd.sub(dst4, simd.mul(scale4, src4)))
+    }
+    if j >= 2 {
+        j -= 2
+        let scale2: Simd[f64, 2] = simd.splat(coefficient)
+        let dst2: Simd[f64, 2] = list.lanes(xs, destination + j)
+        let src2: Simd[f64, 2] = list.lanes(xs, source + j)
+        list.set_lanes(mut xs, destination + j, simd.sub(dst2, simd.mul(scale2, src2)))
+    }
+    if j != 0 {
+        xs[destination] = xs[destination] - coefficient * xs[source]
     }
 }
 
