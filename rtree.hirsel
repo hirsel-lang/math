@@ -31,18 +31,30 @@ type Entry {
 
 type Node {
     leaf: bool,
-    entries: List[Entry],
+    size: u64,
 }
 
 pub opaque type RTree {
     nodes: List[Node],
+    // For each node the lower x of its eight places, then their lower y, upper x and upper y.
+    sides: List[f64],
+    ids: List[u64],
     free: List[u64],
     root: u64,
     count: u64,
 }
 
 pub fn new() -> RTree {
-    RTree(nodes: [Node(leaf: true, entries: list.new())], free: list.new(), root: 0, count: 0)
+    let mut t = RTree(
+        nodes: list.new(),
+        sides: list.new(),
+        ids: list.new(),
+        free: list.new(),
+        root: 0,
+        count: 0,
+    )
+    let _ = allocate(mut t, true)
+    take t
 }
 
 pub fn len(t: RTree) -> u64 noalloc {
@@ -51,52 +63,120 @@ pub fn len(t: RTree) -> u64 noalloc {
 
 fn allocate(mut t: RTree, leaf: bool) -> u64 {
     if let Some(i) = list.pop(mut t.free) {
-        t.nodes[i].leaf = leaf
+        t.nodes[i] = Node(leaf, size: 0)
         return i
     }
     let i = list.len(t.nodes)
-    list.push(mut t.nodes, Node(leaf, entries: list.new()))
+    list.push(mut t.nodes, Node(leaf, size: 0))
+    list.fill(mut t.sides, 4 * CAPACITY, 0.0)
+    list.fill(mut t.ids, CAPACITY, 0u64)
     i
 }
 
 fn release(mut t: RTree, i: u64) {
-    list.clear(mut t.nodes[i].entries)
+    t.nodes[i].size = 0
     list.push(mut t.free, i)
 }
 
-fn cover(entries: List[Entry]) -> math.Aabb2 {
-    let mut b = entries[0].box
-    for i in 1u64 .. list.len(entries) {
-        b = aabb2.union(b, entries[i].box)
+fn entry(t: RTree, i: u64, slot: u64) -> Entry {
+    let s = list.slice(t.sides, 32 * i, 32 * i + 32)
+    Entry(
+        box: math.Aabb2(
+            min: math.Vec2(x: s[slot], y: s[slot + 8]),
+            max: math.Vec2(x: s[slot + 16], y: s[slot + 24]),
+        ),
+        id: t.ids[8 * i + slot],
+    )
+}
+
+fn set_entry(mut t: RTree, i: u64, slot: u64, e: Entry) {
+    let at = 32 * i + slot
+    t.sides[at] = e.box.min.x
+    t.sides[at + 8] = e.box.min.y
+    t.sides[at + 16] = e.box.max.x
+    t.sides[at + 24] = e.box.max.y
+    t.ids[8 * i + slot] = e.id
+}
+
+// The bounds in the index are finite, so these need no answer for NaN.
+fn joined(a: math.Aabb2, b: math.Aabb2) -> math.Aabb2 {
+    math.Aabb2(
+        min: math.Vec2(x: lower(a.min.x, b.min.x), y: lower(a.min.y, b.min.y)),
+        max: math.Vec2(x: upper(a.max.x, b.max.x), y: upper(a.max.y, b.max.y)),
+    )
+}
+
+fn lower(a: f64, b: f64) -> f64 {
+    if float.lt(a, b) {
+        a
+    } else {
+        b
     }
-    b
+}
+
+fn upper(a: f64, b: f64) -> f64 {
+    if float.gt(a, b) {
+        a
+    } else {
+        b
+    }
 }
 
 fn branch(t: RTree, i: u64) -> Entry {
-    Entry(box: cover(t.nodes[i].entries), id: i)
+    let mut b = entry(t, i, 0).box
+    for slot in 1u64 .. t.nodes[i].size {
+        b = joined(b, entry(t, i, slot).box)
+    }
+    Entry(box: b, id: i)
 }
 
-// Perimeter enlargement also distinguishes collinear boxes. Scaling each
-// endpoint keeps the sum finite even for opposite ends of the f64 range.
-fn span(b: math.Aabb2) -> f64 {
-    let s = aabb2.half_extents(b)
-    s.x * 0.5 + s.y * 0.5
+type Row = Simd[f64, 4]
+
+// How far a box reaches: half its width and height, halved again so that they cannot overflow.
+fn spans(lo_x: Row, lo_y: Row, hi_x: Row, hi_y: Row) -> Row {
+    let half: Row = simd.splat(0.5)
+    let wide = simd.sub(simd.mul(hi_x, half), simd.mul(lo_x, half))
+    let tall = simd.sub(simd.mul(hi_y, half), simd.mul(lo_y, half))
+    simd.add(simd.mul(wide, half), simd.mul(tall, half))
 }
 
-fn choose(entries: List[Entry], b: math.Aabb2, skip: Option[u64]) -> u64 {
+// The entry that grows least to hold a box, then the smallest one, then the first.
+fn choose(t: RTree, i: u64, b: math.Aabb2, skip: Option[u64]) -> u64 {
+    let mut sizes: Inline[f64, 8] = [0.0; 8]
+    let mut extras: Inline[f64, 8] = [0.0; 8]
+    let s = list.slice(t.sides, 32 * i, 32 * i + 32)
+    for half in 0u64 .. 2 {
+        let at = 4 * half
+        let lo_x: Row = list.lanes(s, at)
+        let lo_y: Row = list.lanes(s, at + 8)
+        let hi_x: Row = list.lanes(s, at + 16)
+        let hi_y: Row = list.lanes(s, at + 24)
+        let now = spans(lo_x, lo_y, hi_x, hi_y)
+        let min_x: Row = simd.splat(b.min.x)
+        let min_y: Row = simd.splat(b.min.y)
+        let max_x: Row = simd.splat(b.max.x)
+        let max_y: Row = simd.splat(b.max.y)
+        let grown = spans(
+            simd.select(simd.lt(lo_x, min_x), lo_x, min_x),
+            simd.select(simd.lt(lo_y, min_y), lo_y, min_y),
+            simd.select(simd.gt(hi_x, max_x), hi_x, max_x),
+            simd.select(simd.gt(hi_y, max_y), hi_y, max_y),
+        )
+        inline.set_lanes(mut sizes, 4 * half, now)
+        inline.set_lanes(mut extras, 4 * half, simd.sub(grown, now))
+    }
     let mut best = 0u64
     let mut growth = std.float.INFINITY
     let mut size = std.float.INFINITY
-    for i in 0u64 .. list.len(entries) {
-        if skip == Some(i) {
+    for slot in 0u64 .. t.nodes[i].size {
+        if skip == Some(slot) {
             continue
         }
-        let current = span(entries[i].box)
-        let extra = span(aabb2.union(entries[i].box, b)) - current
-        if float.lt(extra, growth) || (float.eq(extra, growth) && float.lt(current, size)) {
-            best = i
+        let extra = extras[slot]
+        if float.lt(extra, growth) || (float.eq(extra, growth) && float.lt(sizes[slot], size)) {
+            best = slot
             growth = extra
-            size = current
+            size = sizes[slot]
         }
     }
     best
@@ -111,50 +191,69 @@ fn coordinate(b: math.Aabb2, x_axis: bool) -> f64 {
     }
 }
 
-// Median split along the wider axis. Both groups retain at least half capacity.
-fn partition(mut entries: List[Entry]) {
-    let s = aabb2.half_extents(cover(entries))
+// Shares entries between two nodes, in order of their centers along the longer axis.
+fn divide(mut t: RTree, left: u64, right: u64, mut all: Inline[Entry, 11], n: u64) {
+    let mut whole = all[0].box
+    for i in 1u64 .. n {
+        whole = joined(whole, all[i].box)
+    }
+    let s = aabb2.half_extents(whole)
     let x_axis = float.ge(s.x, s.y)
-    for i in 1u64 .. list.len(entries) {
-        let v = coordinate(entries[i].box, x_axis)
+    let mut centers: Inline[f64, 11] = [0.0; 11]
+    for i in 0u64 .. n {
+        let e = all[i]
+        let v = coordinate(e.box, x_axis)
         let mut j = i
-        while j > 0 && float.lt(v, coordinate(entries[j - 1].box, x_axis)) {
-            list.swap(mut entries, j, j - 1)
+        while j > 0 && float.lt(v, centers[j - 1]) {
+            all[j] = all[j - 1]
+            centers[j] = centers[j - 1]
             j -= 1
         }
+        all[j] = e
+        centers[j] = v
     }
+    let mid = n / 2
+    for i in 0u64 .. mid {
+        set_entry(mut t, left, i, all[i])
+    }
+    for i in mid .. n {
+        set_entry(mut t, right, n - 1 - i, all[i])
+    }
+    t.nodes[left].size = mid
+    t.nodes[right].size = n - mid
 }
 
-fn divide(mut t: RTree, left: u64, right: u64) {
-    partition(mut t.nodes[left].entries)
-    let mid = list.len(t.nodes[left].entries) / 2
-    while list.len(t.nodes[left].entries) > mid {
-        let e = option.unwrap(list.pop(mut t.nodes[left].entries))
-        list.push(mut t.nodes[right].entries, e)
+// Adds an entry to a node, or returns the node that took half of its entries.
+fn place(mut t: RTree, i: u64, e: Entry) -> Option[u64] {
+    let node = t.nodes[i]
+    if node.size < CAPACITY {
+        set_entry(mut t, i, node.size, e)
+        t.nodes[i].size = node.size + 1
+        return None
     }
+    let mut all: Inline[Entry, 11] = [e; 11]
+    for slot in 0u64 .. CAPACITY {
+        all[slot] = entry(t, i, slot)
+    }
+    let right = allocate(mut t, node.leaf)
+    divide(mut t, i, right, mut all, CAPACITY + 1)
+    Some(right)
 }
 
 fn add(mut t: RTree, i: u64, e: Entry) -> Option[u64] {
-    let leaf = t.nodes[i].leaf
-    if leaf {
-        list.push(mut t.nodes[i].entries, e)
-    } else {
-        let slot = choose(t.nodes[i].entries, e.box, None)
-        let child = t.nodes[i].entries[slot].id
-        let sibling = add(mut t, child, e)
-        let updated = branch(t, child)
-        t.nodes[i].entries[slot] = updated
-        if let Some(other) = sibling {
-            let item = branch(t, other)
-            list.push(mut t.nodes[i].entries, item)
-        }
+    if t.nodes[i].leaf {
+        return place(mut t, i, e)
     }
-    if list.len(t.nodes[i].entries) <= CAPACITY {
+    let slot = choose(t, i, e.box, None)
+    let child = entry(t, i, slot)
+    let Some(other) = add(mut t, child.id, e) else {
+        set_entry(mut t, i, slot, Entry(box: joined(child.box, e.box), id: child.id))
         return None
     }
-    let right = allocate(mut t, leaf)
-    divide(mut t, i, right)
-    Some(right)
+    let kept = branch(t, child.id)
+    set_entry(mut t, i, slot, kept)
+    let added = branch(t, other)
+    place(mut t, i, added)
 }
 
 /// Insert one occurrence. Repeated IDs and duplicate pairs are retained.
@@ -164,8 +263,8 @@ pub fn insert(mut t: RTree, r: Rect2, id: u64) {
         let a = branch(t, root)
         let b = branch(t, right)
         let parent = allocate(mut t, false)
-        list.push(mut t.nodes[parent].entries, a)
-        list.push(mut t.nodes[parent].entries, b)
+        let _ = place(mut t, parent, a)
+        let _ = place(mut t, parent, b)
         t.root = parent
     }
     t.count += 1
@@ -174,40 +273,84 @@ pub fn insert(mut t: RTree, r: Rect2, id: u64) {
 // An underfull node and a sibling either fit in one node or can be
 // repartitioned in place. Only a merge propagates underflow up the path.
 fn repair(mut t: RTree, parent: u64, slot: u64) {
-    let left = t.nodes[parent].entries[slot].id
+    let left = entry(t, parent, slot).id
     let updated = branch(t, left)
-    t.nodes[parent].entries[slot] = updated
-    if list.len(t.nodes[left].entries) >= CAPACITY / 2 {
+    set_entry(mut t, parent, slot, updated)
+    let few = t.nodes[left].size
+    if few >= CAPACITY / 2 {
         return
     }
-    let other = choose(t.nodes[parent].entries, updated.box, Some(slot))
-    let right = t.nodes[parent].entries[other].id
-    while let Some(e) = list.pop(mut t.nodes[right].entries) {
-        list.push(mut t.nodes[left].entries, e)
+    let other = choose(t, parent, updated.box, Some(slot))
+    let right = entry(t, parent, other).id
+    let more = t.nodes[right].size
+    let mut all: Inline[Entry, 11] = [updated; 11]
+    for i in 0u64 .. few {
+        all[i] = entry(t, left, i)
     }
-    if list.len(t.nodes[left].entries) > CAPACITY {
-        divide(mut t, left, right)
+    for i in 0u64 .. more {
+        all[few + i] = entry(t, right, more - 1 - i)
+    }
+    if few + more > CAPACITY {
+        divide(mut t, left, right, mut all, few + more)
         let b = branch(t, right)
-        t.nodes[parent].entries[other] = b
+        set_entry(mut t, parent, other, b)
     } else {
+        for i in few .. few + more {
+            set_entry(mut t, left, i, all[i])
+        }
+        t.nodes[left].size = few + more
         release(mut t, right)
     }
     let a = branch(t, left)
-    t.nodes[parent].entries[slot] = a
-    if list.len(t.nodes[right].entries) == 0 {
-        let _ = list.remove(mut t.nodes[parent].entries, other)
+    set_entry(mut t, parent, slot, a)
+    if few + more <= CAPACITY {
+        drop_entry(mut t, parent, other)
     }
 }
 
+fn drop_entry(mut t: RTree, i: u64, slot: u64) {
+    let last = t.nodes[i].size - 1
+    for j in slot .. last {
+        let e = entry(t, i, j + 1)
+        set_entry(mut t, i, j, e)
+    }
+    t.nodes[i].size = last
+}
+
+// The entries, a bit each, whose lower sides are at or below one point and upper sides at or above
+// another.
+fn between(t: RTree, i: u64, lo: math.Vec2, hi: math.Vec2) -> u64 {
+    let s = list.slice(t.sides, 32 * i, 32 * i + 32)
+    let lo_x: Row = simd.splat(lo.x)
+    let lo_y: Row = simd.splat(lo.y)
+    let hi_x: Row = simd.splat(hi.x)
+    let hi_y: Row = simd.splat(hi.y)
+    let first = simd.le(list.lanes(s, 0), lo_x)
+        & simd.le(list.lanes(s, 8), lo_y)
+        & simd.ge(list.lanes(s, 16), hi_x)
+        & simd.ge(list.lanes(s, 24), hi_y)
+    let second = simd.le(list.lanes(s, 4), lo_x)
+        & simd.le(list.lanes(s, 12), lo_y)
+        & simd.ge(list.lanes(s, 20), hi_x)
+        & simd.ge(list.lanes(s, 28), hi_y)
+    let a: u64 = int.widen(simd.bitmask(first))
+    let b: u64 = int.widen(simd.bitmask(second))
+    (a | b << 4) & ((1 << t.nodes[i].size) - 1)
+}
+
 fn erase(mut t: RTree, i: u64, e: Entry) -> bool {
-    for slot in 0u64 .. list.len(t.nodes[i].entries) {
-        let item = t.nodes[i].entries[slot]
-        if t.nodes[i].leaf {
+    let leaf = t.nodes[i].leaf
+    let mut holding = between(t, i, e.box.min, e.box.max)
+    while holding != 0 {
+        let slot: u64 = int.widen(int.trailing_zeros(holding))
+        holding &= holding - 1
+        let item = entry(t, i, slot)
+        if leaf {
             if item.id == e.id && aabb2.eq(item.box, e.box) {
-                let _ = list.remove(mut t.nodes[i].entries, slot)
+                drop_entry(mut t, i, slot)
                 return true
             }
-        } else if aabb2.contains(item.box, e.box) && erase(mut t, item.id, e) {
+        } else if erase(mut t, item.id, e) {
             repair(mut t, i, slot)
             return true
         }
@@ -222,21 +365,24 @@ pub fn remove(mut t: RTree, r: Rect2, id: u64) -> bool {
         return false
     }
     t.count -= 1
-    if !t.nodes[root].leaf && list.len(t.nodes[root].entries) == 1 {
-        t.root = t.nodes[root].entries[0].id
+    if !t.nodes[root].leaf && t.nodes[root].size == 1 {
+        t.root = entry(t, root, 0).id
         release(mut t, root)
     }
     true
 }
 
 fn collect(t: RTree, i: u64, b: math.Aabb2, mut out: List[u64]) {
-    for item in t.nodes[i].entries {
-        if aabb2.intersects(item.box, b) {
-            if t.nodes[i].leaf {
-                list.push(mut out, item.id)
-            } else {
-                collect(t, item.id, b, mut out)
-            }
+    let leaf = t.nodes[i].leaf
+    let mut touching = between(t, i, b.max, b.min)
+    while touching != 0 {
+        let slot: u64 = int.widen(int.trailing_zeros(touching))
+        touching &= touching - 1
+        let id = t.ids[8 * i + slot]
+        if leaf {
+            list.push(mut out, id)
+        } else {
+            collect(t, id, b, mut out)
         }
     }
 }
@@ -288,28 +434,85 @@ fn enqueue(mut queue: List[Candidate], item: Candidate) {
         if !before(item, queue[parent]) {
             break
         }
-        list.swap(mut queue, i, parent)
+        queue[i] = queue[parent]
         i = parent
     }
+    queue[i] = item
 }
 
 fn first(mut queue: List[Candidate]) -> Candidate {
-    let n = list.len(queue) - 1
-    list.swap(mut queue, 0, n)
-    let item = option.unwrap(list.pop(mut queue))
+    let item = queue[0]
+    let last = option.unwrap(list.pop(mut queue))
+    let n = list.len(queue)
+    if n == 0 {
+        return item
+    }
     let mut i = 0u64
     while i < n / 2 {
         let mut child = 2 * i + 1
         if child + 1 < n && before(queue[child + 1], queue[child]) {
             child += 1
         }
-        if !before(queue[child], queue[i]) {
+        if !before(queue[child], last) {
             break
         }
-        list.swap(mut queue, i, child)
+        queue[i] = queue[child]
         i = child
     }
+    queue[i] = last
     item
+}
+
+// Keeps the k least distances, with the greatest of them first.
+fn note(mut least: List[f64], k: u64, distance: f64) {
+    if list.len(least) < k {
+        let mut i = list.len(least)
+        list.push(mut least, distance)
+        while i > 0 && float.lt(least[(i - 1) / 2], distance) {
+            least[i] = least[(i - 1) / 2]
+            i = (i - 1) / 2
+        }
+        least[i] = distance
+        return
+    }
+    if !float.lt(distance, least[0]) {
+        return
+    }
+    let mut i = 0u64
+    while 2 * i + 1 < k {
+        let mut child = 2 * i + 1
+        if child + 1 < k && float.gt(least[child + 1], least[child]) {
+            child += 1
+        }
+        if !float.gt(least[child], distance) {
+            break
+        }
+        least[i] = least[child]
+        i = child
+    }
+    least[i] = distance
+}
+
+// The entries, a bit each, whose squared distance from a point is not above a limit.
+fn within(t: RTree, i: u64, p: math.Vec2, limit: f64) -> u64 {
+    let x: Row = simd.splat(p.x)
+    let y: Row = simd.splat(p.y)
+    let s = list.slice(t.sides, 32 * i, 32 * i + 32)
+    let mut near = 0u64
+    for half in 0u64 .. 2 {
+        let at = 4 * half
+        let dx = simd.sub(x, held(x, list.lanes(s, at), list.lanes(s, at + 16)))
+        let dy = simd.sub(y, held(y, list.lanes(s, at + 8), list.lanes(s, at + 24)))
+        let squared = simd.add(simd.mul(dx, dx), simd.mul(dy, dy))
+        let some: u64 = int.widen(simd.bitmask(simd.le(squared, simd.splat(limit))))
+        near |= some << (4 * half)
+    }
+    near & ((1 << t.nodes[i].size) - 1)
+}
+
+fn held(p: Row, lo: Row, hi: Row) -> Row {
+    let above = simd.select(simd.gt(p, lo), p, lo)
+    simd.select(simd.lt(above, hi), above, hi)
 }
 
 /// Up to k IDs by Euclidean distance to the closest point, then ascending ID.
@@ -322,15 +525,32 @@ pub fn nearest_k(t: RTree, p: math.Vec2, k: u64) -> Option[List[u64]] {
     let mut queue: List[
         Candidate,
     ] = [Candidate(distance: 0.0, scaled: false, branch: true, id: t.root)]
+    // Once k items are known, an entry clearly farther than all of them is left out. The margin
+    // covers the rounding of a square.
+    let mut least: List[f64] = list.new()
+    let mut limit = std.float.INFINITY
     while list.len(queue) > 0 && list.len(out) < k {
         let item = first(mut queue)
-        if item.branch {
-            let internal = !t.nodes[item.id].leaf
-            for e in t.nodes[item.id].entries {
-                enqueue(mut queue, candidate(e, p, internal))
-            }
-        } else {
+        if !item.branch {
             list.push(mut out, item.id)
+            continue
+        }
+        let leaf = t.nodes[item.id].leaf
+        let mut near = within(t, item.id, p, limit)
+        while near != 0 {
+            let slot: u64 = int.widen(int.trailing_zeros(near))
+            near &= near - 1
+            let c = candidate(entry(t, item.id, slot), p, !leaf)
+            if leaf && k < t.count && !c.scaled {
+                note(mut least, k, c.distance)
+                if list.len(least) == k {
+                    limit = upper(least[0] * least[0], 1.0e-280) * 1.000001
+                    if float.gt(c.distance, least[0]) {
+                        continue
+                    }
+                }
+            }
+            enqueue(mut queue, c)
         }
     }
     Some(take out)

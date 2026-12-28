@@ -133,7 +133,7 @@ fn compare_scan(t: RTree, samples: List[Sample], area: Rect2, k: u64) {
 }
 
 fn verify_shape(t: RTree, i: u64) -> u64 {
-    let n = list.len(t.nodes[i].entries)
+    let n = t.nodes[i].size
     assert(n <= CAPACITY)
     if i != t.root {
         assert(n >= CAPACITY / 2)
@@ -143,11 +143,12 @@ fn verify_shape(t: RTree, i: u64) -> u64 {
     }
     assert(n > 1)
     let mut depth = 0u64
-    for e in t.nodes[i].entries {
+    for slot in 0u64 .. n {
+        let e = entry(t, i, slot)
         let child = verify_shape(t, e.id)
         assert(depth == 0 || depth == child)
         depth = child
-        assert(aabb2.eq(e.box, cover(t.nodes[e.id].entries)))
+        assert(aabb2.eq(e.box, branch(t, e.id).box))
     }
     depth + 1
 }
