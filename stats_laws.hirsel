@@ -37,6 +37,78 @@ pub fn merge_equals_one_stream() -> Result[(), String] {
     Ok(())
 }
 
+/// bug: A block of values with a large offset loses digits, or its edge drops or repeats a value.
+/// oracle: NIST NumAcc4 alternates 10000000.1 and .3 around 10000000.2, with deviation 0.1, so
+/// every even count has kurtosis -2. Rounding the inputs moves the variance by up to 2e-10. A NaN or infinity must act as it does in push.
+@test
+pub fn push_all_equals_certified_and_single_pushes() -> Result[(), String] {
+    let mut xs: List[f64] = list.new()
+    let mut rng = std.rand.new(29, 5)
+    for i in 0u64 .. 1100 {
+        list.push(
+            mut xs,
+            if i % 2 == 0 {
+                10000000.1
+            } else {
+                10000000.3
+            },
+        )
+    }
+    for n in [2u64, 14u64, 16u64, 18u64, 34u64, 510u64, 512u64, 514u64, 530u64, 1026u64, 1100u64] {
+        for cut in [0u64, 1u64, 17u64, 512u64] {
+            let mut m = moments()
+            let first = std.order.min(cut, n)
+            push_all(mut m, list.slice(xs, 0, first))
+            push_all(mut m, list.slice(xs, first, n))
+            if count(m) != n
+                || !close(mean(m), 10000000.2, 2e-9)
+                || !close(variance_population(m), 0.01, 4e-10)
+                || !close(skewness(m), 0.0, 1e-6)
+                || !close(kurtosis(m), -2.0, 1e-6)
+                || !float.eq(min(m), 10000000.1)
+                || !float.eq(max(m), 10000000.3) {
+                return Error("NumAcc4 values, \(n) of them")
+            }
+        }
+    }
+    for i in 0u64 .. list.len(xs) {
+        let x: f64 = float.from_int(std.rand.below(mut rng, 2001))
+        xs[i] = x * x / 1000.0 - 700.0
+    }
+    for odd in [0.0f64, 3e200f64, std.float.INFINITY, -std.float.INFINITY, std.float.NAN] {
+        for at in [0u64, 5u64, 511u64, 1050u64, 1099u64] {
+            let kept = xs[at]
+            if !float.eq(odd, 0.0) {
+                xs[at] = odd
+            }
+            let mut whole = moments()
+            push_all(mut whole, xs)
+            let mut single = moments()
+            for x in xs {
+                push(mut single, x)
+            }
+            xs[at] = kept
+            for (
+                got,
+                want,
+            ) in [
+                (mean(whole), mean(single)),
+                (variance(whole), variance(single)),
+                (skewness(whole), skewness(single)),
+                (kurtosis(whole), kurtosis(single)),
+                (min(whole), min(single)),
+                (max(whole), max(single)),
+            ] {
+                let same = std.float.is_nan(got) && std.float.is_nan(want) || float.eq(got, want)
+                if !same && !close(got, want, 1e-11 * float.abs(want)) {
+                    return Error("\(odd) at \(at)")
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// bug: Computing raw kurtosis or dropping the one-pass M3/M4 correction changes the known shapes.
 /// oracle: An equal-weight two-point distribution has excess kurtosis -2; a p=1/4 Bernoulli has skewness 2/sqrt(3).
 @test
@@ -114,6 +186,36 @@ pub fn select_is_bounded_on_hostile_orders() -> Result[(), String] {
         }
         if !float.eq(value, expected) {
             return Error("selection rank on hostile order")
+        }
+    }
+    Ok(())
+}
+
+/// bug: A pivot from a sample, or one equal to many elements, leaves the wrong element at k.
+/// oracle: The same values in sorted order, and no larger one before k or smaller one after.
+@test
+pub fn select_equals_sorting() -> Result[(), String] {
+    let mut rng = std.rand.new(61, 8)
+    for n in [1u64, 2u64, 3u64, 9u64, 100u64, 1023u64, 1025u64, 1100u64, 5000u64, 40000u64] {
+        for distinct in [1u64, 2u64, 7u64, 1000u64, 4294967296u64] {
+            let mut xs: List[f64] = list.with_capacity(n)
+            for _ in 0u64 .. n {
+                let x: f64 = float.from_int(std.rand.below(mut rng, distinct))
+                list.push(mut xs, x - 3.0)
+            }
+            let mut sorted = clone(xs)
+            list.sort_stable(mut sorted, float.total_order)
+            for k in [0u64, n / 100, n / 2, n - 1 - n / 7, n - 1, std.rand.below(mut rng, n)] {
+                let got = select(mut xs, k)
+                if !float.eq(got, sorted[k]) {
+                    return Error("rank \(k) of \(n) with \(distinct) values")
+                }
+                for i in 0u64 .. n {
+                    if i < k && float.gt(xs[i], got) || i > k && float.lt(xs[i], got) {
+                        return Error("order around rank \(k) of \(n)")
+                    }
+                }
+            }
         }
     }
     Ok(())

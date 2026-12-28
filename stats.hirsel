@@ -69,10 +69,78 @@ fn max_value(a: f64, b: f64) -> f64 {
     }
 }
 
+/// Pushes every value. Sums whole blocks around their own mean, so the moments agree with
+/// pushing one value at a time up to rounding.
 pub fn push_all(mut m: Moments, xs: List[f64]) {
-    for i in 0u64 .. list.len(xs) {
+    let n = list.len(xs)
+    let mut at = 0u64
+    while n - at >= 16 {
+        let end = at + std.order.min(n - at, 512) / 4 * 4
+        let values = list.slice(xs, at, end)
+        let origin = if m.n == 0 {
+            xs[at]
+        } else {
+            m.origin
+        }
+        let block = block_moments(values, origin)
+        // A NaN, an infinity or an overflow shows in the fourth power.
+        if std.float.is_finite(block.m4) {
+            m = merge(m, block)
+        } else {
+            for x in values {
+                push(mut m, x)
+            }
+        }
+        at = end
+    }
+    for i in at .. n {
         push(mut m, xs[i])
     }
+}
+
+// The moments of xs, whose length is a multiple of 4. The second pass sums powers around the
+// rounded mean, then moves them to the mean that its first power gives.
+fn block_moments(xs: List[f64], origin: f64) -> Moments {
+    let n: f64 = float.from_int(list.len(xs))
+    let base: Simd[f64, 4] = simd.splat(origin)
+    let mut total: Simd[f64, 4] = simd.splat(0.0)
+    let mut lo: Simd[f64, 4] = simd.splat(xs[0])
+    let mut hi = lo
+    for i in 0u64 .. list.len(xs) / 4 {
+        let x: Simd[f64, 4] = list.lanes(xs, 4 * i)
+        total = simd.add(total, simd.sub(x, base))
+        lo = simd.select(simd.lt(x, lo), x, lo)
+        hi = simd.select(simd.gt(x, hi), x, hi)
+    }
+    let center = simd.sum(total) / n
+    let around: Simd[f64, 4] = simd.splat(center)
+    let mut p1: Simd[f64, 4] = simd.splat(0.0)
+    let mut p2 = p1
+    let mut p3 = p1
+    let mut p4 = p1
+    for i in 0u64 .. list.len(xs) / 4 {
+        let x: Simd[f64, 4] = list.lanes(xs, 4 * i)
+        let d = simd.sub(simd.sub(x, base), around)
+        let square = simd.mul(d, d)
+        p1 = simd.add(p1, d)
+        p2 = simd.add(p2, square)
+        p3 = simd.add(p3, simd.mul(square, d))
+        p4 = simd.add(p4, simd.mul(square, square))
+    }
+    let s2 = simd.sum(p2)
+    let s3 = simd.sum(p3)
+    let shift = simd.sum(p1) / n
+    let square = shift * shift
+    Moments(
+        n: list.len(xs),
+        origin: origin,
+        offset: center + shift,
+        m2: s2 - n * square,
+        m3: s3 - 3.0 * shift * s2 + 2.0 * n * square * shift,
+        m4: simd.sum(p4) - 4.0 * shift * s3 + 6.0 * square * s2 - 3.0 * n * square * square,
+        lo: simd.reduce_min(lo),
+        hi: simd.reduce_max(hi),
+    )
 }
 
 pub fn merge(a: Moments, b: Moments) -> Moments {

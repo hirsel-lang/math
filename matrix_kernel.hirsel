@@ -64,29 +64,96 @@ fn dot_at(x: List[f64], xo: u64, y: List[f64], yo: u64, n: u64) -> f64 {
     sum
 }
 
-// Rank-one updates use two disjoint rows of one matrix.
-fn subtract_row(mut xs: List[f64], destination: u64, source: u64, coefficient: f64, width: u64) {
-    let size = list.len(xs)
-    if destination + width > size || source + width > size {
-        fail("matrix row update out of range")
+// Rows a factor or solve combines at once, so that their coefficients fit on the stack.
+const BLOCK: u64 = 32
+
+/// Subtracts count rows, stride apart from source on, from the disjoint row at destination.
+/// Each cell subtracts its products in ascending row order.
+fn subtract_rows(
+    mut xs: List[f64],
+    destination: u64,
+    source: u64,
+    stride: u64,
+    width: u64,
+    coefficients: Inline[f64, 32],
+    count: u64,
+) {
+    let scale = list.slice(inline.as_list(coefficients), 0, count)
+    let mut j = 0u64
+    while width - j >= 8 {
+        let mut low: Simd[f64, 4] = list.lanes(xs, destination + j)
+        let mut high: Simd[f64, 4] = list.lanes(xs, destination + j + 4)
+        let mut at = source + j
+        for c in scale {
+            low = simd.sub(low, simd.mul(simd.splat(c), list.lanes(xs, at)))
+            high = simd.sub(high, simd.mul(simd.splat(c), list.lanes(xs, at + 4)))
+            at += stride
+        }
+        list.set_lanes(mut xs, destination + j, low)
+        list.set_lanes(mut xs, destination + j + 4, high)
+        j += 8
     }
-    let mut j = width
-    let scale4: Simd[f64, 4] = simd.splat(coefficient)
-    while j >= 4 {
-        j -= 4
-        let dst4: Simd[f64, 4] = list.lanes(xs, destination + j)
-        let src4: Simd[f64, 4] = list.lanes(xs, source + j)
-        list.set_lanes(mut xs, destination + j, simd.sub(dst4, simd.mul(scale4, src4)))
+    while width - j >= 2 {
+        let mut acc: Simd[f64, 2] = list.lanes(xs, destination + j)
+        let mut at = source + j
+        for c in scale {
+            let row: Simd[f64, 2] = list.lanes(xs, at)
+            acc = simd.sub(acc, simd.mul(simd.splat(c), row))
+            at += stride
+        }
+        list.set_lanes(mut xs, destination + j, acc)
+        j += 2
     }
-    if j >= 2 {
-        j -= 2
-        let scale2: Simd[f64, 2] = simd.splat(coefficient)
-        let dst2: Simd[f64, 2] = list.lanes(xs, destination + j)
-        let src2: Simd[f64, 2] = list.lanes(xs, source + j)
-        list.set_lanes(mut xs, destination + j, simd.sub(dst2, simd.mul(scale2, src2)))
+    if j < width {
+        let mut x = xs[destination + j]
+        let mut at = source + j
+        for c in scale {
+            x -= c * xs[at]
+            at += stride
+        }
+        xs[destination + j] = x
     }
-    if j != 0 {
-        xs[destination] = xs[destination] - coefficient * xs[source]
+}
+
+// Subtracts rows from .. to of b, scaled by the cells of a from a_at on, from row i of b.
+fn eliminate(mut b: List[f64], width: u64, i: u64, a: List[f64], a_at: u64, from: u64, to: u64) {
+    let mut coefficients: Inline[f64, 32] = [0.0; 32]
+    let mut k = from
+    while k < to {
+        let count = std.order.min(to - k, BLOCK)
+        for p in 0u64 .. count {
+            coefficients[p] = a[a_at + (k - from) + p]
+        }
+        subtract_rows(mut b, i * width, k * width, width, width, coefficients, count)
+        k += count
+    }
+}
+
+fn divide_row(mut xs: List[f64], at: u64, width: u64, d: f64) {
+    let mut j = 0u64
+    while width - j >= 4 {
+        let row: Simd[f64, 4] = list.lanes(xs, at + j)
+        list.set_lanes(mut xs, at + j, simd.div(row, simd.splat(d)))
+        j += 4
+    }
+    while j < width {
+        xs[at + j] = xs[at + j] / d
+        j += 1
+    }
+}
+
+fn swap_rows(mut xs: List[f64], p: u64, q: u64, width: u64) {
+    let mut j = 0u64
+    while width - j >= 4 {
+        let upper: Simd[f64, 4] = list.lanes(xs, p + j)
+        let lower: Simd[f64, 4] = list.lanes(xs, q + j)
+        list.set_lanes(mut xs, p + j, lower)
+        list.set_lanes(mut xs, q + j, upper)
+        j += 4
+    }
+    while j < width {
+        list.swap(mut xs, p + j, q + j)
+        j += 1
     }
 }
 
@@ -155,6 +222,15 @@ fn gemm_four(
         fail("matrix multiply destination range")
     }
     let mut j: u64 = 0
+    while n - j >= 4 {
+        let mut acc: Simd[f64, 4] = list.lanes(c, co + j)
+        acc = simd.add(acc, simd.mul(simd.splat(a0), list.lanes(b0, j)))
+        acc = simd.add(acc, simd.mul(simd.splat(a1), list.lanes(b1, j)))
+        acc = simd.add(acc, simd.mul(simd.splat(a2), list.lanes(b2, j)))
+        acc = simd.add(acc, simd.mul(simd.splat(a3), list.lanes(b3, j)))
+        list.set_lanes(mut c, co + j, acc)
+        j += 4
+    }
     while j < n {
         c[co + j] = (((c[co + j] + a0 * b0[j]) + a1 * b1[j]) + a2 * b2[j]) + a3 * b3[j]
         j += 1

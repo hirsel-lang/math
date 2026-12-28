@@ -47,17 +47,13 @@ pub fn from_rows(r: u64, c: u64, take data: List[f64]) -> Matrix {
         fail("matrix data length mismatch")
     }
     let mut values: List[f64] = list.with_capacity_aligned(list.len(data), 64)
-    for i in 0u64 .. list.len(data) {
-        list.push(mut values, data[i])
-    }
+    list.extend(mut values, data)
     Matrix(rows: r, cols: c, data: take values)
 }
 
 fn aligned_copy(m: Matrix) -> Matrix {
     let mut values: List[f64] = list.with_capacity_aligned(list.len(m.data), 64)
-    for i in 0u64 .. list.len(m.data) {
-        list.push(mut values, m.data[i])
-    }
+    list.extend(mut values, m.data)
     Matrix(rows: m.rows, cols: m.cols, data: take values)
 }
 
@@ -167,8 +163,39 @@ pub fn transpose_into(mut t: Matrix, a: Matrix) {
     if list.len(a.data) == 0 {
         return
     }
+    let full_rows = a.rows - a.rows % 4
+    let full_cols = a.cols - a.cols % 4
+    for strip in 0u64 .. full_rows / 4 {
+        let i = 4 * strip
+        for block in 0u64 .. full_cols / 4 {
+            let j = 4 * block
+            let at = i * a.cols + j
+            let r0: Simd[f64, 4] = list.lanes(a.data, at)
+            let r1: Simd[f64, 4] = list.lanes(a.data, at + a.cols)
+            let r2: Simd[f64, 4] = list.lanes(a.data, at + 2 * a.cols)
+            let r3: Simd[f64, 4] = list.lanes(a.data, at + 3 * a.cols)
+            let even_top = simd.shuffle(r0, r1, [0, 4, 2, 6])
+            let odd_top = simd.shuffle(r0, r1, [1, 5, 3, 7])
+            let even_bottom = simd.shuffle(r2, r3, [0, 4, 2, 6])
+            let odd_bottom = simd.shuffle(r2, r3, [1, 5, 3, 7])
+            let c0 = simd.shuffle(even_top, even_bottom, [0, 1, 4, 5])
+            let c1 = simd.shuffle(odd_top, odd_bottom, [0, 1, 4, 5])
+            let c2 = simd.shuffle(even_top, even_bottom, [2, 3, 6, 7])
+            let c3 = simd.shuffle(odd_top, odd_bottom, [2, 3, 6, 7])
+            let to = j * t.cols + i
+            list.set_lanes(mut t.data, to, c0)
+            list.set_lanes(mut t.data, to + t.cols, c1)
+            list.set_lanes(mut t.data, to + 2 * t.cols, c2)
+            list.set_lanes(mut t.data, to + 3 * t.cols, c3)
+        }
+    }
     for i in 0u64 .. a.rows {
-        for j in 0u64 .. a.cols {
+        let first = if i < full_rows {
+            full_cols
+        } else {
+            0u64
+        }
+        for j in first .. a.cols {
             t.data[j * t.cols + i] = a.data[i * a.cols + j]
         }
     }
@@ -212,11 +239,39 @@ pub fn norm_fro(a: Matrix) -> f64 {
         return largest
     }
     let mut sum: f64 = 0.0
-    for i in 0u64 .. list.len(a.data) {
+    let n = list.len(a.data)
+    let mut at = 0u64
+    while n - at >= 4 {
+        let row: Simd[f64, 4] = list.lanes(a.data, at)
+        let normalized = simd.div(row, simd.splat(largest))
+        let squares = simd.mul(normalized, normalized)
+        sum += simd.extract(squares, 0)
+        sum += simd.extract(squares, 1)
+        sum += simd.extract(squares, 2)
+        sum += simd.extract(squares, 3)
+        at += 4
+    }
+    for i in at .. n {
         let normalized = a.data[i] / largest
         sum += normalized * normalized
     }
     largest * float.sqrt(sum)
+}
+
+// The largest of x and the lanes of sums, or NaN if one is.
+fn larger(x: f64, sums: Simd[f64, 4]) -> f64 {
+    let mut largest = x
+    for lane in [
+        simd.extract(sums, 0),
+        simd.extract(sums, 1),
+        simd.extract(sums, 2),
+        simd.extract(sums, 3),
+    ] {
+        if std.float.is_nan(lane) || float.gt(lane, largest) {
+            largest = lane
+        }
+    }
+    largest
 }
 
 pub fn norm_1(a: Matrix) -> f64 {
@@ -224,7 +279,17 @@ pub fn norm_1(a: Matrix) -> f64 {
         return 0.0
     }
     let mut largest: f64 = 0.0
-    for j in 0u64 .. a.cols {
+    let mut from = 0u64
+    while a.cols - from >= 4 {
+        let mut sums: Simd[f64, 4] = simd.splat(0.0)
+        for i in 0u64 .. a.rows {
+            let row: Simd[f64, 4] = list.lanes(a.data, i * a.cols + from)
+            sums = simd.add(sums, simd.abs(row))
+        }
+        largest = larger(largest, sums)
+        from += 4
+    }
+    for j in from .. a.cols {
         let mut sum: f64 = 0.0
         for i in 0u64 .. a.rows {
             sum += float.abs(a.data[i * a.cols + j])
@@ -241,7 +306,21 @@ pub fn norm_inf(a: Matrix) -> f64 {
         return 0.0
     }
     let mut largest: f64 = 0.0
-    for i in 0u64 .. a.rows {
+    let mut from = 0u64
+    while a.rows - from >= 4 {
+        let mut sums: Simd[f64, 4] = simd.splat(0.0)
+        let r0 = row(a, from)
+        let r1 = row(a, from + 1)
+        let r2 = row(a, from + 2)
+        let r3 = row(a, from + 3)
+        for j in 0u64 .. a.cols {
+            let column: Simd[f64, 4] = simd.from([r0[j], r1[j], r2[j], r3[j]])
+            sums = simd.add(sums, simd.abs(column))
+        }
+        largest = larger(largest, sums)
+        from += 4
+    }
+    for i in from .. a.rows {
         let mut sum: f64 = 0.0
         for j in 0u64 .. a.cols {
             sum += float.abs(a.data[i * a.cols + j])
@@ -254,8 +333,21 @@ pub fn norm_inf(a: Matrix) -> f64 {
 }
 
 pub fn max_abs(a: Matrix) -> f64 {
-    let mut largest: f64 = 0.0
-    for i in 0u64 .. list.len(a.data) {
+    let n = list.len(a.data)
+    let mut most: Simd[f64, 4] = simd.splat(0.0)
+    let mut nans = simd.is_nan(most)
+    let mut at = 0u64
+    while n - at >= 4 {
+        let row: Simd[f64, 4] = simd.abs(list.lanes(a.data, at))
+        most = simd.select(simd.gt(row, most), row, most)
+        nans = nans | simd.is_nan(row)
+        at += 4
+    }
+    if simd.any(nans) {
+        return std.float.NAN
+    }
+    let mut largest = simd.reduce_max(most)
+    for i in at .. n {
         let x = float.abs(a.data[i])
         if std.float.is_nan(x) || float.gt(x, largest) {
             largest = x

@@ -160,6 +160,218 @@ fn from_fixture(r: u64, c: u64, values: Inline[f64, 9]) -> Matrix {
     take m
 }
 
+fn textbook_lu(mut a: Matrix) -> List[u64] {
+    let n = a.rows
+    let mut pivots: List[u64] = list.new()
+    for k in 0u64 .. n {
+        let mut pivot = k
+        for i in k + 1 .. n {
+            if float.gt(float.abs(get(a, i, k)), float.abs(get(a, pivot, k))) {
+                pivot = i
+            }
+        }
+        list.push(mut pivots, pivot)
+        for j in 0u64 .. n {
+            list.swap(mut a.data, k * n + j, pivot * n + j)
+        }
+        for i in k + 1 .. n {
+            let multiplier = get(a, i, k) / get(a, k, k)
+            set(mut a, i, k, multiplier)
+            for j in k + 1 .. n {
+                set(mut a, i, j, get(a, i, j) - multiplier * get(a, k, j))
+            }
+        }
+    }
+    take pivots
+}
+
+fn textbook_cholesky(mut a: Matrix) {
+    for k in 0u64 .. a.rows {
+        let root = float.sqrt(get(a, k, k))
+        set(mut a, k, k, root)
+        for j in k + 1 .. a.rows {
+            set(mut a, k, j, get(a, k, j) / root)
+        }
+        for i in k + 1 .. a.rows {
+            for j in i .. a.rows {
+                set(mut a, i, j, get(a, i, j) - get(a, k, i) * get(a, k, j))
+            }
+        }
+        for j in 0u64 .. k {
+            set(mut a, k, j, 0.0)
+        }
+    }
+}
+
+fn textbook_back(a: Matrix, mut b: Matrix) {
+    let mut i = a.cols
+    while i > 0 {
+        i -= 1
+        for j in 0u64 .. b.cols {
+            let mut x = get(b, i, j)
+            for k in i + 1 .. a.cols {
+                x -= get(a, i, k) * get(b, k, j)
+            }
+            set(mut b, i, j, x / get(a, i, i))
+        }
+    }
+}
+
+fn textbook_reflect(a: Matrix, k: u64, tau: f64, mut b: Matrix) {
+    for j in 0u64 .. b.cols {
+        let mut weight = get(b, k, j)
+        for i in k + 1 .. a.rows {
+            weight += get(a, i, k) * get(b, i, j)
+        }
+        weight *= tau
+        set(mut b, k, j, get(b, k, j) - weight)
+        for i in k + 1 .. a.rows {
+            set(mut b, i, j, get(b, i, j) - get(a, i, k) * weight)
+        }
+    }
+}
+
+/// bug: Combining rows of a factor or solve in another order, or at a panel's edge skipping or
+/// repeating one, changes the result.
+/// oracle: Loops that eliminate one column, and solve one cell, at a time.
+@test
+pub fn factors_and_solves_equal_textbook_loops_bitwise() -> Result[(), String] {
+    for n in [1u64, 2u64, 5u64, 8u64, 9u64, 17u64, 31u64, 32u64, 33u64, 35u64, 47u64, 70u64] {
+        let a = fixture(n, n, 100 + n)
+        for width in [1u64, 2u64, 7u64, 13u64] {
+            let b = fixture(n, width, 7)
+            let mut packed = aligned_copy(a)
+            let pivots = textbook_lu(mut packed)
+            let factor = result.unwrap(lu(aligned_copy(a)))
+            if factor.pivots != pivots || !all_bits_equal(factor.packed, packed) {
+                return Error("LU of \(n)")
+            }
+            let mut want = aligned_copy(b)
+            for i in 0u64 .. n {
+                for j in 0u64 .. width {
+                    list.swap(mut want.data, i * width + j, pivots[i] * width + j)
+                }
+            }
+            for i in 0u64 .. n {
+                for j in 0u64 .. width {
+                    for k in 0u64 .. i {
+                        set(mut want, i, j, get(want, i, j) - get(packed, i, k) * get(want, k, j))
+                    }
+                }
+            }
+            textbook_back(packed, mut want)
+            let mut got = aligned_copy(b)
+            lu_solve(factor, mut got)
+            if !all_bits_equal(got, want) {
+                return Error("LU solve of \(n) with \(width) columns")
+            }
+
+            let mut upper = textbook_mul(transpose(a), a)
+            for i in 0u64 .. n {
+                set(mut upper, i, i, get(upper, i, i) + 1.0)
+            }
+            let factor = result.unwrap(cholesky(aligned_copy(upper)))
+            textbook_cholesky(mut upper)
+            if !all_bits_equal(factor.upper, upper) {
+                return Error("Cholesky of \(n)")
+            }
+            let mut want = aligned_copy(b)
+            for i in 0u64 .. n {
+                for j in 0u64 .. width {
+                    for k in 0u64 .. i {
+                        set(mut want, i, j, get(want, i, j) - get(upper, k, i) * get(want, k, j))
+                    }
+                    set(mut want, i, j, get(want, i, j) / get(upper, i, i))
+                }
+            }
+            textbook_back(upper, mut want)
+            let mut got = aligned_copy(b)
+            cholesky_solve(factor, mut got)
+            if !all_bits_equal(got, want) {
+                return Error("Cholesky solve of \(n) with \(width) columns")
+            }
+
+            let factor = qr(fixture(n, std.order.min(n, width), 11))
+            let mut want = aligned_copy(b)
+            for k in 0u64 .. factor.packed.cols {
+                textbook_reflect(factor.packed, k, factor.strengths[k], mut want)
+            }
+            textbook_back(factor.packed, mut want)
+            list.truncate(mut want.data, factor.packed.cols * width)
+            want.rows = factor.packed.cols
+            let mut got = aligned_copy(b)
+            if result.is_ok(qr_solve(factor, mut got)) && !all_bits_equal(got, want) {
+                return Error("QR solve of \(n) with \(width) columns")
+            }
+        }
+    }
+    Ok(())
+}
+
+/// bug: A block of lanes drops a row, column or NaN at the edge of a matrix.
+/// oracle: Each cell or ordered sum by itself.
+@test
+pub fn transpose_and_norms_equal_cell_loops_bitwise() -> Result[(), String] {
+    for r in [0u64, 1u64, 3u64, 4u64, 5u64, 8u64, 11u64, 33u64, 38u64] {
+        for c in [0u64, 1u64, 2u64, 4u64, 7u64, 8u64, 13u64, 32u64, 37u64] {
+            for poison in [false, true] {
+                let mut a = fixture(r, c, r * 41 + c)
+                if poison && r * c != 0 {
+                    a.data[(r * 29 + c * 7) % (r * c)] = std.float.NAN
+                }
+                let t = transpose(a)
+                let mut most: f64 = 0.0
+                let mut wide: f64 = 0.0
+                let mut tall: f64 = 0.0
+                let mut squares: f64 = 0.0
+                for i in 0u64 .. r {
+                    let mut sum: f64 = 0.0
+                    for j in 0u64 .. c {
+                        let x = get(a, i, j)
+                        if float.to_bits64(get(t, j, i)) != float.to_bits64(x) {
+                            return Error("transpose of \(r) by \(c)")
+                        }
+                        sum += float.abs(x)
+                        most = std.float.max(most, float.abs(x))
+                    }
+                    wide = std.float.max(wide, sum)
+                }
+                for j in 0u64 .. c {
+                    let mut sum: f64 = 0.0
+                    for i in 0u64 .. r {
+                        sum += float.abs(get(a, i, j))
+                    }
+                    tall = std.float.max(tall, sum)
+                }
+                for i in 0u64 .. r * c {
+                    squares += (a.data[i] / most) * (a.data[i] / most)
+                }
+                let bad = poison && r * c != 0
+                let frobenius = if r * c == 0 {
+                    0.0
+                } else {
+                    most * float.sqrt(squares)
+                }
+                for (
+                    got,
+                    want,
+                ) in [
+                    (max_abs(a), most),
+                    (norm_inf(a), wide),
+                    (norm_1(a), tall),
+                    (norm_fro(a), frobenius),
+                ] {
+                    let same = float.to_bits64(got) == float.to_bits64(want)
+                    if bad && !std.float.is_nan(got) || !bad && !same {
+                        return Error("norm of \(r) by \(c)")
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// bug: A missing row pivot, incorrect lower factor, or pivot order corrupts LU.
 /// oracle: P*A = L*U for an input whose first pivot is zero and needs two row swaps.
 @test

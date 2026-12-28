@@ -4,6 +4,9 @@ pub opaque type Lu: shareable + send {
     odd: bool,
 }
 
+// Columns factored a cell at a time before the rest of the matrix is updated.
+const PANEL: u64 = 8
+
 pub fn lu(take a: Matrix) -> Result[Lu, Error] {
     if a.rows != a.cols {
         fail("LU requires a square matrix")
@@ -11,34 +14,57 @@ pub fn lu(take a: Matrix) -> Result[Lu, Error] {
     let n = a.rows
     let mut pivots: List[u64] = list.with_capacity(n)
     let mut odd = false
-    for k in 0u64 .. n {
-        let mut pivot = k
-        let mut magnitude = float.abs(a.data[k * n + k])
-        for i in k + 1 .. n {
-            let candidate = float.abs(a.data[i * n + k])
-            if float.gt(candidate, magnitude) {
-                pivot = i
-                magnitude = candidate
+    // Factor a panel of columns, then subtract its rows from the rest in one pass. Every cell
+    // subtracts the same products in the same order as elimination a column at a time.
+    let mut start = 0u64
+    while start < n {
+        let end = std.order.min(n, start + PANEL)
+        for k in start .. end {
+            let mut pivot = k
+            let mut magnitude = float.abs(a.data[k * n + k])
+            for i in k + 1 .. n {
+                let candidate = float.abs(a.data[i * n + k])
+                if float.gt(candidate, magnitude) {
+                    pivot = i
+                    magnitude = candidate
+                }
+            }
+            if float.eq(magnitude, 0.0) || !std.float.is_finite(magnitude) {
+                return Error(Singular(k))
+            }
+            list.push(mut pivots, pivot)
+            if pivot != k {
+                swap_rows(mut a.data, k * n, pivot * n, n)
+                odd = !odd
+            }
+            let d = a.data[k * n + k]
+            for i in k + 1 .. n {
+                let multiplier = a.data[i * n + k] / d
+                a.data[i * n + k] = multiplier
+                for j in k + 1 .. end {
+                    a.data[i * n + j] = a.data[i * n + j] - multiplier * a.data[k * n + j]
+                }
             }
         }
-        if float.eq(magnitude, 0.0) || !std.float.is_finite(magnitude) {
-            return Error(Singular(k))
-        }
-        list.push(mut pivots, pivot)
-        if pivot != k {
-            for j in 0u64 .. n {
-                list.swap(mut a.data, k * n + j, pivot * n + j)
+        if end < n {
+            let mut multipliers: Inline[f64, 32] = [0.0; 32]
+            for i in start + 1 .. n {
+                let count = std.order.min(i, end) - start
+                for p in 0u64 .. count {
+                    multipliers[p] = a.data[i * n + start + p]
+                }
+                subtract_rows(
+                    mut a.data,
+                    i * n + end,
+                    start * n + end,
+                    n,
+                    n - end,
+                    multipliers,
+                    count,
+                )
             }
-            odd = !odd
         }
-        let at = k * n + k
-        let d = a.data[at]
-        for i in k + 1 .. n {
-            let lower = i * n + k
-            let multiplier = a.data[lower] / d
-            a.data[lower] = multiplier
-            subtract_row(mut a.data, lower + 1, at + 1, multiplier, n - k - 1)
-        }
+        start = end
     }
     Ok(Lu(packed: take a, pivots: take pivots, odd: odd))
 }
@@ -53,32 +79,22 @@ pub fn lu_solve(f: Lu, mut b: Matrix) {
     for i in 0u64 .. n {
         let p = f.pivots[i]
         if p != i {
-            for j in 0u64 .. width {
-                list.swap(mut b.data, i * width + j, p * width + j)
-            }
+            swap_rows(mut b.data, i * width, p * width, width)
         }
     }
-    for i in 0u64 .. n {
-        for k in 0u64 .. i {
-            let coefficient = a.data[i * n + k]
-            for j in 0u64 .. width {
-                b.data[i * width + j] = b.data[i * width + j] - coefficient * b.data[k * width + j]
-            }
-        }
+    for i in 1u64 .. n {
+        eliminate(mut b.data, width, i, a.data, i * n, 0, i)
     }
+    back_substitute(a.data, n, mut b.data, width)
+}
+
+// Solves the n by n upper triangle at the start of each row of a.
+fn back_substitute(a: List[f64], n: u64, mut b: List[f64], width: u64) {
     let mut i = n
     while i > 0 {
         i -= 1
-        for k in i + 1 .. n {
-            let coefficient = a.data[i * n + k]
-            for j in 0u64 .. width {
-                b.data[i * width + j] = b.data[i * width + j] - coefficient * b.data[k * width + j]
-            }
-        }
-        let diagonal = a.data[i * n + i]
-        for j in 0u64 .. width {
-            b.data[i * width + j] = b.data[i * width + j] / diagonal
-        }
+        eliminate(mut b, width, i, a, i * n + i + 1, i + 1, n)
+        divide_row(mut b, i * width, width, a[i * n + i])
     }
 }
 

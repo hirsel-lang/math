@@ -31,11 +31,24 @@ pub fn qr(take a: Matrix) -> Qr {
             let at = i * a.cols + k
             a.data[at] = (a.data[at] / beta) / -tau
         }
-        list.copy_from_slice(mut work, k + 1, list.slice(a.data, diagonal + 1, (k + 1) * a.cols))
         let width = a.cols - k - 1
-        for i in k + 1 .. a.rows {
-            let at = i * a.cols + k
-            axpy_at(mut work, k + 1, a.data[at], a.data, at + 1, width)
+        let mut from = 0u64
+        while width - from >= 4 {
+            let mut weight: Simd[f64, 4] = list.lanes(a.data, diagonal + 1 + from)
+            for i in k + 1 .. a.rows {
+                let at = i * a.cols + k
+                let row: Simd[f64, 4] = list.lanes(a.data, at + 1 + from)
+                weight = simd.add(weight, simd.mul(simd.splat(a.data[at]), row))
+            }
+            list.set_lanes(mut work, k + 1 + from, weight)
+            from += 4
+        }
+        for j in k + 1 + from .. a.cols {
+            let mut weight = a.data[k * a.cols + j]
+            for i in k + 1 .. a.rows {
+                weight += a.data[i * a.cols + k] * a.data[i * a.cols + j]
+            }
+            work[j] = weight
         }
         axpy_at(mut a.data, diagonal + 1, -tau, work, k + 1, width)
         for i in k + 1 .. a.rows {
@@ -75,7 +88,26 @@ fn apply_reflector(f: Qr, k: u64, mut b: Matrix) {
     }
     let a = view f.packed
     let width = b.cols
-    for j in 0u64 .. width {
+    let mut from = 0u64
+    while width - from >= 4 {
+        let first = k * width + from
+        let top: Simd[f64, 4] = list.lanes(b.data, first)
+        let mut weight = top
+        for i in k + 1 .. a.rows {
+            let row: Simd[f64, 4] = list.lanes(b.data, i * width + from)
+            weight = simd.add(weight, simd.mul(simd.splat(a.data[i * a.cols + k]), row))
+        }
+        weight = simd.mul(weight, simd.splat(tau))
+        list.set_lanes(mut b.data, first, simd.sub(top, weight))
+        for i in k + 1 .. a.rows {
+            let at = i * width + from
+            let row: Simd[f64, 4] = list.lanes(b.data, at)
+            let change = simd.mul(weight, simd.splat(a.data[i * a.cols + k]))
+            list.set_lanes(mut b.data, at, simd.sub(row, change))
+        }
+        from += 4
+    }
+    for j in from .. width {
         let first = k * width + j
         let mut weight = b.data[first]
         for i in k + 1 .. a.rows {
@@ -115,21 +147,8 @@ pub fn qr_solve(f: Qr, mut b: Matrix) -> Result[(), Error] {
     for i in 0u64 .. a.cols {
         apply_reflector(f, i, mut b)
     }
-    let mut i = a.cols
     let width = b.cols
-    while i > 0 {
-        i -= 1
-        for k in i + 1 .. a.cols {
-            let coefficient = a.data[i * a.cols + k]
-            for j in 0u64 .. width {
-                b.data[i * width + j] = b.data[i * width + j] - coefficient * b.data[k * width + j]
-            }
-        }
-        let diagonal = a.data[i * a.cols + i]
-        for j in 0u64 .. width {
-            b.data[i * width + j] = b.data[i * width + j] / diagonal
-        }
-    }
+    back_substitute(a.data, a.cols, mut b.data, width)
     list.truncate(mut b.data, a.cols * width)
     b.rows = a.cols
     Ok(())
