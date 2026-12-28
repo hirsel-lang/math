@@ -184,28 +184,87 @@ pub fn quantile_sorted(xs: List[f64], q: f64) -> f64 {
     interpolate(xs[k], xs[k + 1], fraction)
 }
 
+// `key` orders as the value does, and is the same for both zeros.
 type RankItem {
-    value: f64,
+    key: u64,
     index: u64
 }
 
+fn rank_key(x: f64) -> u64 noalloc {
+    let bits = float.to_bits64(x + 0.0)
+    if bits >> 63 == 1 {
+        bits ^ 0xffff_ffff_ffff_ffff
+    } else {
+        bits | 1 << 63
+    }
+}
+
 fn rank_order(a: RankItem, b: RankItem) -> Order {
-    float.total_order(a.value, b.value)
+    order.compare(a.key, b.key)
+}
+
+// Move every item to where byte `digit` of its key puts it. `counts` holds, 256 to a digit, how many
+// items have each byte.
+fn deal(from: List[RankItem], mut to: List[RankItem], digit: u64, counts: List[u64]) noalloc {
+    let mut starts = [0u64; 256]
+    let mut at = 0u64
+    for byte in 0u64 .. 256 {
+        starts[byte] = at
+        at += counts[256 * digit + byte]
+    }
+    for item in from {
+        let byte = item.key >> (8 * digit) & 255
+        let place = starts[byte]
+        starts[byte] = place + 1
+        to[place] = item
+    }
+}
+
+fn sort_ranks(take items: List[RankItem]) -> List[RankItem] {
+    let n = list.len(items)
+    if n < 512 {
+        list.sort_stable(mut items, rank_order)
+        return items
+    }
+    let mut counts = list.filled(8 * 256, 0u64)
+    for item in items {
+        for digit in 0u64 .. 8 {
+            counts[256 * digit + (item.key >> (8 * digit) & 255)] += 1
+        }
+    }
+    let mut other = list.filled(n, items[0])
+    let mut moved = false
+    for digit in 0u64 .. 8 {
+        if counts[256 * digit + (items[0].key >> (8 * digit) & 255)] == n {
+            continue
+        }
+        if moved {
+            deal(other, mut items, digit, counts)
+        } else {
+            deal(items, mut other, digit, counts)
+        }
+        moved = !moved
+    }
+    if moved {
+        other
+    } else {
+        items
+    }
 }
 
 fn ranks(xs: List[f64]) -> List[f64] {
     let n = list.len(xs)
-    let mut sorted: List[RankItem] = list.with_capacity(n)
+    let mut items: List[RankItem] = list.with_capacity(n)
     for i in 0u64 .. n {
-        list.push(mut sorted, RankItem(value: xs[i], index: i))
+        list.push(mut items, RankItem(key: rank_key(xs[i]), index: i))
     }
-    list.sort_stable(mut sorted, rank_order)
+    let sorted = sort_ranks(take items)
     let mut out: List[f64] = list.with_capacity(n)
     list.fill(mut out, n, 0.0)
     let mut lo: u64 = 0
     while lo < n {
         let mut hi = lo + 1
-        while hi < n && float.eq(sorted[lo].value, sorted[hi].value) {
+        while hi < n && sorted[lo].key == sorted[hi].key {
             hi += 1
         }
         let first: f64 = float.from_int(lo)
