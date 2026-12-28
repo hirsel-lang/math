@@ -62,6 +62,7 @@ jobs:
         hirsel.ai/math@1/matrix/allocating_operations_fit_their_stated_bytes
         hirsel.ai/math@1/matrix/cholesky_factor_and_refusal
         hirsel.ai/math@1/matrix/dot_follows_the_contract_order
+        hirsel.ai/math@1/matrix/factors_and_solves_equal_textbook_loops_bitwise
         hirsel.ai/math@1/matrix/hostile_shapes_are_refused
         hirsel.ai/math@1/matrix/in_place_operations_admit_nothing
         hirsel.ai/math@1/matrix/lu_reconstructs_and_pivots
@@ -69,6 +70,7 @@ jobs:
         hirsel.ai/math@1/matrix/qr_is_orthogonal_and_solves_least_squares
         hirsel.ai/math@1/matrix/singular_is_an_error_not_infinity
         hirsel.ai/math@1/matrix/solve_residual_is_backward_stable
+        hirsel.ai/math@1/matrix/transpose_and_norms_equal_cell_loops_bitwise
         hirsel.ai/math@1/quat/euler_round_trip_away_from_gimbal
         hirsel.ai/math@1/quat/quat_rotation_matches_mat3
         hirsel.ai/math@1/quat/slerp_endpoints_shorter_arc_constant_speed
@@ -84,7 +86,9 @@ jobs:
         hirsel.ai/math@1/stats/nist_linear_regression
         hirsel.ai/math@1/stats/nist_lls_certified_values
         hirsel.ai/math@1/stats/nist_univariate_certified_values
+        hirsel.ai/math@1/stats/push_all_equals_certified_and_single_pushes
         hirsel.ai/math@1/stats/quantile_type_7_and_order_invariance
+        hirsel.ai/math@1/stats/select_equals_sorting
         hirsel.ai/math@1/stats/select_is_bounded_on_hostile_orders
         hirsel.ai/math@1/stats/skewness_and_kurtosis_of_known_shapes
         hirsel.ai/math@1/stats/solve_matches_numpy
