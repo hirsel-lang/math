@@ -55,7 +55,7 @@ fn halves_stage(n: u64, mut re: List[f64], mut im: List[f64]) noalloc {
     let half = n / 2
     let mut a = 0u64
     while a + 2 <= half {
-        let b = int.wrapping_add(a, half)
+        let b = a + half
         let ar: Simd[f64, 2] = list.lanes(re, a)
         let ai: Simd[f64, 2] = list.lanes(im, a)
         let br: Simd[f64, 2] = list.lanes(re, b)
@@ -72,9 +72,9 @@ fn quarters_stage(n: u64, mut re: List[f64], mut im: List[f64]) noalloc {
     let quarter = n / 4
     let mut a = 0u64
     while a + 2 <= quarter {
-        let c = int.wrapping_add(a, quarter)
-        let b = int.wrapping_add(c, quarter)
-        let d = int.wrapping_add(b, quarter)
+        let c = a + quarter
+        let b = c + quarter
+        let d = b + quarter
         let ar: Simd[f64, 2] = list.lanes(re, a)
         let ai: Simd[f64, 2] = list.lanes(im, a)
         let br: Simd[f64, 2] = list.lanes(re, b)
@@ -123,18 +123,18 @@ fn runs_stage(roots: Split, n: u64, width: u64, mut re: List[f64], mut im: List[
         let d = b + run
         let mut i = 0u64
         while i + 2 <= run {
-            let br: Simd[f64, 2] = list.lanes(re, int.wrapping_add(b, i))
-            let bi: Simd[f64, 2] = list.lanes(im, int.wrapping_add(b, i))
-            let dr: Simd[f64, 2] = list.lanes(re, int.wrapping_add(d, i))
-            let di: Simd[f64, 2] = list.lanes(im, int.wrapping_add(d, i))
+            let br: Simd[f64, 2] = list.lanes(re, b + i)
+            let bi: Simd[f64, 2] = list.lanes(im, b + i)
+            let dr: Simd[f64, 2] = list.lanes(re, d + i)
+            let di: Simd[f64, 2] = list.lanes(im, d + i)
             let bwr = simd.sub(simd.mul(br, wr), simd.mul(bi, wi))
             let bwi = simd.add(simd.mul(br, wi), simd.mul(bi, wr))
             let dwr = simd.sub(simd.mul(dr, wr), simd.mul(di, wi))
             let dwi = simd.add(simd.mul(dr, wi), simd.mul(di, wr))
-            let ar: Simd[f64, 2] = list.lanes(re, int.wrapping_add(a, i))
-            let ai: Simd[f64, 2] = list.lanes(im, int.wrapping_add(a, i))
-            let cr: Simd[f64, 2] = list.lanes(re, int.wrapping_add(c, i))
-            let ci: Simd[f64, 2] = list.lanes(im, int.wrapping_add(c, i))
+            let ar: Simd[f64, 2] = list.lanes(re, a + i)
+            let ai: Simd[f64, 2] = list.lanes(im, a + i)
+            let cr: Simd[f64, 2] = list.lanes(re, c + i)
+            let ci: Simd[f64, 2] = list.lanes(im, c + i)
             let er = simd.add(ar, bwr)
             let ei = simd.add(ai, bwi)
             let ur = simd.sub(ar, bwr)
@@ -145,17 +145,17 @@ fn runs_stage(roots: Split, n: u64, width: u64, mut re: List[f64], mut im: List[
             let hi = simd.sub(ci, dwi)
             let sr = simd.sub(simd.mul(gr, vr), simd.mul(gi, vi))
             let si = simd.add(simd.mul(gr, vi), simd.mul(gi, vr))
-            list.set_lanes(mut re, int.wrapping_add(a, i), simd.add(er, sr))
-            list.set_lanes(mut im, int.wrapping_add(a, i), simd.add(ei, si))
-            list.set_lanes(mut re, int.wrapping_add(c, i), simd.sub(er, sr))
-            list.set_lanes(mut im, int.wrapping_add(c, i), simd.sub(ei, si))
+            list.set_lanes(mut re, a + i, simd.add(er, sr))
+            list.set_lanes(mut im, a + i, simd.add(ei, si))
+            list.set_lanes(mut re, c + i, simd.sub(er, sr))
+            list.set_lanes(mut im, c + i, simd.sub(ei, si))
             // The last root is this one a quarter turn on.
             let tr = simd.add(simd.mul(hr, vi), simd.mul(hi, vr))
             let ti = simd.sub(simd.mul(hi, vi), simd.mul(hr, vr))
-            list.set_lanes(mut re, int.wrapping_add(b, i), simd.add(ur, tr))
-            list.set_lanes(mut im, int.wrapping_add(b, i), simd.add(ui, ti))
-            list.set_lanes(mut re, int.wrapping_add(d, i), simd.sub(ur, tr))
-            list.set_lanes(mut im, int.wrapping_add(d, i), simd.sub(ui, ti))
+            list.set_lanes(mut re, b + i, simd.add(ur, tr))
+            list.set_lanes(mut im, b + i, simd.add(ui, ti))
+            list.set_lanes(mut re, d + i, simd.sub(ur, tr))
+            list.set_lanes(mut im, d + i, simd.sub(ui, ti))
             i += 2
         }
     }
@@ -221,18 +221,18 @@ fn radix_four_stage(
         while j + 2 <= width {
             let wr: Simd[f64, 2] = list.lanes(w_re, j)
             let wi: Simd[f64, 2] = list.lanes(w_im, j)
-            let br: Simd[f64, 2] = list.lanes(re, int.wrapping_add(b, j))
-            let bi: Simd[f64, 2] = list.lanes(im, int.wrapping_add(b, j))
-            let dr: Simd[f64, 2] = list.lanes(re, int.wrapping_add(d, j))
-            let di: Simd[f64, 2] = list.lanes(im, int.wrapping_add(d, j))
+            let br: Simd[f64, 2] = list.lanes(re, b + j)
+            let bi: Simd[f64, 2] = list.lanes(im, b + j)
+            let dr: Simd[f64, 2] = list.lanes(re, d + j)
+            let di: Simd[f64, 2] = list.lanes(im, d + j)
             let bwr = simd.sub(simd.mul(br, wr), simd.mul(bi, wi))
             let bwi = simd.add(simd.mul(br, wi), simd.mul(bi, wr))
             let dwr = simd.sub(simd.mul(dr, wr), simd.mul(di, wi))
             let dwi = simd.add(simd.mul(dr, wi), simd.mul(di, wr))
-            let ar: Simd[f64, 2] = list.lanes(re, int.wrapping_add(a, j))
-            let ai: Simd[f64, 2] = list.lanes(im, int.wrapping_add(a, j))
-            let cr: Simd[f64, 2] = list.lanes(re, int.wrapping_add(c, j))
-            let ci: Simd[f64, 2] = list.lanes(im, int.wrapping_add(c, j))
+            let ar: Simd[f64, 2] = list.lanes(re, a + j)
+            let ai: Simd[f64, 2] = list.lanes(im, a + j)
+            let cr: Simd[f64, 2] = list.lanes(re, c + j)
+            let ci: Simd[f64, 2] = list.lanes(im, c + j)
             let er = simd.add(ar, bwr)
             let ei = simd.add(ai, bwi)
             let ur = simd.sub(ar, bwr)
@@ -245,17 +245,17 @@ fn radix_four_stage(
             let vi: Simd[f64, 2] = list.lanes(v_im, j)
             let sr = simd.sub(simd.mul(gr, vr), simd.mul(gi, vi))
             let si = simd.add(simd.mul(gr, vi), simd.mul(gi, vr))
-            list.set_lanes(mut re, int.wrapping_add(a, j), simd.add(er, sr))
-            list.set_lanes(mut im, int.wrapping_add(a, j), simd.add(ei, si))
-            list.set_lanes(mut re, int.wrapping_add(c, j), simd.sub(er, sr))
-            list.set_lanes(mut im, int.wrapping_add(c, j), simd.sub(ei, si))
+            list.set_lanes(mut re, a + j, simd.add(er, sr))
+            list.set_lanes(mut im, a + j, simd.add(ei, si))
+            list.set_lanes(mut re, c + j, simd.sub(er, sr))
+            list.set_lanes(mut im, c + j, simd.sub(ei, si))
             // The last root is this one a quarter turn on.
             let tr = simd.add(simd.mul(hr, vi), simd.mul(hi, vr))
             let ti = simd.sub(simd.mul(hi, vi), simd.mul(hr, vr))
-            list.set_lanes(mut re, int.wrapping_add(b, j), simd.add(ur, tr))
-            list.set_lanes(mut im, int.wrapping_add(b, j), simd.add(ui, ti))
-            list.set_lanes(mut re, int.wrapping_add(d, j), simd.sub(ur, tr))
-            list.set_lanes(mut im, int.wrapping_add(d, j), simd.sub(ui, ti))
+            list.set_lanes(mut re, b + j, simd.add(ur, tr))
+            list.set_lanes(mut im, b + j, simd.add(ui, ti))
+            list.set_lanes(mut re, d + j, simd.sub(ur, tr))
+            list.set_lanes(mut im, d + j, simd.sub(ui, ti))
             j += 2
         }
         a += 4 * width
