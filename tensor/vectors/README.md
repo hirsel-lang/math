@@ -2,10 +2,15 @@
 
 `traces.bin` contains only the synthetic inputs and PyTorch FP32 results used
 by `ten_steps_match_optimizer_and_cnn_traces`. SHA-256 of the 80,476 bytes is
-`c61a1ff62c1944469e9281c3157982d4271d322de04521ab2b55934415d8f780`.
-The source is the `hirsel-tensor-vectors-v1` math subset, SHA-256
+`4da7c1de7d3eecef64ad30e66dd3f7a43ff534a2df3d4e23c7eca6c3ea8c7422`.
+The optimizer traces and CNN initial weights come from the
+`hirsel-tensor-vectors-v1` math subset, SHA-256
 `2f51693bca2abdd2b8e2d8537900ec803990ecbd9940965252635b8f1a6dc105`.
-The reference used PyTorch 2.16.0 CPU with one thread and MKLDNN disabled.
+The CNN uses synthetic images and labels. Starting from `s = 123456`,
+advance `s = (1664525 * s + 1013904223) mod 2³²` before each draw.
+The first 4,000 high 16-bit words divided by 65,536 give the pixels.
+The next 40 high words modulo five give the labels. Recompute the trace
+with those inputs. The reference used PyTorch 2.16.0 CPU with one thread and MKLDNN disabled.
 The CNN uses explicit AdamW arithmetic with correctly rounded NumPy square
 root. Independent FP64 formulas also checked the optimizer traces.
 
