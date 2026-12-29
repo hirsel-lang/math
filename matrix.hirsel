@@ -110,24 +110,81 @@ pub fn mul_into(mut c: Matrix, a: Matrix, b: Matrix) {
     if c.cols == 0 {
         return
     }
-    list.fill_slice(mut c.data, 0, list.len(c.data), 0.0)
-    let rows = c.rows - c.rows % 4
-    let cols = c.cols - c.cols % 8
-    if rows >= 96 && a.cols > 32 {
-        packed_product(mut c, a, b, rows, cols)
-    } else {
-        for tile in 0u64 .. cols / 8 {
-            let col = tile * 8
-            product_strip(mut c, a, b.data, col, 0, a.cols, col, b.cols, rows)
+    let n = c.cols
+    if c.rows < 4 || n < 8 || a.cols < 4 {
+        list.fill_slice(mut c.data, 0, list.len(c.data), 0.0)
+        for r in 0u64 .. c.rows {
+            gemm_fringe(mut c.data, a.data, b.data, r, n, a.cols, 0, n, 0, a.cols)
         }
+        return
     }
-    if cols != c.cols {
-        for r in 0u64 .. rows {
-            gemm_fringe(mut c.data, a.data, b.data, r, c.cols, a.cols, cols, c.cols, 0, a.cols)
+    // Packing a strip of B pays once enough cells of C read it.
+    let mut j = 0u64
+    if c.rows >= 96 && a.cols > 32 {
+        j = n - n % 8
+        packed_product(mut c, a, b, j)
+    }
+    // The last strip takes finished columns along, whose sums come out the same.
+    while j < n {
+        product_strip(mut c, a, b, std.order.min(j, n - 8))
+        j += 8
+    }
+}
+
+// Sets columns j to j + 8 of c.
+fn product_strip(mut c: Matrix, a: Matrix, b: Matrix, j: u64) {
+    let n = c.cols
+    let count = a.cols
+    let mut i = 0u64
+    while i < c.rows {
+        let rows = order.min(c.rows - i, 4)
+        let at = i * n + j
+        let left = i * count
+        set_fours(mut c.data, at, n, a.data, left, count, rows, b.data, j, n, count)
+        if count % 4 != 0 {
+            let t = add_rest(c.data, at, n, a.data, left, count, rows, b.data, j, n, count)
+            store_tile(mut c.data, at, n, rows, t)
         }
+        i += rows
     }
-    for r in rows .. c.rows {
-        gemm_fringe(mut c.data, a.data, b.data, r, c.cols, a.cols, 0, c.cols, 0, a.cols)
+}
+
+// Sets the first `cols` columns, a multiple of eight.
+fn packed_product(mut c: Matrix, a: Matrix, b: Matrix, cols: u64) {
+    let n = c.cols
+    let mut packed: Strip = [0.0; 2048]
+    for part in 0u64 .. cols / 8 {
+        let j = 8 * part
+        let mut from = 0u64
+        while from < a.cols {
+            let count = order.min(a.cols - from, DEPTH)
+            for k in 0u64 .. count {
+                let row = (from + k) * n + j
+                let low: Simd[f64, 4] = list.lanes(b.data, row)
+                let high: Simd[f64, 4] = list.lanes(b.data, row + 4)
+                inline.set_lanes(mut packed, 8 * k, low)
+                inline.set_lanes(mut packed, 8 * k + 4, high)
+            }
+            let strip = inline.as_list(packed)
+            let mut i = 0u64
+            while i < c.rows {
+                let rows = order.min(c.rows - i, 4)
+                let at = i * n + j
+                let left = i * a.cols + from
+                if from == 0 {
+                    set_fours(mut c.data, at, n, a.data, left, a.cols, rows, strip, 0, 8, count)
+                } else {
+                    let t = add_fours(c.data, at, n, a.data, left, a.cols, rows, strip, count)
+                    store_tile(mut c.data, at, n, rows, t)
+                }
+                if count % 4 != 0 {
+                    let t = add_rest(c.data, at, n, a.data, left, a.cols, rows, strip, 0, 8, count)
+                    store_tile(mut c.data, at, n, rows, t)
+                }
+                i += rows
+            }
+            from += count
+        }
     }
 }
 

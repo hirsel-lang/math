@@ -54,12 +54,15 @@ pub fn mul_equals_textbook_loop_bitwise() -> Result[(), String] {
         n,
     ) in [
         (4u64, 3u64, 8u64),
+        (5u64, 4u64, 8u64),
+        (6u64, 7u64, 10u64),
         (7u64, 9u64, 17u64),
         (95u64, 33u64, 15u64),
         (96u64, 127u64, 16u64),
         (97u64, 128u64, 9u64),
         (99u64, 129u64, 25u64),
         (100u64, 257u64, 19u64),
+        (98u64, 518u64, 17u64),
     ] {
         let a = fixture(m, k, 21)
         let b = fixture(k, n, 22)
