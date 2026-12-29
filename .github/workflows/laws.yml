@@ -154,6 +154,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Read the locked gfx revision
+        id: gfx
+        run: |
+          rev=$(awk -F '"' '/source: Git.*hirsel-lang\/gfx/ {print $4; exit}' hirsel.lock)
+          test "${#rev}" = 40
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: hirsel-lang/gfx
+          ref: ${{ steps.gfx.outputs.rev }}
+          path: gfx
+          persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
           seed: bootstrap-3da3a31e
@@ -163,7 +175,21 @@ jobs:
         run: |
           set -euo pipefail
           printf gpu > examples/tensor_train/mode
-          hirsel fetch . --locked
+          # The Darwin seed cannot import the Git package store. Use the same revision locally.
+          python3 - <<'PY'
+          from pathlib import Path
+          workspace = Path("hirsel.hdata")
+          workspace.write_text(workspace.read_text().replace('members: [', 'members: ["gfx", "gfx/shader", ', 1))
+          package = Path("tensor_gpu/hirsel.hdata")
+          text = package.read_text()
+          for alias, path in (("gfx", "../gfx"), ("shader", "../gfx/shader")):
+              start = text.index('Published(', text.index(f'("{alias}", Published('))
+              end = text.index("authority:", start)
+              root = text.index("root:", start)
+              text = text[:start] + text[start:root].replace("Published(", "Path(") + f'path: "{path}", ' + text[end:]
+          package.write_text(text)
+          PY
+          hirsel lock .
           hirsel test tensor_gpu --frozen --grant Stdout --grant Clock --grant Fs \
             --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --fixture device=examples/tensor_train \
             --test-outputs .hirsel/modules --test-timeout 300 -j 2 | tee "$RUNNER_TEMP/laws"
