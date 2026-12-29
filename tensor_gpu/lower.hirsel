@@ -1,0 +1,278 @@
+fn parents(op: tensor.Op) -> List[tensor.Value] {
+    match op {
+        tensor.Input(_) | tensor.Constant(_) => [],
+        tensor.Map(_, x)
+            | tensor.Reduce(_, x, _, _)
+            | tensor.FirstMax(x, _)
+            | tensor.Gather(x, _, _)
+            | tensor.IndexAdd(x, _, _)
+            | tensor.Slice(x, _, _, _, _)
+            | tensor.Scatter(x, _, _, _, _)
+            | tensor.Permute(x, _)
+            | tensor.Reshape(x)
+            | tensor.Copy(x)
+            | tensor.Expand(x)
+            | tensor.Windows(x, _)
+            | tensor.FoldWindows(x, _) => [x],
+        tensor.Zip(_, x, y) | tensor.Concat(x, y, _) | tensor.Matmul(x, y) => [x, y],
+    }
+}
+
+pub type Dispatch {
+    kind: String,
+    destination: u64,
+    sources: List[u64],
+    groups: u64,
+    work: u64,
+    barrier: bool
+}
+
+type Schedule {
+    spans: List[u64],
+    commands: List[Dispatch],
+    modules: List[shader.Compiled]
+}
+
+// At most 2^30-1 words in a Vulkan storage range. The cap also leaves room
+// for rounding coordinates up to the next tile in unsigned shader arithmetic.
+const MAX_WORDS: u64 = 0x3fffffff
+
+const MAX_LOOP: u64 = 65536
+
+fn check_span(s: tensor.Shape, owner: u64) -> Result[(), String] {
+    if s.count > MAX_WORDS || s.offset > MAX_WORDS {
+        return Error("tensor_gpu: oversized tensor")
+    }
+    let mut last = s.offset
+    for i in 0u64 .. list.len(s.dims) {
+        let d = s.dims[i]
+        if d > MAX_WORDS {
+            return Error("tensor_gpu: dimension exceeds index range")
+        }
+        if d > 1 && s.count != 0 {
+            if s.strides[i] > (MAX_WORDS - last) / (d - 1) {
+                return Error("tensor_gpu: stride exceeds word range")
+            }
+            last += (d - 1) * s.strides[i]
+        }
+    }
+    if s.count != 0 && last >= owner {
+        return Error("tensor_gpu: view exceeds owner")
+    }
+    Ok(())
+}
+
+fn terms(s: tensor.Shape, axes: List[u64]) -> Result[u64, String] {
+    let mut n = 1u64
+    for axis in axes {
+        let d = s.dims[axis]
+        if d == 0 {
+            return Ok(0)
+        }
+        if n > MAX_LOOP / d {
+            return Error("tensor_gpu: reduction loop too long")
+        }
+        n *= d
+    }
+    Ok(n)
+}
+
+fn window_limit(w: tensor.Window) -> Result[(), String] {
+    if w.stride > 0xffffffff || w.kh > MAX_WORDS || w.kw > MAX_WORDS {
+        return Error("tensor_gpu: window coordinate overflow")
+    }
+    // (output-1)*stride + kernel-1 <= image + 2*padding - 1 < 3*2^30.
+    Ok(())
+}
+
+fn point_work(g: tensor.Graph, index: u64) -> Result[(String, u64), String] {
+    let nodes = tensor.nodes(g)
+    let op = nodes[index].op
+    if let tensor.FoldWindows(x, w) = op {
+        window_limit(w)?
+        let n = terms(nodes[x.id].shape, [1, 2, 4, 5])?
+        return Ok(("fold", n + 1))
+    }
+    if let tensor.Windows(_, w) = op {
+        window_limit(w)?
+        return Ok(("windows", 4))
+    }
+    if let tensor.IndexAdd(_, _, ids) = op {
+        if list.len(ids) > MAX_LOOP {
+            return Error("tensor_gpu: index-add loop too long")
+        }
+        return Ok(("index-add", 1 + list.len(ids)))
+    }
+    if let tensor.Gather(..) = op {
+        return Ok(("gather", 2))
+    }
+    if let tensor.Scatter(..) = op {
+        return Ok(("scatter", 2))
+    }
+    if let tensor.Concat(..) = op {
+        return Ok(("concat", 2))
+    }
+    if element(op) {
+        return Ok(("elementwise", 1))
+    }
+    Ok(("copy", 1))
+}
+
+fn element(op: tensor.Op) -> bool {
+    if let tensor.Map(..) = op {
+        return true
+    }
+    if let tensor.Zip(..) = op {
+        return true
+    }
+    false
+}
+
+fn kernel(
+    g: tensor.Graph,
+    i: u64,
+    inline_nodes: List[bool],
+    size: u64,
+    mut reads: List[u64],
+    mut p: P,
+) -> Result[(String, u64, u64), String] {
+    let nodes = tensor.nodes(g)
+    let node = nodes[i]
+    if let tensor.Matmul(x, y) = node.op {
+        let dims = nodes[x.id].shape.dims
+        if dims[list.len(dims) - 1] > MAX_LOOP {
+            return Error("tensor_gpu: contraction too long")
+        }
+        let (groups, work) = product(g, x, y, node.shape, mut reads, mut p)
+        return Ok(("matmul", groups, work))
+    }
+    if let tensor.Reduce(op, x, axes, _) = node.op {
+        let _ = terms(nodes[x.id].shape, axes)?
+        let (groups, work) = reduction(g, x, axes, op, false, node.shape, mut reads, mut p)
+        return Ok(("reduce", groups, work))
+    }
+    if let tensor.FirstMax(x, axes) = node.op {
+        let _ = terms(nodes[x.id].shape, axes)?
+        let (groups, work) = reduction(g, x, axes, tensor.Max, true, node.shape, mut reads, mut p)
+        return Ok(("first-max", groups, work))
+    }
+    let (kind, work) = point_work(g, i)?
+    let at = add(grid(mut p), mul(shader.push(0, mut p), u(64, mut p), mut p), mut p)
+    shader.begin_if(lt(at, u(node.shape.count, mut p), mut p), mut p)
+    let value = point(g, i, inline_nodes, at, mut reads, mut p)
+    shader.store(shader.push(1, mut p), at, value, mut p)
+    shader.end(mut p)
+    Ok((take kind, (node.shape.count + 63) / 64, 64 * (work + size)))
+}
+
+fn schedule(g: tensor.Graph, outputs: List[tensor.Value]) -> Result[Schedule, String] {
+    let nodes = tensor.nodes(g)
+    let n = list.len(nodes)
+    if list.is_empty(outputs) {
+        return Error("tensor_gpu: missing outputs")
+    }
+    let mut live = list.filled(n, false)
+    let mut requested = list.filled(n, false)
+    let mut uses = list.filled(n, 0u64)
+    for o in outputs {
+        if o.id >= n {
+            return Error("tensor_gpu: invalid output")
+        }
+        live[o.id] = true
+        requested[o.id] = true
+    }
+    let mut j = n
+    while j != 0 {
+        j -= 1
+        if live[j] {
+            for x in parents(nodes[j].op) {
+                live[x.id] = true
+                uses[x.id] += 1
+            }
+        }
+    }
+    // Fuse only single-consumer expression trees. Each binary operation adds
+    // at most one leaf. Keep two push words for the base and destination.
+    let mut sizes = list.filled(n, 0u64)
+    let mut fused = list.filled(n, false)
+    for i in 0u64 .. n {
+        if live[i] && element(nodes[i].op) {
+            sizes[i] = 1
+            for x in parents(nodes[i].op) {
+                if uses[x.id] == 1
+                    && !requested[x.id]
+                    && sizes[x.id] > 0
+                    && sizes[i] + sizes[x.id] <= 29 {
+                    fused[x.id] = true
+                    sizes[i] += sizes[x.id]
+                }
+            }
+        }
+    }
+    let mut spans = list.filled(2 * n, 0u64)
+    let mut commands: List[Dispatch] = []
+    let mut modules: List[shader.Compiled] = []
+    let mut pending = list.filled(2 * n, false)
+    for i in 0u64 .. n {
+        if !live[i] {
+            continue
+        }
+        let node = nodes[i]
+        check_span(node.shape, nodes[node.storage.id].shape.count)?
+        if fused[i] || (node.storage.id != i && !requested[i]) {
+            continue
+        }
+        spans[i] = std.order.max(1u64, node.shape.count)
+        if let tensor.Input(..) = node.op {
+            continue
+        }
+        if let tensor.Constant(..) = node.op {
+            continue
+        }
+        if node.shape.count == 0 {
+            continue
+        }
+        if let tensor.Gather(_, _, ids) = node.op {
+            spans[n + i] = list.len(ids)
+        }
+        if let tensor.IndexAdd(_, _, ids) = node.op {
+            spans[n + i] = list.len(ids)
+        }
+        let mut p = shader.program("tensor_\(i)", shader.Compute(x: 64, y: 1, z: 1), 32)
+        let mut reads: List[u64] = []
+        fused[i] = element(node.op)
+        let (kind, groups, work) = kernel(g, i, fused, sizes[i], mut reads, mut p)?
+        fused[i] = false
+        if list.len(reads) > 30 || groups > MAX_WORDS {
+            return Error("tensor_gpu: dispatch layout")
+        }
+        let mut barrier = false
+        for id in reads {
+            if spans[id] == 0 {
+                return Error("tensor_gpu: unbound source")
+            }
+            if pending[id] {
+                barrier = true
+            }
+        }
+        if barrier {
+            list.fill_slice(mut pending, 0, 2 * n, false)
+        }
+        pending[i] = true
+        let module = match shader.compile(shader.strict(p)) {
+            Ok(take compiled) => take compiled,
+            Error(e) => return Error("tensor_gpu: \(kind) shader rejected at \(e.instruction)")
+        }
+        list.push(mut modules, take module)
+        list.push(
+            mut commands,
+            Dispatch(kind: take kind, destination: i, sources: take reads, groups, work, barrier),
+        )
+    }
+    Ok(Schedule(spans: take spans, commands: take commands, modules: take modules))
+}
+
+pub fn lower(g: tensor.Graph, outputs: List[tensor.Value]) -> Result[List[Dispatch], String] {
+    let s = schedule(g, outputs)?
+    Ok(clone(s.commands))
+}

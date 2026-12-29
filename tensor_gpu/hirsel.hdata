@@ -1,0 +1,40 @@
+pkg_v1.Package(
+    name: "hirsel.ai/tensor_gpu",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    description: Some("GPU execution of hirsel.ai/tensor graphs through hirsel.ai/gfx."),
+    charge: ChargeV1,
+    sources: [("tensor_gpu.hirsel", "tensor_gpu"), ("expressions.hirsel", "tensor_gpu"), ("tiles.hirsel", "tensor_gpu"), ("regions.hirsel", "tensor_gpu"), ("lower.hirsel", "tensor_gpu")],
+    dependencies: [
+        ("tensor", Path(package: "hirsel.ai/tensor", major: 1, path: "../tensor", authority: [])),
+        ("gfx", Published(
+            package: "hirsel.ai/gfx", major: 1,
+            root: "sha256:a86215bbe756a4b11980d016bf6153625cf335ee5a7b2d233318d58bf32598be",
+            locator: Git(
+                url: "https://github.com/hirsel-lang/gfx",
+                rev: "5078b530bb9edee2e5f5a3ec783508ef6d03f9df",
+                reference: None,
+                dir: None,
+            ),
+            authority: [Foreign],
+        )),
+        ("shader", Published(
+            package: "hirsel.ai/gfx/shader", major: 1,
+            root: "sha256:d0cfc369aba02d7323237c564c102eeeec48ef988cf0cb5f75fc1631f23904ee",
+            locator: Git(
+                url: "https://github.com/hirsel-lang/gfx",
+                rev: "5078b530bb9edee2e5f5a3ec783508ef6d03f9df",
+                reference: None,
+                dir: Some("shader"),
+            ),
+            authority: [],
+        )),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
+    tests: Some(Tests(
+        sources: [("tensor_gpu_laws.hirsel", "tensor_gpu")],
+        root_limit: Some(268435456),
+        grants: [Foreign("hirsel.ai/gfx@1/gfx/Gfx"), Clock, Stdout, ReadOnlyDir("device")],
+        runs: [],
+    )),
+)

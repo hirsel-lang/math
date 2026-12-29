@@ -1,5 +1,5 @@
 pkg_v1.Workspace(
-    members: ["tools/bench", "gpt2", "tensor", "examples/tensor_train"],
+    members: ["tools/bench", "gpt2", "tensor", "examples/tensor_train", "tensor_gpu"],
     root_package: Some(Package(
         name: "hirsel.ai/math",
         version: "1.0.3",

@@ -1,0 +1,261 @@
+fn report(out: Stdout, text: String) waits {
+    if let Error(_) = stdout.write_line(out, text) {
+        fail("writing receipt")
+    }
+}
+
+fn mode(f: Foreign[gfx.Gfx], device: Dir, out: Stdout) -> Result[Config, String] waits {
+    let mut raw: Bytes = []
+    let _ = result.unwrap(std.file.read(device, mut raw, "mode"))
+    let required = raw == b"gpu"
+    assert(required || raw == b"software")
+    let a = adapter(f, required)?
+    let kind = if required {
+        "GPU"
+    } else {
+        "software device"
+    }
+    report(
+        out, "\(kind) adapter=\(a.name) vendor=\(a.vendor_id) type=\(a.device_type) driver=\(a.driver_version)",
+    )
+    if required {
+        assert(a.device_type >= 1 && a.device_type <= 3)
+    } else {
+        assert(a.device_type == gfx.DEVICE_CPU)
+    }
+    Ok(Config(require_gpu: required, timeout_ns: DEFAULT_TIMEOUT_NS))
+}
+
+fn checked_plan(
+    f: Foreign[gfx.Gfx],
+    out: Stdout,
+    g: tensor.Graph,
+    outputs: List[tensor.Value],
+    config: Config,
+) -> Result[Plan, String] waits {
+    let s = schedule(g, outputs)?
+    for module in s.modules {
+        assert(string.contains(module.metal, "kernel void"))
+        let mut line = "spirv \(module.entry) "
+        string.push_base64(mut line, shader.bytes_le(module))
+        report(out, line)
+    }
+    allocate(f, g, outputs, config, s)
+}
+
+@test
+pub fn tiles_tail_and_carry(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    device: Dir,
+    out: Stdout,
+) -> Result[(), String] waits {
+    let cfg = mode(f, device, out)?
+    let mut g = tensor.new()
+    let x = tensor.input(mut g, "x", [1, 65])?
+    let inc = tensor.scalar(mut g, 1.0f32)
+    let y = tensor.binary(mut g, tensor.Add, x, inc)?
+    let twice = tensor.binary(mut g, tensor.Add, y, inc)?
+    let sum = tensor.reduce(mut g, tensor.Sum, twice, [1], false)?
+    let a = tensor.constant(mut g, [65, 2], list.filled(130, 1.0f32))?
+    let prod = tensor.matmul(mut g, twice, a)?
+    let mut p = checked_plan(f, out, g, [twice, sum, prod], cfg)?
+    carry(mut p, "x", 0)?
+    assert(p.commands[0].destination == twice.id && p.commands[1].barrier)
+    let mut data = list.filled(65, 0.0f32)
+    data[64] = 3.0f32
+    feed(mut p, "x", data)?
+    for step in 0u64 .. 3 {
+        if step == 2 {
+            feed(mut p, "x", data)?
+        }
+        run(mut p, clock)?
+        let expected = if step == 1 {
+            263.0f32
+        } else {
+            133.0f32
+        }
+        let reduced = output(mut p, clock, 1)?[0]
+        if !float.eq(reduced, expected) {
+            return Error("tail or carry step \(step): \(reduced) vs \(expected)")
+        }
+        let product = output(mut p, clock, 2)?
+        for v in product {
+            if !float.eq(v, expected) {
+                return Error("tile stride step \(step): \(v) vs \(expected)")
+            }
+        }
+    }
+    Ok(())
+}
+
+fn path_cost(g: tensor.Graph) -> List[u64] {
+    let nodes = tensor.nodes(g)
+    let mut budget = list.filled(list.len(nodes), 0u64)
+    for i in 0u64 .. list.len(nodes) {
+        let node = nodes[i]
+        if input_node(node.op) {
+            continue
+        }
+        let mut cost = 0u64
+        for parent in parents(node.op) {
+            cost = std.order.max(cost, budget[parent.id])
+        }
+        if node.storage.id != i {
+            budget[i] = cost
+            continue
+        }
+        if let tensor.FirstMax(..) = node.op {
+            continue
+        }
+        if let tensor.Zip(tensor.LeftWins, _, _) = node.op {
+            continue
+        }
+        if let tensor.Copy(..) = node.op {
+            budget[i] = cost
+            continue
+        }
+        if let tensor.Reduce(_, x, axes, _) = node.op {
+            let mut n = 1u64
+            for a in axes {
+                n *= nodes[x.id].shape.dims[a]
+            }
+            cost += n
+        }
+        if let tensor.Matmul(x, _) = node.op {
+            let dims = nodes[x.id].shape.dims
+            cost += dims[list.len(dims) - 1]
+        }
+        if let tensor.IndexAdd(_, _, ids) = node.op {
+            cost += list.len(ids)
+        }
+        if let tensor.FoldWindows(x, _) = node.op {
+            cost += nodes[x.id].shape.count
+        }
+        budget[i] = cost + 32
+    }
+    take budget
+}
+
+fn compare(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    out: Stdout,
+    cfg: Config,
+    program: tensor.cases.Case,
+    trial: u64,
+) -> Result[(), String] waits {
+    let mut g = clone(program.graph)
+    let mut requested: List[tensor.Value] = []
+    let n = list.len(tensor.nodes(g))
+    for j in 0u64 .. n {
+        list.push(mut requested, tensor.Value(id: j))
+    }
+    let gradients = tensor.gradients(mut g, program.loss, requested)?
+    list.extend(mut requested, gradients)
+    let mut cpu = tensor.plan(g, requested)?
+    let mut p = checked_plan(f, out, g, requested, cfg)?
+    for item in program.feeds {
+        tensor.feed(mut cpu, item.name, item.data)?
+        feed(mut p, item.name, item.data)?
+    }
+    tensor.run(mut cpu)?
+    run(mut p, clock)?
+    let budget = path_cost(g)
+    for j in 0u64 .. list.len(requested) {
+        let id = requested[j].id
+        let expected = tensor.output(cpu, j)?
+        let actual = output(mut p, clock, j)?
+        assert(p.outputs[j].shape.dims == tensor.nodes(g)[j % n].shape.dims)
+        assert(list.len(actual) == list.len(expected))
+        let scale: f64 = float.from_int(budget[id])
+        for k in 0u64 .. list.len(expected) {
+            let a = float.widen(actual[k])
+            let b = float.widen(expected[k])
+            if float.to_bits32(actual[k]) != float.to_bits32(expected[k])
+                && (
+                    budget[id] == 0
+                        || !(float.abs(a - b) <= scale * (1.0 + float.abs(b)) / 8388608.0)
+                ) {
+                return Error("graph \(trial) output \(j) node \(id) word \(k): \(a) vs \(b)")
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn random_forward_and_reverse(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    device: Dir,
+    out: Stdout,
+) -> Result[(), String] waits {
+    let cfg = mode(f, device, out)?
+    let mut rng = std.rand.new(94813, 3327)
+    let mut programs: List[tensor.cases.Case] = []
+    for rank in 0u64 .. 9 {
+        tensor.cases.random_chain(mut rng, rank, false, mut programs)?
+    }
+    tensor.cases.random_chain(mut rng, 3, true, mut programs)?
+    tensor.cases.random_regions(mut rng, mut programs)?
+    tensor.cases.random_maxima(mut rng, mut programs)?
+    tensor.cases.random_products(mut rng, 0, 1, mut programs)?
+    tensor.cases.random_products(mut rng, 11, 17, mut programs)?
+    tensor.cases.training_graphs(mut rng, mut programs)?
+    tensor.cases.spatial_graphs(mut rng, 2, 1, mut programs)?
+    for i in 0u64 .. list.len(programs) {
+        compare(f, clock, out, cfg, programs[i], i)?
+    }
+    Ok(())
+}
+
+@test
+pub fn exact_views_and_winners(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    device: Dir,
+    out: Stdout,
+) -> Result[(), String] waits {
+    let cfg = mode(f, device, out)?
+    let mut g = tensor.new()
+    let x = tensor.input(mut g, "x", [2, 3])?
+    let y = tensor.transpose(mut g, x, 0, 1)?
+    let z = tensor.expand(mut g, y, [2, 3, 2])?
+    let mask = tensor.first_max(mut g, z, [0, 1])?
+    let max = tensor.reduce(mut g, tensor.Max, z, [1, 0], false)?
+    let winners = tensor.binary(mut g, tensor.LeftWins, x, x)?
+    let mut p = checked_plan(f, out, g, [z, mask, max, winners], cfg)?
+    let nan = float.from_bits32(0x7fc00042)
+    let inf = float.from_bits32(0x7f800000)
+    feed(mut p, "x", [-inf, inf, nan, -0.0f32, 0.0f32, -inf])?
+    run(mut p, clock)?
+    let views: List[
+        f32,
+    ] = [-inf, -0.0f32, inf, 0.0f32, nan, -inf, -inf, -0.0f32, inf, 0.0f32, nan, -inf]
+    let masks: List[f32] = [0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let expected: List[
+        List[f32],
+    ] = [clone(views), clone(masks), [nan, -0.0f32], list.filled(6, 1.0f32)]
+    for j in 0u64 .. 4 {
+        let got = output(mut p, clock, j)?
+        for k in 0u64 .. list.len(expected[j]) {
+            assert(float.to_bits32(got[k]) == float.to_bits32(expected[j][k]))
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn word_spans_and_loop_limits() -> Result[(), String] {
+    let mut g = tensor.new()
+    let x = tensor.input(mut g, "x", [1])?
+    let too_many = tensor.expand(mut g, x, [MAX_LOOP + 1])?
+    let sum = tensor.reduce(mut g, tensor.Sum, too_many, [0], false)?
+    assert(!result.is_ok(lower(g, [sum])))
+    let enormous = tensor.input(mut g, "oversize", [MAX_WORDS + 1])?
+    assert(!result.is_ok(lower(g, [enormous])))
+    let s = tensor.Shape(dims: [2, 3], strides: [7, 3], offset: 4, count: 6)
+    assert(!result.is_ok(check_span(s, 17)))
+    check_span(s, 18)
+}

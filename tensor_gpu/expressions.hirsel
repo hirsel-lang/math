@@ -1,0 +1,198 @@
+//! Integer coordinates are emitted only after the plan has proved the complete span.
+type P = shader.Program
+
+type V = shader.Value
+
+fn u(n: u64, mut p: P) -> V {
+    shader.uint(int.narrow(n), mut p)
+}
+
+fn add(a: V, b: V, mut p: P) -> V {
+    shader.binary(Add, a, b, mut p)
+}
+
+fn sub(a: V, b: V, mut p: P) -> V {
+    shader.binary(Sub, a, b, mut p)
+}
+
+fn mul(a: V, b: V, mut p: P) -> V {
+    shader.binary(Mul, a, b, mut p)
+}
+
+fn divv(a: V, b: V, mut p: P) -> V {
+    shader.binary(Div, a, b, mut p)
+}
+
+fn rem(a: V, b: V, mut p: P) -> V {
+    shader.binary(Rem, a, b, mut p)
+}
+
+fn lt(a: V, b: V, mut p: P) -> V {
+    shader.binary(Lt, a, b, mut p)
+}
+
+fn eq(a: V, b: V, mut p: P) -> V {
+    shader.binary(Eq, a, b, mut p)
+}
+
+fn both(a: V, b: V, mut p: P) -> V {
+    shader.binary(And, a, b, mut p)
+}
+
+fn either(a: V, b: V, mut p: P) -> V {
+    shader.binary(Or, a, b, mut p)
+}
+
+fn choose(c: V, a: V, b: V, mut p: P) -> V {
+    shader.ternary(Choose, c, a, b, mut p)
+}
+
+fn real(a: V, mut p: P) -> V {
+    shader.bits(Float, a, mut p)
+}
+
+fn bits(a: V, mut p: P) -> V {
+    shader.bits(Uint, a, mut p)
+}
+
+fn zero(mut p: P) -> V {
+    shader.real(0.0, mut p)
+}
+
+fn grid(mut p: P) -> V {
+    shader.lane(shader.input(GridId, shader.U3, mut p), 0, mut p)
+}
+
+fn group(mut p: P) -> V {
+    add(shader.push(0, mut p), divv(grid(mut p), u(64, mut p), mut p), mut p)
+}
+
+fn coordinates(dims: List[u64], index: V, mut p: P) -> List[V] {
+    let mut q = index
+    let mut c = list.filled(list.len(dims), u(0, mut p))
+    let mut i = list.len(dims)
+    while i != 0 {
+        i -= 1
+        if dims[i] > 1 {
+            let d = u(dims[i], mut p)
+            c[i] = rem(q, d, mut p)
+            q = divv(q, d, mut p)
+        }
+    }
+    take c
+}
+
+// Match trailing dimensions. Unit dimensions address the same word for every
+// coordinate. Zero strides are the other form of broadcasting in the graph.
+fn address(s: tensor.Shape, c: List[V], mut p: P) -> V {
+    let mut at = u(s.offset, mut p)
+    let skip = list.len(c) - list.len(s.dims)
+    for i in 0u64 .. list.len(s.dims) {
+        if s.dims[i] > 1 && s.strides[i] != 0 {
+            let x = c[skip + i]
+            let delta = if s.strides[i] == 1 {
+                x
+            } else {
+                mul(x, u(s.strides[i], mut p), mut p)
+            }
+            at = add(at, delta, mut p)
+        }
+    }
+    at
+}
+
+fn read_word(buffer: V, s: tensor.Shape, c: List[V], mut p: P) -> V {
+    shader.load(buffer, address(s, c, mut p), mut p)
+}
+
+fn buffer(id: u64, mut reads: List[u64], mut p: P) -> V {
+    let index = 2 + list.len(reads)
+    list.push(mut reads, id)
+    shader.push(int.narrow(index), mut p)
+}
+
+fn source(g: tensor.Graph, x: tensor.Value, mut reads: List[u64], mut p: P) -> V {
+    buffer(tensor.nodes(g)[x.id].storage.id, mut reads, mut p)
+}
+
+// Order sign/magnitude encodings as unsigned integers. Canonicalize zero only
+// in the key. Integer selection preserves the actual winning payload.
+fn ordered(word: V, magnitude: V, mut p: P) -> V {
+    let sign = u(0x80000000, mut p)
+    let positive = shader.binary(BitOr, magnitude, sign, mut p)
+    let nonnegative = either(lt(word, sign, mut p), eq(magnitude, u(0, mut p), mut p), mut p)
+    choose(nonnegative, positive, shader.unary(Complement, word, mut p), mut p)
+}
+
+fn wins(a: V, b: V, mut p: P) -> V {
+    let mask = u(0x7fffffff, mut p)
+    let inf = u(0x7f800000, mut p)
+    let ma = shader.binary(BitAnd, a, mask, mut p)
+    let mb = shader.binary(BitAnd, b, mask, mut p)
+    let ge = shader.binary(Ge, ordered(a, ma, mut p), ordered(b, mb, mut p), mut p)
+    either(lt(inf, ma, mut p), both(shader.binary(Le, mb, inf, mut p), ge, mut p), mut p)
+}
+
+fn expression(
+    g: tensor.Graph,
+    index: u64,
+    inline_nodes: List[bool],
+    c: List[V],
+    mut reads: List[u64],
+    mut p: P,
+) -> V {
+    let node = tensor.nodes(g)[index]
+    if inline_nodes[index] {
+        match node.op {
+            tensor.Map(op, x) => {
+                let v = expression(g, x.id, inline_nodes, c, mut reads, mut p)
+                if op == tensor.Neg {
+                    return shader.binary(Xor, v, u(0x80000000, mut p), mut p)
+                }
+                let code = match op {
+                    tensor.Exp => shader.Exp,
+                    tensor.Ln => shader.Log,
+                    tensor.Sqrt => shader.Sqrt,
+                    tensor.Tanh => shader.Tanh,
+                    tensor.Neg => shader.Neg
+                }
+                return bits(shader.unary(code, real(v, mut p), mut p), mut p)
+            },
+            tensor.Zip(op, x, y) => {
+                let a = expression(g, x.id, inline_nodes, c, mut reads, mut p)
+                let b = expression(g, y.id, inline_nodes, c, mut reads, mut p)
+                if op == tensor.Maximum {
+                    return choose(wins(a, b, mut p), a, b, mut p)
+                }
+                if op == tensor.LeftWins {
+                    return choose(wins(a, b, mut p), u(0x3f800000, mut p), u(0, mut p), mut p)
+                }
+                let code = match op {
+                    tensor.Add => shader.Add,
+                    tensor.Sub => shader.Sub,
+                    tensor.Div => shader.Div,
+                    tensor.Mul => shader.Mul,
+                    tensor.Maximum | tensor.LeftWins => shader.Max
+                }
+                return bits(shader.binary(code, real(a, mut p), real(b, mut p), mut p), mut p)
+            },
+            tensor.Input(..)
+                | tensor.Constant(..)
+                | tensor.Reduce(..)
+                | tensor.FirstMax(..)
+                | tensor.Concat(..)
+                | tensor.Gather(..)
+                | tensor.IndexAdd(..)
+                | tensor.Matmul(..)
+                | tensor.Slice(..)
+                | tensor.Scatter(..)
+                | tensor.Permute(..)
+                | tensor.Reshape(..)
+                | tensor.Copy(..)
+                | tensor.Expand(..)
+                | tensor.Windows(..)
+                | tensor.FoldWindows(..) => {},
+        }
+    }
+    read_word(buffer(node.storage.id, mut reads, mut p), node.shape, c, mut p)
+}

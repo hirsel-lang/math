@@ -1,0 +1,156 @@
+//! One writer per output, also for repeated indices and overlapping patches.
+fn spatial(pos: V, delta: V, size: u64, w: tensor.Window, mut p: P) -> (V, V) {
+    let v = add(mul(pos, u(w.stride, mut p), mut p), delta, mut p)
+    let pad = u(w.padding, mut p)
+    let top = u(size + w.padding, mut p)
+    let valid = both(shader.binary(Ge, v, pad, mut p), lt(v, top, mut p), mut p)
+    let clamped = shader.binary(
+        Min,
+        shader.binary(Max, v, pad, mut p),
+        u(size + w.padding - 1, mut p),
+        mut p,
+    )
+    (sub(clamped, pad, mut p), valid)
+}
+
+fn patch(src: V, s: tensor.Shape, c: List[V], w: tensor.Window, mut p: P) -> V {
+    let (row, a) = spatial(c[1], c[4], w.height, w, mut p)
+    let (col, b) = spatial(c[2], c[5], w.width, w, mut p)
+    let word = read_word(src, s, [c[0], c[3], row, col], mut p)
+    if w.replicate {
+        word
+    } else {
+        choose(both(a, b, mut p), word, u(0, mut p), mut p)
+    }
+}
+
+fn fold(src: V, s: tensor.Shape, c: List[V], w: tensor.Window, mut p: P) -> V {
+    let dims: List[u64] = [s.dims[1], s.dims[2], w.kh, w.kw]
+    let end = u(dims[0] * dims[1] * w.kh * w.kw, mut p)
+    let counter = shader.local(u(0, mut p), mut p)
+    let sum = shader.local(zero(mut p), mut p)
+    shader.begin_loop(mut p)
+    let i = shader.get(counter, mut p)
+    let d = coordinates(dims, i, mut p)
+    let (row, a) = spatial(d[0], d[2], w.height, w, mut p)
+    let (col, b) = spatial(d[1], d[3], w.width, w, mut p)
+    let hit = both(eq(row, c[2], mut p), eq(col, c[3], mut p), mut p)
+    let valid = if w.replicate {
+        hit
+    } else {
+        both(hit, both(a, b, mut p), mut p)
+    }
+    shader.begin_if(valid, mut p)
+    let value = read_word(src, s, [c[0], d[0], d[1], c[1], d[2], d[3]], mut p)
+    shader.set(sum, add(shader.get(sum, mut p), real(value, mut p), mut p), mut p)
+    shader.end(mut p)
+    advance(counter, i, 1, end, mut p)
+    bits(shader.get(sum, mut p), mut p)
+}
+
+fn point(
+    g: tensor.Graph,
+    index: u64,
+    inline_nodes: List[bool],
+    linear: V,
+    mut reads: List[u64],
+    mut p: P,
+) -> V {
+    let nodes = tensor.nodes(g)
+    let node = nodes[index]
+    let mut c = coordinates(node.shape.dims, linear, mut p)
+    match node.op {
+        tensor.Windows(
+            x,
+            w,
+        ) => patch(source(g, x, mut reads, mut p), nodes[x.id].shape, c, w, mut p),
+        tensor.FoldWindows(
+            x,
+            w,
+        ) => fold(source(g, x, mut reads, mut p), nodes[x.id].shape, c, w, mut p),
+        tensor.Copy(
+            x,
+        ) => read_word(
+            source(g, x, mut reads, mut p),
+            nodes[x.id].shape,
+            coordinates(nodes[x.id].shape.dims, linear, mut p),
+            mut p,
+        ),
+        tensor.Gather(x, axis, _) => {
+            let ids = buffer(list.len(nodes) + index, mut reads, mut p)
+            c[axis] = shader.load(ids, c[axis], mut p)
+            read_word(source(g, x, mut reads, mut p), nodes[x.id].shape, c, mut p)
+        },
+        tensor.IndexAdd(x, axis, indices) => {
+            let total = shader.local(zero(mut p), mut p)
+            if !list.is_empty(indices) {
+                let ids = buffer(list.len(nodes) + index, mut reads, mut p)
+                let src = source(g, x, mut reads, mut p)
+                let end = u(list.len(indices), mut p)
+                let counter = shader.local(u(0, mut p), mut p)
+                shader.begin_loop(mut p)
+                let j = shader.get(counter, mut p)
+                shader.begin_if(eq(shader.load(ids, j, mut p), c[axis], mut p), mut p)
+                c[axis] = j
+                let value = read_word(src, nodes[x.id].shape, c, mut p)
+                shader.set(total, add(shader.get(total, mut p), real(value, mut p), mut p), mut p)
+                shader.end(mut p)
+                advance(counter, j, 1, end, mut p)
+            }
+            bits(shader.get(total, mut p), mut p)
+        },
+        tensor.Concat(x, y, axis) => {
+            let out = shader.local(u(0, mut p), mut p)
+            let n = u(nodes[x.id].shape.dims[axis], mut p)
+            shader.begin_if(lt(c[axis], n, mut p), mut p)
+            shader.set(
+                out,
+                read_word(source(g, x, mut reads, mut p), nodes[x.id].shape, c, mut p),
+                mut p,
+            )
+            shader.otherwise(mut p)
+            c[axis] = sub(c[axis], n, mut p)
+            shader.set(
+                out,
+                read_word(source(g, y, mut reads, mut p), nodes[y.id].shape, c, mut p),
+                mut p,
+            )
+            shader.end(mut p)
+            shader.get(out, mut p)
+        },
+        tensor.Scatter(x, axis, start, end, step) => {
+            let out = shader.local(u(0, mut p), mut p)
+            let pos = c[axis]
+            let lo = u(start, mut p)
+            let stride = u(std.order.min(step, 0xffffffffu64), mut p)
+            let inside = both(
+                shader.binary(Ge, pos, lo, mut p),
+                lt(pos, u(end, mut p), mut p),
+                mut p,
+            )
+            shader.begin_if(inside, mut p)
+            let delta = sub(pos, lo, mut p)
+            shader.begin_if(eq(rem(delta, stride, mut p), u(0, mut p), mut p), mut p)
+            c[axis] = divv(delta, stride, mut p)
+            shader.set(
+                out,
+                read_word(source(g, x, mut reads, mut p), nodes[x.id].shape, c, mut p),
+                mut p,
+            )
+            shader.end(mut p)
+            shader.end(mut p)
+            shader.get(out, mut p)
+        },
+        tensor.Input(..)
+            | tensor.Constant(..)
+            | tensor.Map(..)
+            | tensor.Zip(..)
+            | tensor.Reduce(..)
+            | tensor.FirstMax(..)
+            | tensor.Matmul(..)
+            | tensor.Slice(..)
+            | tensor.Permute(..)
+            | tensor.Reshape(..)
+            | tensor.Expand(..) => expression(g, index, inline_nodes, c, mut reads, mut p),
+    }
+}

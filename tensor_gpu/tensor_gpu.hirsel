@@ -1,0 +1,464 @@
+//! Checked GPU execution for tensor graphs.
+
+pub type Config {
+    require_gpu: bool,
+    timeout_ns: u64
+}
+
+pub const DEFAULT_TIMEOUT_NS: u64 = 5000000000
+
+pub type Adapter {
+    name: String,
+    backend: u32,
+    device_type: u32,
+    vendor_id: u32,
+    driver_version: u32
+}
+
+fn text_error(prefix: String, e: gfx.GfxError) -> String {
+    "\(prefix): \(e.message) (\(e.code))"
+}
+
+fn map_gfx(take e: gfx.GfxError) -> String {
+    text_error("tensor_gpu: gfx", e)
+}
+
+fn make_context(f: Foreign[gfx.Gfx], require_gpu: bool) -> Result[gfx.Context, String] waits {
+    let flags = if require_gpu {
+        gfx.FLAG_HEADLESS | gfx.FLAG_GPU_REQUIRED
+    } else {
+        gfx.FLAG_HEADLESS
+    }
+    Ok(gfx.create(f, 8, 8, flags, "hirsel tensor GPU", []) ?=> map_gfx)
+}
+
+pub fn adapter(f: Foreign[gfx.Gfx], require_gpu: bool) -> Result[Adapter, String] waits {
+    let ctx = make_context(f, require_gpu)?
+    let limits = gfx.compute_capabilities(ctx) ?=> map_gfx
+    Ok(Adapter(
+        name: clone(limits.adapter_name),
+        backend: limits.backend_id,
+        device_type: limits.device_type,
+        vendor_id: limits.vendor_id,
+        driver_version: limits.driver_version,
+    ))
+}
+
+type Port {
+    name: String,
+    id: u64,
+    count: u64,
+    dims: List[u64],
+    bound: bool,
+    next: Option[u64]
+}
+
+type Output {
+    id: u64,
+    shape: tensor.Shape,
+    computed: bool
+}
+
+pub type Sample {
+    kind: String,
+    ns: f64
+}
+
+pub opaque resource type Plan {
+    ctx: gfx.Context,
+    buffers: List[gfx.Buffer],
+    staging: gfx.Buffer,
+    download: gfx.Buffer,
+    slots: List[u32],
+    offsets: List[u64],
+    uploads: List[u64],
+    inputs: List[Port],
+    outputs: List[Output],
+    commands: List[Dispatch],
+    pipelines: List[gfx.Pipeline],
+    group_limit: u64,
+    budget: u64,
+    timeout_ns: u64,
+    frame: u64,
+    profile: bool,
+    samples: List[Sample],
+    ran: bool,
+    ready: bool,
+    lost: bool
+}
+
+fn input_node(op: tensor.Op) -> bool {
+    if let tensor.Input(..) = op {
+        return true
+    }
+    if let tensor.Constant(..) = op {
+        return true
+    }
+    false
+}
+
+fn allocate(
+    f: Foreign[gfx.Gfx],
+    g: tensor.Graph,
+    outputs: List[tensor.Value],
+    config: Config,
+    s: Schedule,
+) -> Result[Plan, String] waits {
+    let mut ctx = make_context(f, config.require_gpu)?
+    let caps = gfx.compute_capabilities(ctx) ?=> map_gfx
+    let nodes = tensor.nodes(g)
+    let n = list.len(nodes)
+    let mut ports: List[Port] = []
+    let mut rows: List[Output] = []
+    let mut max_read = 1u64
+    for o in outputs {
+        let v = nodes[o.id]
+        max_read = std.order.max(max_read, v.shape.count)
+        list.push(
+            mut rows,
+            Output(
+                id: o.id,
+                shape: clone(v.shape),
+                computed: v.storage.id == o.id && !input_node(v.op),
+            ),
+        )
+    }
+    let mut offsets = list.filled(2 * n, 0u64)
+    let mut uploads = list.filled(2 * n, 0u64)
+    let mut slots = list.filled(2 * n, 0u32)
+    let mut buffers: List[gfx.Buffer] = []
+    let mut ring_bytes = 0u64
+    for i in 0u64 .. 2 * n {
+        let words = s.spans[i]
+        if words == 0 {
+            continue
+        }
+        if list.len(buffers) + 3 >= int.widen(shader.HEAP_SLOTS) {
+            return Error("tensor_gpu: storage heap exhausted")
+        }
+        let b = gfx.create_compute_storage(mut ctx, words) ?=> map_gfx
+        slots[i] = gfx.storage_words(ctx, b, 0, words) ?=> map_gfx
+        list.push(mut buffers, take b)
+        if i >= n || input_node(nodes[i].op) {
+            offsets[i] = ring_bytes
+            ring_bytes += 4 * words
+        }
+    }
+    if ring_bytes > caps.max_storage_buffer_bytes {
+        return Error("tensor_gpu: host ring too large")
+    }
+    let staging = gfx.create_buffer(mut ctx, std.order.max(4u64, ring_bytes), gfx.USAGE_HOST_RING)
+        ?=> map_gfx
+    let download = gfx.create_buffer(mut ctx, 4 * max_read, gfx.USAGE_STORAGE | gfx.USAGE_READBACK)
+        ?=> map_gfx
+    for i in 0u64 .. n {
+        if s.spans[i] == 0 {
+            continue
+        }
+        let node = nodes[i]
+        if let tensor.Input(name) = node.op {
+            list.push(
+                mut ports,
+                Port(
+                    name: clone(name),
+                    id: i,
+                    count: node.shape.count,
+                    dims: clone(node.shape.dims),
+                    bound: false,
+                    next: None,
+                ),
+            )
+        }
+        if let tensor.Constant(data) = node.op {
+            if !list.is_empty(data) {
+                gfx.upload_f32(mut ctx, staging, offsets[i], data) ?=> map_gfx
+                uploads[i] = 4 * list.len(data)
+            }
+        }
+        if s.spans[n + i] != 0 {
+            let mut ids: List[u32] = []
+            if let tensor.Gather(_, _, indices) | tensor.IndexAdd(_, _, indices) = node.op {
+                for j in indices {
+                    list.push(mut ids, int.narrow(j))
+                }
+            }
+            gfx.upload_u32(mut ctx, staging, offsets[n + i], ids) ?=> map_gfx
+            uploads[n + i] = 4 * list.len(ids)
+        }
+    }
+    let mut pipelines: List[gfx.Pipeline] = []
+    if caps.backend_id == gfx.BACKEND_METAL {
+        let mut library = ""
+        for m in s.modules {
+            string.push(mut library, m.metal)
+        }
+        gfx.load_shader_library(mut ctx, string.as_bytes(library)) ?=> map_gfx
+    }
+    for m in s.modules {
+        let pipeline = gfx.create_checked_compute_pipeline(mut ctx, shader.bytes_le(m)) ?=> map_gfx
+        list.push(mut pipelines, take pipeline)
+    }
+    let group_limit = std.order.min(65535u64, int.widen(caps.max_workgroup_count[0]))
+    if group_limit == 0 {
+        return Error("tensor_gpu: no compute groups")
+    }
+    match Plan(
+        ctx: take ctx,
+        buffers: take buffers,
+        staging: take staging,
+        download: take download,
+        slots: take slots,
+        offsets: take offsets,
+        uploads: take uploads,
+        inputs: take ports,
+        outputs: take rows,
+        commands: clone(s.commands),
+        pipelines: take pipelines,
+        group_limit,
+        budget: 1048576,
+        timeout_ns: if config.timeout_ns == 0 {
+            DEFAULT_TIMEOUT_NS
+        } else {
+            config.timeout_ns
+        },
+        frame: 0,
+        profile: false,
+        samples: [],
+        ran: false,
+        ready: false,
+        lost: false,
+    ) {
+        Ok(take plan) => Ok(take plan),
+        Error(_) => Error("tensor_gpu: plan capacity exceeded"),
+    }
+}
+
+pub fn plan(
+    f: Foreign[gfx.Gfx],
+    g: tensor.Graph,
+    outputs: List[tensor.Value],
+    config: Config,
+) -> Result[Plan, String] waits {
+    let s = schedule(g, outputs)?
+    allocate(f, g, outputs, config, s)
+}
+
+fn port(p: Plan, name: String) -> Result[u64, String] {
+    for i in 0u64 .. list.len(p.inputs) {
+        if p.inputs[i].name == name {
+            return Ok(i)
+        }
+    }
+    Error("tensor_gpu: no live input \(name)")
+}
+
+pub fn carry(mut p: Plan, name: String, index: u64) -> Result[(), String] {
+    let i = port(p, name)?
+    if p.ran || index >= list.len(p.outputs) || p.inputs[i].next != None {
+        return Error("tensor_gpu: late, duplicate or invalid carry")
+    }
+    let o = p.outputs[index]
+    if !o.computed || p.inputs[i].dims != o.shape.dims {
+        return Error("tensor_gpu: carry needs a matching computed output")
+    }
+    for q in p.inputs {
+        if q.next == Some(o.id) {
+            return Error("tensor_gpu: output already carried")
+        }
+    }
+    p.inputs[i].next = Some(o.id)
+    Ok(())
+}
+
+pub fn feed(mut p: Plan, name: String, data: List[f32]) -> Result[(), String] waits {
+    if p.lost {
+        return Error("tensor_gpu: plan lost")
+    }
+    let i = port(p, name)?
+    if list.len(data) != p.inputs[i].count {
+        return Error("tensor_gpu: bad feed length for \(name)")
+    }
+    let id = p.inputs[i].id
+    if !list.is_empty(data) {
+        gfx.upload_f32(mut p.ctx, p.staging, p.offsets[id], data) ?=> map_gfx
+        p.uploads[id] = 4 * list.len(data)
+    }
+    p.inputs[i].bound = true
+    p.ready = false
+    Ok(())
+}
+
+pub fn profile(mut p: Plan, enabled: bool) {
+    p.profile = enabled
+}
+
+pub fn samples(p: Plan) -> View[List[Sample]] in p {
+    p.samples
+}
+
+fn barrier(mut enc: gfx.cmd.Encoder) {
+    gfx.cmd.barrier(mut enc, gfx.cmd.BARRIER_ALL, 0, 0, 0, 0)
+}
+
+fn submit(mut p: Plan, clock: Clock, take enc: gfx.cmd.Encoder) -> Result[u64, String] waits {
+    let start = host.mono_ns(clock)
+    p.lost = true
+    let ticket = gfx.compute_submit(mut p.ctx, gfx.cmd.finish(take enc)) ?=> map_gfx
+    p.frame += 1
+    let waited = gfx.compute_wait(
+        mut p.ctx,
+        ticket,
+        p.timeout_ns,
+        scoped fn(ns: u64) waits {
+            std.clock.sleep_ns(clock, ns)
+        },
+    )
+        ?=> map_gfx
+    if let gfx.TimedOut = waited {
+        return Error("tensor_gpu: wait timed out, plan lost")
+    }
+    p.lost = false
+    Ok(host.mono_ns(clock) - start)
+}
+
+fn dispatch(mut p: Plan, clock: Clock) -> Result[(), String] waits {
+    let mut i = 0u64
+    let mut base = 0u64
+    while i < list.len(p.commands) {
+        let mut enc = gfx.cmd.new_encoder(8192)
+        barrier(mut enc)
+        let mut used = 0u64
+        let mut count = 0u64
+        let first = i
+        while i < list.len(p.commands) && count < 32 && used < p.budget {
+            let cmd = p.commands[i]
+            let remaining = (p.budget - used) / cmd.work
+            if remaining == 0 && count > 0 {
+                break
+            }
+            let groups = std.order.min(
+                p.group_limit,
+                std.order.min(cmd.groups - base, std.order.max(1u64, remaining)),
+            )
+            let mut push: Bytes = []
+            list.put_word_le(mut push, (int.narrow(base) : u32))
+            list.put_word_le(mut push, p.slots[cmd.destination])
+            for id in cmd.sources {
+                list.put_word_le(mut push, p.slots[id])
+            }
+            while list.len(push) < 128 {
+                list.put_word_le(mut push, 0u32)
+            }
+            if cmd.barrier && count != 0 {
+                barrier(mut enc)
+            }
+            if p.profile {
+                gfx.cmd.timestamp(mut enc, int.narrow(2 * count))
+            }
+            gfx.cmd.dispatch_checked(mut enc, p.pipelines[i], int.narrow(groups), 1, 1, push)
+                ?=> map_gfx
+            if p.profile {
+                gfx.cmd.timestamp(mut enc, int.narrow(2 * count + 1))
+            }
+            count += 1
+            used += groups * cmd.work
+            base += groups
+            if base != cmd.groups {
+                break
+            }
+            base = 0
+            i += 1
+        }
+        let elapsed = submit(mut p, clock, take enc)?
+        // Target a few tens of milliseconds. Limit growth even on undersized
+        // batches. A single group has its own independent static loop bound.
+        if elapsed > 25000000 {
+            p.budget = std.order.max(65536u64, used * 20000000 / elapsed)
+        } else if elapsed < 10000000 && used >= p.budget / 2 {
+            p.budget = std.order.min(16777216u64, p.budget * 2)
+        }
+        if p.profile {
+            for j in 0u64 .. count {
+                let t = gfx.gpu_time(mut p.ctx, p.frame, int.narrow(2 * j), int.narrow(2 * j + 1))
+                    ?=> map_gfx
+                let gfx.Nanoseconds(ns) = t else {
+                    return Error("tensor_gpu: timestamps unavailable")
+                }
+                list.push(mut p.samples, Sample(kind: clone(p.commands[first + j].kind), ns))
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
+    if p.lost {
+        return Error("tensor_gpu: plan lost")
+    }
+    for q in p.inputs {
+        if !q.bound {
+            return Error("tensor_gpu: missing input \(q.name)")
+        }
+    }
+    p.ready = false
+    p.samples = []
+    for q in p.inputs {
+        if let Some(id) = q.next {
+            if p.ran && p.uploads[q.id] == 0 {
+                list.swap(mut p.slots, q.id, id)
+            }
+        }
+    }
+    let mut enc = gfx.cmd.new_encoder(1024)
+    for i in 0u64 .. list.len(p.uploads) {
+        let mut at = 0u64
+        while at < p.uploads[i] {
+            let size = std.order.min(4194304u64, p.uploads[i] - at)
+            gfx.cmd.copy_buffer(
+                mut enc,
+                gfx.buffer_id(p.staging),
+                p.slots[i],
+                p.offsets[i] + at,
+                at,
+                size,
+            )
+            at += size
+            if size == 4194304 || gfx.cmd.byte_len(enc) >= 8192 {
+                let _ = submit(mut p, clock, take enc)?
+                enc = gfx.cmd.new_encoder(1024)
+            }
+        }
+        p.uploads[i] = 0
+    }
+    if gfx.cmd.byte_len(enc) != 0 {
+        let _ = submit(mut p, clock, take enc)?
+    }
+    dispatch(mut p, clock)?
+    p.ran = true
+    p.ready = true
+    Ok(())
+}
+
+pub fn output(mut p: Plan, clock: Clock, index: u64) -> Result[List[f32], String] waits {
+    if p.lost || !p.ready || index >= list.len(p.outputs) {
+        return Error("tensor_gpu: unavailable output")
+    }
+    let n = p.outputs[index].shape.count
+    let src = p.slots[p.outputs[index].id]
+    let mut values = list.filled(n, 0.0f32)
+    let mut at = 0u64
+    while at < n {
+        let words = std.order.min(1048576u64, n - at)
+        let mut enc = gfx.cmd.new_encoder(128)
+        barrier(mut enc)
+        gfx.cmd.copy_buffer(mut enc, src, gfx.buffer_id(p.download), 4 * at, 0, 4 * words)
+        let _ = submit(mut p, clock, take enc)?
+        let mut raw: Bytes = list.filled(4 * words, 0)
+        gfx.download_u8(mut p.ctx, p.download, 0, mut raw) ?=> map_gfx
+        for j in 0u64 .. words {
+            values[at + j] = float.from_bits32(list.word_le(raw, 4 * j))
+        }
+        at += words
+    }
+    Ok(take values)
+}

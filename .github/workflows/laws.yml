@@ -22,16 +22,39 @@ jobs:
     with:
       seed: bootstrap-06efdfa8
       seed-sha256: 54de663e83a3da9653875764a8c0a6f3f2a17661b27c57430b8de356114b740a
+      setup: |-
+        sudo apt-get update -qq
+        sudo apt-get install -y libvulkan1 mesa-vulkan-drivers libwayland-client0 libxkbcommon0
+      checks: |-
+        sudo apt-get update -qq
+        sudo apt-get install -y libvulkan1 mesa-vulkan-drivers libwayland-client0 libxkbcommon0 spirv-tools
+        icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+        hirsel test tensor_gpu --grant Stdout --grant Clock --grant Fs --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --fixture device=tensor_gpu/fixtures --frozen --package-store "$RUNNER_TEMP/hirsel-packages" --vulkan-icd "${icds[0]}" --test-outputs .hirsel/modules --test-timeout 300 -j 2
+        set -euo pipefail
+        count=0
+        while read -r kind name data; do
+          if [[ "$kind" == spirv ]]; then
+            printf %s "$data" | base64 -d > .hirsel/check.spv
+            spirv-val --target-env vulkan1.3 .hirsel/check.spv
+            count=$((count+1))
+          elif [[ "$kind" == software ]]; then
+            echo "$kind $name $data"
+          fi
+        done < <(cat .hirsel/modules/hirsel.ai/tensor_gpu@1/tensor_gpu/*.stdout)
+        test "$count" -gt 0
+        echo "$count modules validated for Vulkan 1.3"
       paths: |-
         .
         tools/bench
         gpt2
         tensor
+        tensor_gpu
         examples/tensor_train
       tests: |-
         .
         gpt2 --grant Tasks
         tensor --grant Tasks --grant Fs --fixture vectors=tensor/vectors
+        tensor_gpu --grant Stdout --grant Clock --grant Fs --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --fixture device=tensor_gpu/fixtures
       required: |-
         hirsel.ai/gpt2@1/model/worker_count_does_not_change_any_bit
         hirsel.ai/math@1/aabb2/affine_shear_uses_both_axes
@@ -113,7 +136,11 @@ jobs:
         hirsel.ai/tensor@1/tensor/ten_steps_match_optimizer_and_cnn_traces
         hirsel.ai/tensor@1/tensor/tied_block_matches_gpt2_loss_and_gradients
         hirsel.ai/tensor@1/tensor/views_only_copy_across_stride_breaks
-      floors: '{".": 61, "gpt2 --grant Tasks": 1, "tensor --grant Tasks --grant Fs --fixture vectors=tensor/vectors": 14}'
+        hirsel.ai/tensor_gpu@1/tensor_gpu/exact_views_and_winners
+        hirsel.ai/tensor_gpu@1/tensor_gpu/random_forward_and_reverse
+        hirsel.ai/tensor_gpu@1/tensor_gpu/tiles_tail_and_carry
+        hirsel.ai/tensor_gpu@1/tensor_gpu/word_spans_and_loop_limits
+      floors: '{".": 61, "gpt2 --grant Tasks": 1, "tensor --grant Tasks --grant Fs --fixture vectors=tensor/vectors": 14, "tensor_gpu --grant Stdout --grant Clock --grant Fs --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --fixture device=tensor_gpu/fixtures": 4}'
 
   consumer:
     runs-on: ubuntu-24.04
