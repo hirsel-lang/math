@@ -43,7 +43,7 @@ pkg_v1.Lock(
                 version: "1.0.0",
                 dir: "tensor_gpu",
             ),
-            edges: ["hirsel.ai/gfx@1", "hirsel.ai/gfx/shader@1", "hirsel.ai/tensor@1", "std@1"],
+            edges: ["hirsel.ai/gfx@1", "hirsel.ai/gfx/shader@1", "hirsel.ai/tensor@1", "local/tensor_train@1", "std@1"],
         )),
         ("local/math_bench@1", LockRow(
             kind: Member(

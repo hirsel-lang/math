@@ -16,7 +16,17 @@ fn reference_weights(mut seed: u64, n: u64, radius: f64) -> List[f32] {
     take values
 }
 
-fn classifier(side: u64, rate: f32) -> Result[Classifier, String] {
+pub type Model {
+    graph: tensor.Graph,
+    logits: tensor.Value,
+    loss: tensor.Value,
+    updates: tensor.Updates,
+    names: List[String],
+    initial: List[List[f32]]
+}
+
+/// Build the same model for training and held-out inference on either executor.
+pub fn model(side: u64, rate: f32) -> Result[Model, String] {
     let mut g = tensor.new()
     let x = tensor.input(mut g, "images", [BATCH, 1, side, side])?
     let y = tensor.input(mut g, "targets", [BATCH, 10])?
@@ -45,7 +55,6 @@ fn classifier(side: u64, rate: f32) -> Result[Classifier, String] {
     let pooled = tensor.max_pool2d(mut g, active, 2, 2, 0)?
     let flat = tensor.reshape(mut g, pooled, [BATCH, features])?
     let logits = tensor.linear(mut g, flat, params[2], params[3])?
-    let inference = tensor.plan(g, [logits])?
     let loss = tensor.cross_entropy(mut g, logits, y)?
     let grads = tensor.gradients(mut g, loss, params)?
     let cfg = tensor.AdamConfig(
@@ -56,9 +65,22 @@ fn classifier(side: u64, rate: f32) -> Result[Classifier, String] {
         decay: 0.01f32,
     )
     let updates = tensor.updates(mut g, params, grads, tensor.AdamW(cfg))?
-    let mut training = tensor.training_plan(g, updates, [loss])?
+    Ok(Model(
+        graph: take g,
+        logits,
+        loss,
+        updates: take updates,
+        names: take names,
+        initial: take initial,
+    ))
+}
+
+fn classifier(side: u64, rate: f32) -> Result[Classifier, String] {
+    let m = model(side, rate)?
+    let inference = tensor.plan(m.graph, [m.logits])?
+    let mut training = tensor.training_plan(m.graph, m.updates, [m.loss])?
     for i in 0u64 .. 4 {
-        tensor.supply(mut training, names[i], initial[i])?
+        tensor.supply(mut training, m.names[i], m.initial[i])?
     }
     Ok(Classifier(training: take training, inference: take inference))
 }
@@ -74,7 +96,7 @@ fn step(mut m: Classifier, data: Digits, rows: List[u64]) -> Result[f32, String]
     Ok(loss)
 }
 
-fn order(first: u64, count: u64) -> List[u64] {
+pub fn order(first: u64, count: u64) -> List[u64] {
     let mut ids = list.filled(count, 0u64)
     for i in 0u64 .. count {
         ids[i] = first + i
@@ -112,14 +134,18 @@ fn evaluate(mut m: Classifier, data: Digits) -> Result[u64, String] {
     Ok(correct)
 }
 
+pub fn shuffle(mut ids: List[u64], mut rng: std.rand.Pcg) {
+    for i in 1u64 .. TRAIN {
+        list.swap(mut ids, i, std.rand.below(mut rng, i + 1))
+    }
+}
+
 fn train_uci(data: Digits, out: Stdout) -> Result[(), String] waits {
     let mut model = classifier(data.side, 0.003f32)?
     let mut rng = std.rand.new(3, 4)
     let mut ids = order(0, TRAIN)
     for epoch in 1u64 .. 21 {
-        for i in 1u64 .. TRAIN {
-            list.swap(mut ids, i, std.rand.below(mut rng, i + 1))
-        }
+        shuffle(mut ids, mut rng)
         let mut at = 0u64
         let mut total = 0.0f64
         while at < TRAIN {
@@ -142,7 +168,7 @@ fn train_uci(data: Digits, out: Stdout) -> Result[(), String] waits {
 
 pub fn main(argv: Args, out: Stdout, d: Dir) -> Result[(), String] waits {
     let Some(x) = args.get(argv, 0) else {
-        return train_uci(uci(d)?, out)
+        return train_uci(uci(d, "examples/tensor_train/optdigits.bin")?, out)
     }
     let Some(y) = args.get(argv, 1) else {
         return Error("supply both IDX image and label files")

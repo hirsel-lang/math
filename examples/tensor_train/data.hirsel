@@ -1,10 +1,10 @@
-const BATCH: u64 = 32
+pub const BATCH: u64 = 32
 
-const TRAIN: u64 = 3823
+pub const TRAIN: u64 = 3823
 
-const TEST: u64 = 1797
+pub const TEST: u64 = 1797
 
-type Digits {
+pub type Digits {
     side: u64,
     pixels: List[f32],
     labels: List[u64]
@@ -17,9 +17,9 @@ fn read(d: Dir, path: String, limit: u64) -> Result[Bytes, String] waits {
     Ok(take raw)
 }
 
-fn uci(d: Dir) -> Result[Digits, String] waits {
+pub fn uci(d: Dir, path: String) -> Result[Digits, String] waits {
     let count = TRAIN + TEST
-    let raw = read(d, "examples/tensor_train/optdigits.bin", count * 65)?
+    let raw = read(d, path, count * 65)?
     if list.len(raw) != count * 65 {
         return Error("incomplete UCI dataset")
     }
@@ -82,7 +82,7 @@ fn mnist(d: Dir, images: String, classes: String, count: u64) -> Result[Digits, 
     Ok(Digits(side: 28, pixels: take pixels, labels: take labels))
 }
 
-fn images(data: Digits, rows: List[u64]) -> List[f32] {
+pub fn images(data: Digits, rows: List[u64]) -> List[f32] {
     let size = data.side * data.side
     let mut xs = list.filled(BATCH * size, 0.0f32)
     for i in 0u64 .. list.len(rows) {
@@ -95,7 +95,7 @@ fn images(data: Digits, rows: List[u64]) -> List[f32] {
 
 // Cross-entropy divides by the fixed graph batch size. Padding gets zero
 // weight, and the real rows sum to one after that division.
-fn targets(data: Digits, rows: List[u64]) -> List[f32] {
+pub fn targets(data: Digits, rows: List[u64]) -> List[f32] {
     let mut ys = list.filled(BATCH * 10, 0.0f32)
     let batch: f32 = float.from_int(BATCH)
     let count: f32 = float.from_int(list.len(rows))

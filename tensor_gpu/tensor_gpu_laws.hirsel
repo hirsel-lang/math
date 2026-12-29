@@ -8,7 +8,7 @@ fn mode(f: Foreign[gfx.Gfx], device: Dir, out: Stdout) -> Result[Config, String]
     let mut raw: Bytes = []
     let _ = result.unwrap(std.file.read(device, mut raw, "mode"))
     let required = raw == b"gpu"
-    assert(required || raw == b"software")
+    assert(required || raw == b"software" || raw == b"software-full")
     let a = adapter(f, required)?
     let kind = if required {
         "GPU"
@@ -137,6 +137,22 @@ fn path_cost(g: tensor.Graph) -> List[u64] {
     take budget
 }
 
+// A computed owner can differ by roundoff between executors. Reading its
+// view must still select exactly the same bits as indexing that owner.
+fn exact_view(s: tensor.Shape, owner: List[f32], actual: List[f32]) {
+    for k in 0u64 .. list.len(actual) {
+        let mut i = list.len(s.dims)
+        let mut q = k
+        let mut at = s.offset
+        while i != 0 {
+            i -= 1
+            at += (q % s.dims[i]) * s.strides[i]
+            q /= s.dims[i]
+        }
+        assert(float.to_bits32(actual[k]) == float.to_bits32(owner[at]))
+    }
+}
+
 fn compare(
     f: Foreign[gfx.Gfx],
     clock: Clock,
@@ -153,6 +169,16 @@ fn compare(
     }
     let gradients = tensor.gradients(mut g, program.loss, requested)?
     list.extend(mut requested, gradients)
+    let mut owners: List[u64] = []
+    for j in 0u64 .. 2 * n {
+        let node = tensor.nodes(g)[requested[j].id]
+        if node.storage.id != requested[j].id {
+            list.push(mut owners, list.len(requested))
+            list.push(mut requested, node.storage)
+        } else {
+            list.push(mut owners, j)
+        }
+    }
     let mut cpu = tensor.plan(g, requested)?
     let mut p = checked_plan(f, out, g, requested, cfg)?
     for item in program.feeds {
@@ -162,12 +188,16 @@ fn compare(
     tensor.run(mut cpu)?
     run(mut p, clock)?
     let budget = path_cost(g)
-    for j in 0u64 .. list.len(requested) {
+    for j in 0u64 .. 2 * n {
         let id = requested[j].id
         let expected = tensor.output(cpu, j)?
         let actual = output(mut p, clock, j)?
         assert(p.outputs[j].shape.dims == tensor.nodes(g)[j % n].shape.dims)
         assert(list.len(actual) == list.len(expected))
+        if owners[j] != j {
+            let storage = output(mut p, clock, owners[j])?
+            exact_view(tensor.nodes(g)[id].shape, storage, actual)
+        }
         let scale: f64 = float.from_int(budget[id])
         for k in 0u64 .. list.len(expected) {
             let a = float.widen(actual[k])
@@ -258,4 +288,45 @@ pub fn word_spans_and_loop_limits() -> Result[(), String] {
     let s = tensor.Shape(dims: [2, 3], strides: [7, 3], offset: 4, count: 6)
     assert(!result.is_ok(check_span(s, 17)))
     check_span(s, 18)
+}
+
+@test
+pub fn momentum_and_split_batches(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    device: Dir,
+    out: Stdout,
+) -> Result[(), String] waits {
+    let cfg = mode(f, device, out)?
+    let mut g = tensor.new()
+    let x = tensor.input(mut g, "w", [137])?
+    let squared = tensor.binary(mut g, tensor.Mul, x, x)?
+    let loss = tensor.reduce(mut g, tensor.Sum, squared, [0], false)?
+    let gradients = tensor.gradients(mut g, loss, [x])?
+    let updates = tensor.updates(
+        mut g,
+        [x],
+        gradients,
+        tensor.Sgd(rate: 0.125f32, momentum: 0.5f32, decay: 0.0f32),
+    )?
+    let mut p = checked_plan(f, out, g, training_outputs(updates, [loss]), cfg)?
+    connect(mut p, updates, 1)?
+    // Force base-group offsets and cross-submission dependencies on small inputs.
+    p.group_limit = 1
+    let mut weight = list.filled(137, 0.0f32)
+    let mut velocity = list.filled(137, 0.0f32)
+    for i in 0u64 .. 137 {
+        weight[i] = float.from_int(i)
+    }
+    feed(mut p, "w", weight)?
+    for _ in 0u64 .. 4 {
+        run(mut p, clock)?
+        let got = output(mut p, clock, 1)?
+        for i in 0u64 .. 137 {
+            velocity[i] = 0.5f32 * velocity[i] + 2.0f32 * weight[i]
+            weight[i] -= 0.125f32 * velocity[i]
+            assert(float.to_bits32(got[i]) == float.to_bits32(weight[i]))
+        }
+    }
+    Ok(())
 }

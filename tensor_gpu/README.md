@@ -54,3 +54,16 @@ the device fixture to a directory with a file named `mode` containing exactly
 `gpu` (no newline). This requires a hardware adapter through FLAG_GPU_REQUIRED.
 The laws report the selected adapter, generate Metal source, and emit the
 SPIR-V for validation. No native Metal execution is assumed.
+
+For training, call `training_plan(f, graph, updates, observations, config)`
+with the result of `tensor.updates`. It connects each parameter, velocity
+and moment, initializes the optimizer state and supplies the tensor package's
+bias corrections on each run. After the observations, the output indices
+follow `tensor.connections(updates)` order. Reading them is optional.
+
+The fixture for the digit law also needs the example's `optdigits.bin`.
+Bind `device=examples/tensor_train` to run the ten-batch comparison on
+software Vulkan. For a full run, copy that file into a fixture directory and
+write `software-full` or `gpu` to `mode` without a newline. Both settings train
+for 20 epochs and evaluate on the selected device. Steps 1–10 compare losses
+and all parameters to the CPU, and steps 11–20 collect device timestamps.

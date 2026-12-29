@@ -82,6 +82,8 @@ pub opaque resource type Plan {
     frame: u64,
     profile: bool,
     samples: List[Sample],
+    updates: Option[tensor.Updates],
+    completed: u64,
     ran: bool,
     ready: bool,
     lost: bool
@@ -224,6 +226,8 @@ fn allocate(
         frame: 0,
         profile: false,
         samples: [],
+        updates: None,
+        completed: 0,
         ran: false,
         ready: false,
         lost: false,
@@ -395,6 +399,13 @@ pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
     if p.lost {
         return Error("tensor_gpu: plan lost")
     }
+    if let Some(u) = p.updates {
+        let (first, second) = tensor.corrections(u, p.completed)?
+        if result.is_ok(port(p, "@tensor/bc1")) {
+            feed(mut p, "@tensor/bc1", [first])?
+            feed(mut p, "@tensor/bc2", [second])?
+        }
+    }
     for q in p.inputs {
         if !q.bound {
             return Error("tensor_gpu: missing input \(q.name)")
@@ -434,6 +445,7 @@ pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
         let _ = submit(mut p, clock, take enc)?
     }
     dispatch(mut p, clock)?
+    p.completed += 1
     p.ran = true
     p.ready = true
     Ok(())
@@ -461,4 +473,44 @@ pub fn output(mut p: Plan, clock: Clock, index: u64) -> Result[List[f32], String
         at += words
     }
     Ok(take values)
+}
+
+// Connections are appended after observations, in tensor.connections order.
+fn training_outputs(
+    updates: tensor.Updates,
+    observations: List[tensor.Value],
+) -> List[tensor.Value] {
+    let mut outputs = clone(observations)
+    for c in tensor.connections(updates) {
+        list.push(mut outputs, c.next)
+    }
+    take outputs
+}
+
+fn connect(mut p: Plan, updates: tensor.Updates, first: u64) -> Result[(), String] waits {
+    let connections = tensor.connections(updates)
+    for i in 0u64 .. list.len(connections) {
+        let c = connections[i]
+        carry(mut p, c.name, first + i)?
+        if !c.parameter {
+            let count = p.inputs[port(p, c.name)?].count
+            feed(mut p, c.name, list.filled(count, 0.0f32))?
+        }
+    }
+    p.updates = Some(clone(updates))
+    Ok(())
+}
+
+/// Connect graph-produced parameters and optimizer state, starting moments at zero.
+/// Supply initial parameters and batch inputs with feed, then call run each step.
+pub fn training_plan(
+    f: Foreign[gfx.Gfx],
+    g: tensor.Graph,
+    updates: tensor.Updates,
+    observations: List[tensor.Value],
+    config: Config,
+) -> Result[Plan, String] waits {
+    let mut p = plan(f, g, training_outputs(updates, observations), config)?
+    connect(mut p, updates, list.len(observations))?
+    Ok(take p)
 }

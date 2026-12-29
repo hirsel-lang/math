@@ -1,0 +1,160 @@
+//! Consume the digit example itself, including its initial values, padding and shuffle.
+fn compare_step(
+    mut p: Plan,
+    clock: Clock,
+    out: Stdout,
+    m: digits.main.Model,
+    cpu: tensor.Training,
+    loss: f32,
+    step: u64,
+) -> Result[(), String] waits {
+    let reference = float.widen(tensor.observation(cpu, 0)?[0])
+    let delta = float.abs(float.widen(loss) - reference)
+    if !(delta <= 0.0005 * (1.0 + float.abs(reference))) {
+        return Error("digit batch \(step): loss \(loss) vs \(reference)")
+    }
+    let connections = tensor.connections(m.updates)
+    let mut peak = 0.0f64
+    for i in 0u64 .. list.len(connections) {
+        let c = connections[i]
+        if c.parameter {
+            let got = output(mut p, clock, i + 1)?
+            let expected = tensor.state(cpu, c.name)?
+            assert(list.len(got) == list.len(expected))
+            for j in 0u64 .. list.len(got) {
+                let err = float.abs(float.widen(got[j]) - float.widen(expected[j]))
+                if !(err <= 0.0001) {
+                    return Error("digit batch \(step) \(c.name)[\(j)]: \(got[j]) vs \(expected[j])")
+                }
+                if err > peak {
+                    peak = err
+                }
+            }
+        }
+    }
+    report(
+        out, "batch=\(step) loss=\(loss) cpu=\(reference) loss_delta=\(delta) parameter_max=\(peak)",
+    )
+    Ok(())
+}
+
+fn evaluate(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    out: Stdout,
+    cfg: Config,
+    m: digits.main.Model,
+    set: digits.main.Digits,
+    mut trained: Plan,
+) -> Result[u64, String] waits {
+    let mut classifier = checked_plan(f, out, m.graph, [m.logits], cfg)?
+    let connections = tensor.connections(m.updates)
+    for i in 0u64 .. list.len(connections) {
+        if connections[i].parameter {
+            feed(mut classifier, connections[i].name, output(mut trained, clock, i + 1)?)?
+        }
+    }
+    let mut at = digits.main.TRAIN
+    let end = at + digits.main.TEST
+    let mut correct = 0u64
+    while at < end {
+        let n = std.order.min(digits.main.BATCH, end - at)
+        feed(mut classifier, "images", digits.main.images(set, digits.main.order(at, n)))?
+        run(mut classifier, clock)?
+        let logits = output(mut classifier, clock, 0)?
+        for i in 0u64 .. n {
+            let mut best = 0u64
+            for j in 0u64 .. 10 {
+                assert(float.is_finite(logits[10 * i + j]))
+                if logits[10 * i + j] > logits[10 * i + best] {
+                    best = j
+                }
+            }
+            if best == set.labels[at + i] {
+                correct += 1
+            }
+        }
+        at += n
+    }
+    Ok(correct)
+}
+
+@test
+pub fn digit_optimizer(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    device: Dir,
+    out: Stdout,
+) -> Result[(), String] waits {
+    let cfg = mode(f, device, out)?
+    let mut selection: Bytes = []
+    let _ = result.unwrap(std.file.read(device, mut selection, "mode"))
+    let full = selection != b"software"
+    let set = digits.main.uci(device, "optdigits.bin")?
+    let m = digits.main.model(set.side, 0.003f32)?
+    let mut cpu = tensor.training_plan(m.graph, m.updates, [m.loss])?
+    let requested = training_outputs(m.updates, [m.loss])
+    let mut p = checked_plan(f, out, m.graph, requested, cfg)?
+    connect(mut p, m.updates, 1)?
+    for i in 0u64 .. list.len(m.names) {
+        tensor.supply(mut cpu, m.names[i], m.initial[i])?
+        feed(mut p, m.names[i], m.initial[i])?
+    }
+    let mut rng = std.rand.new(3, 4)
+    let mut ids = digits.main.order(0, digits.main.TRAIN)
+    let mut step = 0u64
+    for epoch in 1u64 .. 21 {
+        digits.main.shuffle(mut ids, mut rng)
+        let mut at = 0u64
+        let mut total = 0.0f64
+        while at < digits.main.TRAIN {
+            let n = std.order.min(digits.main.BATCH, digits.main.TRAIN - at)
+            let rows = list.slice(ids, at, at + n)
+            let x = digits.main.images(set, rows)
+            let y = digits.main.targets(set, rows)
+            let mut cpu_ns = 0u64
+            if step < 10 {
+                let begin = host.mono_ns(clock)
+                tensor.supply(mut cpu, "images", x)?
+                tensor.supply(mut cpu, "targets", y)?
+                tensor.train(mut cpu)?
+                let _ = tensor.observation(cpu, 0)?
+                cpu_ns = host.mono_ns(clock) - begin
+            }
+            profile(mut p, step >= 10 && step < 20)
+            let begin = host.mono_ns(clock)
+            feed(mut p, "images", x)?
+            feed(mut p, "targets", y)?
+            run(mut p, clock)?
+            let loss = output(mut p, clock, 0)?[0]
+            let wall = host.mono_ns(clock) - begin
+            if !float.is_finite(loss) {
+                return Error("nonfinite digit loss")
+            }
+            if step < 10 {
+                compare_step(mut p, clock, out, m, cpu, loss, step)?
+                report(out, "wall step=\(step) cpu_ns=\(cpu_ns) device_ns=\(wall)")
+            }
+            if step >= 10 && step < 20 {
+                for sample in samples(p) {
+                    report(out, "profile step=\(step) kind=\(sample.kind) ns=\(sample.ns)")
+                }
+            }
+            let count: f64 = float.from_int(n)
+            total += count * float.widen(loss)
+            step += 1
+            if !full && step == 10 {
+                return Ok(())
+            }
+            at += n
+        }
+        let count: f64 = float.from_int(digits.main.TRAIN)
+        report(out, "epoch \(epoch) loss \(total/count)")
+    }
+    let hits = evaluate(f, clock, out, cfg, m, set, mut p)?
+    report(out, "UCI correct \(hits)/\(digits.main.TEST)")
+    if hits < 1713 || hits > 1747 {
+        return Error("digit accuracy differs by more than one percentage point")
+    }
+    Ok(())
+}
