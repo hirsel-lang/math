@@ -88,7 +88,7 @@ pub opaque resource type Plan {
     submissions: u64,
     ran: bool,
     ready: bool,
-    cached: bool,
+    cached: Option[u64],
     lost: bool
 }
 
@@ -235,7 +235,7 @@ fn allocate(
         submissions: 0,
         ran: false,
         ready: false,
-        cached: false,
+        cached: None,
         lost: false,
     ) {
         Ok(take plan) => Ok(take plan),
@@ -496,7 +496,6 @@ pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
         }
     }
     p.ready = false
-    p.cached = false
     p.samples = []
     p.compute_ns = 0.0
     for q in p.inputs {
@@ -514,7 +513,7 @@ pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
     p.completed += 1
     p.ran = true
     p.ready = true
-    p.cached = true
+    p.cached = Some(0)
     Ok(())
 }
 
@@ -528,24 +527,21 @@ pub fn output(mut p: Plan, clock: Clock, index: u64) -> Result[List[f32], String
     let mut at = 0u64
     while at < n {
         let words = std.order.min(1048576u64, n - at)
-        if index != 0 || !p.cached {
+        if p.cached != Some(index) {
+            p.cached = None
             let mut enc = gfx.cmd.new_encoder(128)
             barrier(mut enc)
-            gfx.cmd.copy_buffer(mut enc, src, gfx.buffer_id(p.download), 4 * at, 0, 4 * words)
+            gfx.cmd.copy_buffer(mut enc, src, gfx.buffer_id(p.download), 4 * at, 4 * at, 4 * words)
             let _ = submit(mut p, clock, take enc)?
         }
         let mut raw: Bytes = list.filled(4 * words, 0)
-        let download_at = if index == 0 && p.cached {
-            4 * at
-        } else {
-            0
-        }
-        gfx.download_u8(mut p.ctx, p.download, download_at, mut raw) ?=> map_gfx
+        gfx.download_u8(mut p.ctx, p.download, 4 * at, mut raw) ?=> map_gfx
         for j in 0u64 .. words {
             values[at + j] = float.from_bits32(list.word_le(raw, 4 * j))
         }
         at += words
     }
+    p.cached = Some(index)
     Ok(take values)
 }
 

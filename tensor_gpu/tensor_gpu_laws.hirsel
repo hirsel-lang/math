@@ -268,7 +268,7 @@ pub fn exact_views_and_winners(
     let expected: List[
         List[f32],
     ] = [clone(views), clone(masks), [nan, -0.0f32], list.filled(6, 1.0f32)]
-    for j in 0u64 .. 4 {
+    for j in [0u64, 1u64, 2u64, 3u64, 3u64, 2u64, 1u64, 0u64] {
         let got = output(mut p, clock, j)?
         for k in 0u64 .. list.len(expected[j]) {
             assert(float.to_bits32(got[k]) == float.to_bits32(expected[j][k]))
