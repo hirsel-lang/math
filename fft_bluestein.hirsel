@@ -48,13 +48,13 @@ fn make_chirp(n: u64) -> Split {
 // all of it.
 fn make_kernel(
     roots: Split,
+    stages: Stages,
     chirp: Split,
     n: u64,
     m: u64,
     mut work: Split,
     mut wave: Split,
 ) -> Split {
-    let odd = odd_stages(m)
     let size: f64 = float.from_int(m)
     list.fill_slice(mut wave.re, 0, m, 0.0)
     list.fill_slice(mut wave.im, 0, m, 0.0)
@@ -67,15 +67,16 @@ fn make_kernel(
             wave.im[m - k] = i
         }
     }
-    if odd {
-        list.copy_from_slice(mut work.re, 0, list.slice(wave.re, 0, m))
-        list.copy_from_slice(mut work.im, 0, list.slice(wave.im, 0, m))
+    run_stages(roots, stages, m, mut wave.re, mut wave.im, mut work.re, mut work.im)
+    let bins = if stages.odd {
+        work
+    } else {
+        wave
     }
-    run_stages(roots, m, odd, mut wave.re, mut wave.im, mut work)
     let count = m / 2 + 1
     let mut spectrum = make_split(count)
-    list.copy_from_slice(mut spectrum.re, 0, list.slice(wave.re, 0, count))
-    list.copy_from_slice(mut spectrum.im, 0, list.slice(wave.im, 0, count))
+    list.copy_from_slice(mut spectrum.re, 0, list.slice(bins.re, 0, count))
+    list.copy_from_slice(mut spectrum.im, 0, list.slice(bins.im, 0, count))
     take spectrum
 }
 
@@ -141,6 +142,7 @@ fn apply_kernel(kernel: Split, m: u64, mut work: Split) noalloc {
 }
 
 fn convolve(
+    roots: Split,
     line: Line,
     mut work: Split,
     mut wave: Split,
@@ -148,24 +150,18 @@ fn convolve(
     mut im: List[f64],
 ) noalloc {
     let (n, m) = (line.n, line.m)
-    // Both transforms end in the other lists where the stages are odd in number.
-    let odd = odd_stages(m)
-    if odd {
-        apply_chirp(line.chirp, n, re, im, mut work.re, mut work.im)
-        list.fill_slice(mut work.re, n, m - n, 0.0)
-        list.fill_slice(mut work.im, n, m - n, 0.0)
+    apply_chirp(line.chirp, n, re, im, mut wave.re, mut wave.im)
+    list.fill_slice(mut wave.re, n, m - n, 0.0)
+    list.fill_slice(mut wave.im, n, m - n, 0.0)
+    // Swapping the parts inverts the transform. Both leave their bins in the same lists or both in
+    // the other ones, so that the values end up in `wave`.
+    run_stages(roots, line.stages, m, mut wave.re, mut wave.im, mut work.re, mut work.im)
+    if line.stages.odd {
+        apply_kernel(line.kernel, m, mut work)
+        run_stages(roots, line.stages, m, mut work.im, mut work.re, mut wave.im, mut wave.re)
     } else {
-        apply_chirp(line.chirp, n, re, im, mut wave.re, mut wave.im)
-        list.fill_slice(mut wave.re, n, m - n, 0.0)
-        list.fill_slice(mut wave.im, n, m - n, 0.0)
+        apply_kernel(line.kernel, m, mut wave)
+        run_stages(roots, line.stages, m, mut wave.im, mut wave.re, mut work.im, mut work.re)
     }
-    run_stages(line.roots, m, odd, mut wave.re, mut wave.im, mut work)
-    apply_kernel(line.kernel, m, mut wave)
-    // Swapping the parts inverts the transform.
-    run_stages(line.roots, m, false, mut wave.im, mut wave.re, mut work)
-    if odd {
-        apply_chirp(line.chirp, n, work.im, work.re, mut re, mut im)
-    } else {
-        apply_chirp(line.chirp, n, wave.re, wave.im, mut re, mut im)
-    }
+    apply_chirp(line.chirp, n, wave.re, wave.im, mut re, mut im)
 }

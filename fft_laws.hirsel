@@ -45,7 +45,8 @@ pub fn matches_naive_dft() -> Result[(), String] {
     for n in 1u64 .. 131 {
         check_dft(n)?
     }
-    for n in [400u64, 1009u64, 1024u64, 1536u64] {
+    // The last three run in blocks, 6561 in nine of them.
+    for n in [400u64, 1009u64, 1024u64, 1536u64, 2048u64, 4096u64, 6561u64] {
         check_dft(n)?
     }
     Ok(())
@@ -55,7 +56,21 @@ pub fn matches_naive_dft() -> Result[(), String] {
 /// oracle: A forward-and-inverse transform preserves every original sample.
 @test
 pub fn inverse_round_trips() -> Result[(), String] {
-    for n in [1u64, 2u64, 3u64, 6u64, 8u64, 63u64, 64u64, 129u64, 1009u64, 1024u64, 1536u64] {
+    for n in [
+        1u64,
+        2u64,
+        3u64,
+        6u64,
+        8u64,
+        63u64,
+        64u64,
+        129u64,
+        1009u64,
+        1024u64,
+        1536u64,
+        12000u64,
+        32768u64,
+    ] {
         let mut p = result.unwrap(plan(n))
         let a = signal(n, 41)
         let mut b: Split = clone(a)
@@ -106,7 +121,21 @@ pub fn linearity_and_shift() -> Result[(), String] {
 /// oracle: The real spectrum is the prefix of the full complex spectrum and has the same inverse.
 @test
 pub fn rfft_is_the_half_spectrum() -> Result[(), String] {
-    for n in [1u64, 2u64, 3u64, 6u64, 30u64, 31u64, 32u64, 210u64, 511u64, 512u64] {
+    for n in [
+        1u64,
+        2u64,
+        3u64,
+        6u64,
+        16u64,
+        30u64,
+        31u64,
+        32u64,
+        210u64,
+        511u64,
+        512u64,
+        3072u64,
+        4096u64,
+    ] {
         let mut p = result.unwrap(plan(n))
         let x = signal(n, 73)
         let mut full = make_split(n)
