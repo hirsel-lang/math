@@ -7,6 +7,8 @@ pkg_v1.Package(
     sources: [
         ("tensor.hirsel", "tensor"),
         ("nn.hirsel", "tensor"),
+        ("optim.hirsel", "tensor"),
+        ("checkpoint.hirsel", "tensor"),
         ("windows.hirsel", "tensor"),
         ("views.hirsel", "tensor"),
         ("gradients.hirsel", "tensor"),
@@ -23,9 +25,15 @@ pkg_v1.Package(
             ("reference.hirsel", "oracle"),
             ("random_graphs.hirsel", "oracle"),
             ("nn_laws.hirsel", "tensor"),
+            ("training_laws.hirsel", "tensor"),
+            ("trace_laws.hirsel", "tensor"),
+            ("transformer_law.hirsel", "tensor"),
         ],
+        dependencies: Some([
+            ("gpt2", Path(package: "hirsel.ai/gpt2", major: 1, path: "../gpt2", authority: [Tasks])),
+        ]),
         root_limit: Some(268435456),
-        grants: [],
+        grants: [ReadOnlyDir("vectors"), Tasks],
         runs: [],
     )),
 )

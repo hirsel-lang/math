@@ -1,0 +1,37 @@
+// hirsel.test.lock: written by hirsel; do not edit.
+pkg_v1.Lock(
+    packages: [
+        ("hirsel.ai/gpt2@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "gpt2",
+            ),
+            edges: ["hirsel.ai/math@1", "std@1"],
+        )),
+        ("hirsel.ai/math@1", LockRow(
+            kind: Member(
+                version: "1.0.3",
+                dir: ".",
+            ),
+            edges: ["std@1"],
+        )),
+        ("hirsel.ai/tensor@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "tensor",
+            ),
+            edges: ["hirsel.ai/gpt2@1", "hirsel.ai/math@1", "std@1"],
+        )),
+        ("local/math_bench@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "tools/bench",
+            ),
+            edges: ["hirsel.ai/math@1", "std@1"],
+        )),
+        ("std@1", LockRow(
+            kind: Toolchain,
+            edges: [],
+        )),
+    ],
+)

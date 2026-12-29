@@ -197,3 +197,46 @@ are 2 × 10⁻⁵ × (1 + |reference|) forward and 10⁻⁴ × (1 + |reference|)
 They allow FP32 rounding through short chains, with more room for accumulated
 gradient contributions and cancellation. Hand-derived dyadic, tie and skipped
 element cases compare bits.
+
+## Training and checkpoints
+
+Use `uniform(mut rng, dims, low, high)` with an explicit `std.rand.Pcg`.
+One PCG word supplies 24 high bits per row-major element. The affine map
+uses FP64 before rounding to FP32. Save `std.rand.state` separately if
+your data loader or sampling strategy consumes random draws.
+
+1. Create a named input per parameter. Call `gradients` on the loss, then
+   `updates(mut g, parameters, grads, algorithm)`. Choose `Sgd` with momentum
+   and coupled weight decay, `Adam` with coupled decay, or `AdamW` with
+   decoupled decay. The `@tensor/` prefix is reserved for optimizer inputs.
+2. Call `training_plan(g, updates, outputs)` once. It binds zero moments
+   and carries every parameter and moment to its next use. Supply the
+   initial parameters and batch to `train(mut t, take feeds)`. After that
+   supply just the batch. Omitted batch inputs retain their previous values.
+3. `observation(t, i)` returns the requested forward or backward result for
+   that step. `state(t, name)` copies a carried value **after** the update.
+   `completed(t)` counts successful steps as a `u64`.
+
+For a separate executor, `connections(updates)` gives each state input name
+and its computed successor. `bias_feeds(updates, completed)` supplies the two
+Adam correction scalars for the next run. For each FP64 beta, compute
+`-expm1((completed + 1) * ln(beta))` in FP64 (one for beta zero), then round
+once to FP32. This avoids subtraction near one, a running power rounded at
+every step, and an FP32 clock that would stall at 2²⁴. All tensor arithmetic
+including the updates is ordinary graph code.
+
+`save(t)` returns bytes after a successful step. Use `reload(mut fresh, raw)`
+with a new training plan and then supply the next batch. Only carried state
+is serialized. The caller owns storage, graph construction and batch order.
+The little-endian HTCP v1 format records a u32 version, optimizer tag and
+settings, ordered names and shapes, the completed step, dense FP32 tensors
+and a trailing SHA-256. Reload derives the header and total length from the
+plan, verifies the digest and decodes all values before installing any state.
+
+From the workspace root run
+`hirsel test tensor --all --grant Tasks --grant Fs --fixture vectors=tensor/vectors`.
+The [training vectors](vectors/README.md) check each update. A separate law
+compares one four-token, width-eight, two-head block with `hirsel.ai/gpt2`.
+About 300 rounded operations at unit scale give an absolute loss tolerance
+of 2 × 10⁻⁵. Four positions contribute to shared gradients, allowing 10⁻⁴
+per entry. Only the test target depends on GPT-2.

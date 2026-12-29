@@ -30,7 +30,7 @@ jobs:
       tests: |-
         .
         gpt2 --grant Tasks
-        tensor
+        tensor --grant Tasks --grant Fs --fixture vectors=tensor/vectors
       required: |-
         hirsel.ai/gpt2@1/model/worker_count_does_not_change_any_bit
         hirsel.ai/math@1/aabb2/affine_shear_uses_both_axes
@@ -99,6 +99,7 @@ jobs:
         hirsel.ai/math@1/vec3/cross_is_orthogonal_and_anticommutes
         hirsel.ai/math@1/vec4/normalize_uses_all_four_coordinates
         hirsel.ai/tensor@1/oracle/random_programs_match_fp64_and_central_differences
+        hirsel.ai/tensor@1/tensor/checkpoint_resumes_bitwise_and_refuses_damage
         hirsel.ai/tensor@1/tensor/derivatives_remain_differentiable
         hirsel.ai/tensor@1/tensor/overlapping_views_sum_all_paths
         hirsel.ai/tensor@1/tensor/padded_windows_and_first_real_winners
@@ -107,8 +108,10 @@ jobs:
         hirsel.ai/tensor@1/tensor/reductions_preserve_extrema_and_integer_cardinality
         hirsel.ai/tensor@1/tensor/refusals_identify_operation_and_shapes
         hirsel.ai/tensor@1/tensor/strict_order_survives_panel_boundaries
+        hirsel.ai/tensor@1/tensor/ten_steps_match_optimizer_and_cnn_traces
+        hirsel.ai/tensor@1/tensor/tied_block_matches_gpt2_loss_and_gradients
         hirsel.ai/tensor@1/tensor/views_only_copy_across_stride_breaks
-      floors: '{".": 61, "gpt2 --grant Tasks": 1, "tensor": 10}'
+      floors: '{".": 61, "gpt2 --grant Tasks": 1, "tensor --grant Tasks --grant Fs --fixture vectors=tensor/vectors": 13}'
 
   consumer:
     runs-on: ubuntu-24.04

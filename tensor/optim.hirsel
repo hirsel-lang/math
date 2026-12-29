@@ -1,0 +1,305 @@
+//! An update is a list of ordinary graph results and their feedback connections.
+
+pub type AdamConfig {
+    rate: f32,
+    beta1: f64,
+    beta2: f64,
+    epsilon: f32,
+    decay: f32
+}
+
+pub type Optimizer =
+    Sgd(rate: f32, momentum: f32, decay: f32)
+    | Adam(AdamConfig)
+    | AdamW(AdamConfig)
+
+pub type Connection {
+    name: String,
+    next: Value,
+    parameter: bool
+}
+
+pub opaque type Updates {
+    algorithm: Optimizer,
+    state: List[Connection]
+}
+
+pub fn connections(u: Updates) -> View[List[Connection]] in u {
+    u.state
+}
+
+/// One PCG word per element. A 24-bit dyadic fraction is exact in FP64.
+pub fn uniform(
+    mut rng: std.rand.Pcg,
+    dims: List[u64],
+    low: f32,
+    high: f32,
+) -> Result[List[f32], String] {
+    let Some(n) = count_of(dims) else {
+        return Error("uniform: rank or size overflow")
+    }
+    if !std.float.is_finite(low) || !std.float.is_finite(high) || low > high {
+        return Error("uniform: invalid bounds")
+    }
+    let base = float.widen(low)
+    let scale = (float.widen(high) - base) / 16777216.0
+    let mut data = list.filled(n, 0.0f32)
+    for i in 0u64 .. n {
+        let v: f64 = float.from_int(std.rand.next(mut rng) >> 40)
+        data[i] = float.narrow(base + v * scale)
+    }
+    Ok(take data)
+}
+
+fn valid_rate(x: f32) -> bool {
+    std.float.is_finite(x) && x >= 0.0f32
+}
+
+fn scale(mut g: Graph, x: Value, factor: f32) -> Result[Value, String] {
+    let v = scalar(mut g, factor)
+    binary(mut g, Mul, x, v)
+}
+
+fn moment(mut g: Graph, old: Value, sample: Value, beta: f64) -> Result[Value, String] {
+    let a = scale(mut g, old, float.narrow(beta))?
+    let b = scale(mut g, sample, float.narrow(1.0 - beta))?
+    binary(mut g, Add, a, b)
+}
+
+fn corrected_step(
+    mut g: Graph,
+    param: Value,
+    grad: Value,
+    name: String,
+    cfg: AdamConfig,
+    decoupled: bool,
+    corrections: List[Value],
+) -> Result[List[Connection], String] {
+    let dims = clone(g.nodes[param.id].shape.dims)
+    let a = "@tensor/m/\(name)"
+    let b = "@tensor/v/\(name)"
+    let m = input(mut g, a, dims)?
+    let v = input(mut g, b, dims)?
+    let (base, sample) = if decoupled {
+        let shrink = scale(mut g, param, cfg.rate * cfg.decay)?
+        (binary(mut g, Sub, param, shrink)?, grad)
+    } else {
+        let penalty = scale(mut g, param, cfg.decay)?
+        (param, binary(mut g, Add, grad, penalty)?)
+    }
+    let first = moment(mut g, m, sample, cfg.beta1)?
+    let square = binary(mut g, Mul, sample, sample)?
+    let second = moment(mut g, v, square, cfg.beta2)?
+    let mh = binary(mut g, Div, first, corrections[0])?
+    let vh = binary(mut g, Div, second, corrections[1])?
+    let root = unary(mut g, Sqrt, vh)?
+    let eps = scalar(mut g, cfg.epsilon)
+    let denom = binary(mut g, Add, root, eps)?
+    let numerator = scale(mut g, mh, cfg.rate)?
+    let step = binary(mut g, Div, numerator, denom)?
+    let updated = binary(mut g, Sub, base, step)?
+    Ok([
+        Connection(name: clone(name), next: updated, parameter: true),
+        Connection(name: take a, next: first, parameter: false),
+        Connection(name: take b, next: second, parameter: false),
+    ])
+}
+
+pub fn updates(
+    mut g: Graph,
+    parameters: List[Value],
+    grads: List[Value],
+    algorithm: Optimizer,
+) -> Result[Updates, String] {
+    if list.len(parameters) == 0 || list.len(parameters) != list.len(grads) {
+        return Error("updates: expected one gradient per parameter")
+    }
+    for node in g.nodes {
+        if let Input(name) = node.op {
+            if std.string.starts_with(name, "@tensor/") {
+                return Error("updates: reserved input name \(name)")
+            }
+        }
+    }
+    for i in 0u64 .. list.len(parameters) {
+        let x = parameters[i]
+        checked(g, x, "updates")?
+        checked(g, grads[i], "updates")?
+        let Input(name) = g.nodes[x.id].op else {
+            return Error("updates: parameter must be an input")
+        }
+        let dims = g.nodes[x.id].shape.dims
+        let actual = g.nodes[grads[i].id].shape.dims
+        for j in 0u64 .. i {
+            if parameters[j].id == x.id {
+                return Error("updates: duplicate parameter \(name)")
+            }
+        }
+        if dims != actual {
+            return Error(issue("updates", dims, actual, "gradient shape mismatch"))
+        }
+    }
+    let mut corrections: List[Value] = []
+    match algorithm {
+        Sgd(rate, momentum, decay) => {
+            if !valid_rate(rate) || !valid_rate(momentum) || !valid_rate(decay) {
+                return Error("updates: invalid SGD settings")
+            }
+        },
+        Adam(cfg) | AdamW(cfg) => {
+            if !valid_rate(cfg.rate)
+                || !valid_rate(cfg.decay)
+                || !valid_rate(cfg.epsilon)
+                || !(
+                    cfg.epsilon > 0.0f32
+                        && cfg.beta1 >= 0.0
+                        && cfg.beta1 < 1.0
+                        && cfg.beta2 >= 0.0
+                        && cfg.beta2 < 1.0
+                )
+                || !std.float.is_finite(cfg.rate * cfg.decay) {
+                return Error("updates: invalid Adam settings")
+            }
+            list.push(mut corrections, input(mut g, "@tensor/bc1", [])?)
+            list.push(mut corrections, input(mut g, "@tensor/bc2", [])?)
+        },
+    }
+    let mut state: List[Connection] = []
+    for i in 0u64 .. list.len(parameters) {
+        let x = parameters[i]
+        let grad = grads[i]
+        let Input(name) = clone(g.nodes[x.id].op) else {
+            return Error("updates: expected input")
+        }
+        match algorithm {
+            Sgd(rate, momentum, decay) => {
+                let key = "@tensor/velocity/\(name)"
+                let dims = clone(g.nodes[x.id].shape.dims)
+                let old = input(mut g, key, dims)?
+                let penalty = scale(mut g, x, decay)?
+                let sample = binary(mut g, Add, grad, penalty)?
+                let carried = scale(mut g, old, momentum)?
+                let velocity = binary(mut g, Add, carried, sample)?
+                let delta = scale(mut g, velocity, rate)?
+                let updated = binary(mut g, Sub, x, delta)?
+                list.push(mut state, Connection(name: clone(name), next: updated, parameter: true))
+                list.push(mut state, Connection(name: take key, next: velocity, parameter: false))
+            },
+            Adam(cfg) | AdamW(cfg) => {
+                let decoupled = match algorithm {
+                    AdamW(_) => true,
+                    Adam(_) | Sgd(..) => false
+                }
+                let values = corrected_step(mut g, x, grad, name, cfg, decoupled, corrections)?
+                for value in values {
+                    list.push(mut state, clone(value))
+                }
+            },
+        }
+    }
+    Ok(Updates(algorithm: clone(algorithm), state: take state))
+}
+
+// The count lives outside FP32. Compute 1 - beta^t in FP64 without
+// cancellation near one, rounding once per coefficient per step.
+fn correction(beta: f64, step: u64) -> f32 {
+    if float.eq(beta, 0.0) {
+        return 1.0f32
+    }
+    let t: f64 = float.from_int(step)
+    float.narrow(-std.float.expm1(t * std.float.ln(beta)))
+}
+
+pub fn bias_feeds(u: Updates, completed: u64) -> Result[List[Feed], String] {
+    if completed == int.U64_MAX {
+        return Error("training: step count exhausted")
+    }
+    match u.algorithm {
+        Sgd(..) => Ok([]),
+        Adam(cfg)
+            | AdamW(
+                cfg,
+            ) => Ok([
+            Feed(name: "@tensor/bc1", data: [correction(cfg.beta1, completed + 1)]),
+            Feed(name: "@tensor/bc2", data: [correction(cfg.beta2, completed + 1)]),
+        ]),
+    }
+}
+
+pub opaque type Training {
+    plan: Plan,
+    updates: Updates,
+    observations: u64,
+    completed: u64
+}
+
+pub fn training_plan(g: Graph, u: Updates, outputs: List[Value]) -> Result[Training, String] {
+    let mut requested = clone(outputs)
+    for c in u.state {
+        list.push(mut requested, c.next)
+    }
+    let mut p = plan(g, requested)?
+    for i in 0u64 .. list.len(u.state) {
+        let c = u.state[i]
+        carry(mut p, c.name, list.len(outputs) + i)?
+        if !c.parameter {
+            let at = port(p, c.name)?
+            let source = p.inputs[at].input
+            p.buffers[source.slot] = list.filled(source.shape.count, 0.0f32)
+            p.inputs[at].bound = true
+        }
+    }
+    Ok(Training(plan: take p, updates: clone(u), observations: list.len(outputs), completed: 0))
+}
+
+pub fn train(mut t: Training, take feeds: List[Feed]) -> Result[(), String] {
+    for feed in feeds {
+        let i = port(t.plan, feed.name)?
+        if std.string.starts_with(feed.name, "@tensor/")
+            || (t.completed != 0 && t.plan.inputs[i].next != None) {
+            return Error("train: unexpected state feed \(feed.name)")
+        }
+    }
+    let mut batch = take feeds
+    let biases = bias_feeds(t.updates, t.completed)?
+    for v in biases {
+        list.push(mut batch, clone(v))
+    }
+    run(mut t.plan, take batch)?
+    t.completed += 1
+    Ok(())
+}
+
+pub fn completed(t: Training) -> u64 {
+    t.completed
+}
+
+pub fn observation(t: Training, i: u64) -> Result[List[f32], String] {
+    if i >= t.observations {
+        return Error("observation: invalid output")
+    }
+    output(t.plan, i)
+}
+
+fn current(t: Training, name: String) -> Result[u64, String] {
+    let i = port(t.plan, name)?
+    let q = t.plan.inputs[i]
+    let Some(slot) = q.next else {
+        return Error("training: expected carried input")
+    }
+    if !q.bound {
+        return Error("training: missing initial value")
+    }
+    Ok(
+        if t.plan.ready {
+            slot
+        } else {
+            q.input.slot
+        },
+    )
+}
+
+pub fn state(t: Training, name: String) -> Result[List[f32], String] {
+    let slot = current(t, name)?
+    Ok(clone(t.plan.buffers[slot]))
+}

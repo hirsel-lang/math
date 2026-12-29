@@ -1,0 +1,116 @@
+//! One GPT-2 block, two heads of width four. All uses of the same flat
+//! parameter (including the tied embedding) must contribute to its gradient.
+
+fn project(mut g: Graph, x: Value, w: List[Value], i: u64) -> Result[Value, String] {
+    let matrix = transpose(mut g, w[i], 0, 1)?
+    linear(mut g, x, matrix, w[i + 1])
+}
+
+fn causal_attention(mut g: Graph, qkv: Value) -> Result[Value, String] {
+    let packed = reshape(mut g, qkv, [4, 3, 2, 4])?
+    let heads = permute(mut g, packed, [1, 2, 0, 3])?
+    let mut parts: List[Value] = []
+    for i in 0u64 .. 3 {
+        let part = select(mut g, heads, 0, i)?
+        list.push(mut parts, part)
+    }
+    let kt = transpose(mut g, parts[1], 1, 2)?
+    let products = matmul(mut g, parts[0], kt)?
+    let scaled = scale(mut g, products, 0.5f32)?
+    let mut mask = list.filled(16, 0.0f32)
+    for t in 0u64 .. 4 {
+        for j in t + 1 .. 4 {
+            mask[t * 4 + j] = -1e9f32
+        }
+    }
+    let offset = constant(mut g, [4, 4], take mask)?
+    let scores = binary(mut g, Add, scaled, offset)?
+    let probs = softmax(mut g, scores, 2)?
+    let values = matmul(mut g, probs, parts[2])?
+    let rows = transpose(mut g, values, 0, 1)?
+    reshape(mut g, rows, [4, 8])
+}
+
+fn block_loss(mut g: Graph, w: List[Value]) -> Result[Value, String] {
+    let tokens = embedding(mut g, w[0], [3, 7, 3, 10])?
+    let x = binary(mut g, Add, tokens, w[1])?
+    let a = layer_norm(mut g, x, w[2], w[3], [1], 1e-5f32)?
+    let qkv = project(mut g, a, w, 4)?
+    let attention = causal_attention(mut g, qkv)?
+    let projected = project(mut g, attention, w, 6)?
+    let y = binary(mut g, Add, x, projected)?
+    let b = layer_norm(mut g, y, w[8], w[9], [1], 1e-5f32)?
+    let hidden = project(mut g, b, w, 10)?
+    let activated = gelu(mut g, hidden)?
+    let ff = project(mut g, activated, w, 12)?
+    let z = binary(mut g, Add, y, ff)?
+    let normalized = layer_norm(mut g, z, w[14], w[15], [1], 1e-5f32)?
+    let vocab = slice(mut g, w[0], 0, 0, 11, 1)?
+    let tied = transpose(mut g, vocab, 0, 1)?
+    let logits = matmul(mut g, normalized, tied)?
+    let mut labels = list.filled(44, 0.0f32)
+    let next: List[u64] = [7, 3, 10, 1]
+    for i in 0u64 .. 4 {
+        labels[11 * i + next[i]] = 1.0f32
+    }
+    let targets = constant(mut g, [4, 11], take labels)?
+    cross_entropy(mut g, logits, targets)
+}
+
+@test
+pub fn tied_block_matches_gpt2_loss_and_gradients(tasks: Tasks) -> Result[(), String] waits {
+    let c = gpt2.model.Config(
+        max_seq_len: 4,
+        vocab_size: 11,
+        padded_vocab_size: 16,
+        num_layers: 1,
+        num_heads: 2,
+        channels: 8,
+    )
+    let n = gpt2.model.parameter_count(c)
+    let mut rng = std.rand.new(42, 123)
+    let params = uniform(mut rng, [n], -0.5f32, 0.5f32)?
+    let mut model = gpt2.model.new_model(c, clone(params))
+    gpt2.model.prepare(mut model, 1, 4, 1)
+    let expected = gpt2.model.forward(mut model, tasks, [3, 7, 3, 10], [7, 3, 10, 1])
+    gpt2.model.zero_grad(mut model)
+    gpt2.model.backward(mut model, tasks)
+    let mut grad: List[f32] = []
+    gpt2.model.read(model, gpt2.model.Gradients, mut grad)
+
+    let dims: List[
+        List[u64],
+    ] = [
+        [16, 8],
+        [4, 8],
+        [8],
+        [8],
+        [24, 8],
+        [24],
+        [8, 8],
+        [8],
+        [8],
+        [8],
+        [32, 8],
+        [32],
+        [8, 32],
+        [8],
+        [8],
+        [8],
+    ]
+    let mut g = new()
+    let flat = constant(mut g, [n], take params)?
+    let mut w: List[Value] = []
+    for i in 0u64 .. 16 {
+        let start = gpt2.model.parameter_offset(model, i)
+        let end = gpt2.model.parameter_offset(model, i + 1)
+        let row = slice(mut g, flat, 0, start, end, 1)?
+        list.push(mut w, reshape(mut g, row, dims[i])?)
+    }
+    let loss = block_loss(mut g, w)?
+    let dx = gradients(mut g, loss, [flat])?[0]
+    let mut p = plan(g, [loss, dx])?
+    run(mut p, [])?
+    close_to("GPT-2 loss", output(p, 0)?, [expected], 2e-5f32)?
+    close_to("GPT-2 gradients", output(p, 1)?, grad, 1e-4f32)
+}

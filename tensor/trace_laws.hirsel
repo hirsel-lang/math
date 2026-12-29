@@ -1,0 +1,135 @@
+//! Records and numeric budgets are documented with the fixture.
+fn floats(raw: Bytes, mut at: u64, n: u64) -> Result[List[f32], String] {
+    let mut xs = list.filled(n, 0.0f32)
+    for i in 0u64 .. n {
+        xs[i] = std.codec.take_f32(raw, mut at) ?=> |_| "truncated reference"
+    }
+    Ok(take xs)
+}
+
+fn close_to(
+    name: String,
+    got: List[f32],
+    expected: List[f32],
+    tolerance: f32,
+) -> Result[(), String] {
+    if list.len(got) != list.len(expected) {
+        return Error("\(name) length")
+    }
+    for i in 0u64 .. list.len(got) {
+        if !(std.float.abs(got[i] - expected[i]) <= tolerance) {
+            return Error("\(name) lane \(i): \(got[i]) expected \(expected[i])")
+        }
+    }
+    Ok(())
+}
+
+fn compare(
+    raw: Bytes,
+    mut at: u64,
+    step: u64,
+    name: String,
+    got: List[f32],
+    tolerance: f32,
+) -> Result[(), String] {
+    let expected = floats(raw, mut at, list.len(got))?
+    close_to("step \(step) \(name)", got, expected, tolerance)
+}
+
+fn optimizer_trace(raw: Bytes, mut at: u64, algorithm: Optimizer) -> Result[(), String] {
+    let mut g = new()
+    let x = input(mut g, "x", [8])?
+    let dx = input(mut g, "dx", [8])?
+    let u = updates(mut g, [x], [dx], algorithm)?
+    let mut t = training_plan(g, u, [])?
+    let mut batch: List[Feed] = [Feed(name: "x", data: floats(raw, mut at, 8)?)]
+    for step in 1u64 .. 11 {
+        list.push(mut batch, Feed(name: "dx", data: floats(raw, mut at, 8)?))
+        train(mut t, take batch)?
+        batch = []
+        for c in connections(u) {
+            compare(raw, mut at, step, c.name, state(t, c.name)?, 6e-6f32)?
+        }
+    }
+    Ok(())
+}
+
+fn cnn_trace(
+    raw: Bytes,
+    mut at: u64,
+    batch_size: u64,
+    side: u64,
+    filters: u64,
+    classes: u64,
+) -> Result[(), String] {
+    let width = (side - 2) / 2
+    let features = width * width * filters
+    let names: List[String] = ["conv_w", "conv_b", "fc_w", "fc_b"]
+    let dims: List[List[u64]] = [[filters, 1, 3, 3], [filters], [features, classes], [classes]]
+    let mut g = new()
+    let mut params: List[Value] = []
+    let mut batch: List[Feed] = []
+    for i in 0u64 .. 4 {
+        let w = input(mut g, names[i], dims[i])?
+        list.push(mut params, w)
+        let n = g.nodes[w.id].shape.count
+        list.push(mut batch, Feed(name: clone(names[i]), data: floats(raw, mut at, n)?))
+    }
+    let x = input(mut g, "x", [batch_size, 1, side, side])?
+    let target = input(mut g, "target", [batch_size, classes])?
+    let z = conv2d(mut g, x, params[0], params[1], 1, 0)?
+    let h = relu(mut g, z)?
+    let pooled = max_pool2d(mut g, h, 2, 2, 0)?
+    let flat = reshape(mut g, pooled, [batch_size, features])?
+    let logits = linear(mut g, flat, params[2], params[3])?
+    let loss = cross_entropy(mut g, logits, target)?
+    let grads = gradients(mut g, loss, params)?
+    let u = updates(mut g, params, grads, AdamW(defaults()))?
+    let mut outputs: List[Value] = [logits, loss]
+    list.extend(mut outputs, grads)
+    let mut t = training_plan(g, u, outputs)?
+    for step in 1u64 .. 11 {
+        let images = floats(raw, mut at, batch_size * side * side)?
+        let mut labels = list.filled(batch_size * classes, 0.0f32)
+        for i in 0u64 .. batch_size {
+            let label = std.codec.take_u32(raw, mut at) ?=> |_| "truncated labels"
+            let y: u64 = int.widen(label)
+            if y >= classes {
+                return Error("class out of range")
+            }
+            labels[i * classes + y] = 1.0f32
+        }
+        list.push(mut batch, Feed(name: "x", data: take images))
+        list.push(mut batch, Feed(name: "target", data: take labels))
+        train(mut t, take batch)?
+        batch = []
+        compare(raw, mut at, step, "logits", observation(t, 0)?, 1e-4f32)?
+        compare(raw, mut at, step, "loss", observation(t, 1)?, 1e-4f32)?
+        for i in 0u64 .. 4 {
+            compare(raw, mut at, step, "grad \(names[i])", observation(t, i + 2)?, 1e-3f32)?
+        }
+        for prefix in ["", "@tensor/m/", "@tensor/v/"] {
+            for name in names {
+                let key = "\(prefix)\(name)"
+                compare(raw, mut at, step, key, state(t, key)?, 1e-4f32)?
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn ten_steps_match_optimizer_and_cnn_traces(vectors: Dir) -> Result[(), String] waits {
+    let mut raw: Bytes = []
+    std.file.read_bounded(vectors, mut raw, "traces.bin", 4000000)
+        ?=> |_| "could not read traces.bin"
+    let mut at = 0u64
+    optimizer_trace(raw, mut at, Sgd(rate: 0.05f32, momentum: 0.9f32, decay: 0.01f32))?
+    optimizer_trace(raw, mut at, Adam(defaults()))?
+    optimizer_trace(raw, mut at, AdamW(defaults()))?
+    cnn_trace(raw, mut at, 4, 10, 4, 5)?
+    if at != list.len(raw) {
+        return Error("trailing trace data")
+    }
+    Ok(())
+}

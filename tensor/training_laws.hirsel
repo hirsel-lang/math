@@ -1,0 +1,89 @@
+fn defaults() -> AdamConfig {
+    AdamConfig(rate: 0.001f32, beta1: 0.9, beta2: 0.999, epsilon: 0.00000001f32, decay: 0.01f32)
+}
+
+fn fitting(name: String, dims: List[u64], algorithm: Optimizer) -> Result[Training, String] {
+    let mut g = new()
+    let x = input(mut g, name, dims)?
+    let y = input(mut g, "target", dims)?
+    let loss = mse(mut g, x, y)?
+    let ds = gradients(mut g, loss, [x])?
+    let u = updates(mut g, [x], ds, algorithm)?
+    training_plan(g, u, [loss])
+}
+
+fn demand_refusal(mut t: Training, raw: Bytes) -> Result[(), String] {
+    if let Ok(_) = reload(mut t, raw) {
+        return Error("accepted bad checkpoint")
+    }
+    Ok(())
+}
+
+@test
+pub fn checkpoint_resumes_bitwise_and_refuses_damage() -> Result[(), String] {
+    let cfg = AdamW(defaults())
+    let mut a = fitting("w", [2, 2], cfg)?
+    let mut rng = std.rand.new(1, 2)
+    let w = uniform(mut rng, [2, 2], -1.0f32, 1.0f32)?
+    // Top 24 bits of the first four PCG-DXSM outputs for seeds (1, 2).
+    let expected: List[u32] = [0x3f09eb4a, 0x3e6e7618, 0x3f11a08c, 0x3f17db80]
+    for i in 0u64 .. 4 {
+        if float.to_bits32(w[i]) != expected[i] {
+            return Error("initialization lane \(i)")
+        }
+    }
+    for i in 0u64 .. 4 {
+        let y = uniform(mut rng, [4], -2.0f32, 2.0f32)?
+        let mut batch: List[Feed] = [Feed(name: "target", data: take y)]
+        if i == 0 {
+            list.push(mut batch, Feed(name: "w", data: clone(w)))
+        }
+        train(mut a, take batch)?
+    }
+    let raw = save(a)?
+    let mut b = fitting("w", [2, 2], cfg)?
+    for i in 0u64 .. list.len(raw) {
+        demand_refusal(mut b, list.slice(raw, 0, i))?
+        let mut broken = clone(raw)
+        broken[i] = broken[i] ^ 1
+        demand_refusal(mut b, broken)?
+    }
+    let mut extended = clone(raw)
+    list.push(mut extended, 0)
+    demand_refusal(mut b, extended)?
+    let mut wrong_name = fitting("x", [2, 2], cfg)?
+    let mut wrong_shape = fitting("w", [1, 4], cfg)?
+    let mut wrong_kind = fitting("w", [2, 2], Adam(defaults()))?
+    demand_refusal(mut wrong_name, raw)?
+    demand_refusal(mut wrong_shape, raw)?
+    demand_refusal(mut wrong_kind, raw)?
+    reload(mut b, raw)?
+    for i in 4u64 .. 10 {
+        for name in ["w", "@tensor/m/w", "@tensor/v/w"] {
+            let left = state(a, name)?
+            let right = state(b, name)?
+            for k in 0u64 .. 4 {
+                if float.to_bits32(left[k]) != float.to_bits32(right[k]) {
+                    return Error("step \(i) \(name) lane \(k) changed after reload")
+                }
+            }
+        }
+        let y = uniform(mut rng, [4], -2.0f32, 2.0f32)?
+        train(mut a, [Feed(name: "target", data: clone(y))])?
+        train(mut b, [Feed(name: "target", data: take y)])?
+        if completed(b) != i + 1 || save(a)? != save(b)? {
+            return Error("diverged at step \(i+1)")
+        }
+    }
+    // Rounded FP64 values of 1 - (1 - 2^-k)^(2^24 + 1), k = 26, 30.
+    let mut long_run = defaults()
+    long_run.beta1 = 1.0 - 1.0 / 67108864.0
+    long_run.beta2 = 1.0 - 1.0 / 1073741824.0
+    let c = fitting("w", [4], Adam(long_run))?
+    let feeds = bias_feeds(c.updates, 16777216)?
+    if float.to_bits32(feeds[0].data[0]) != 0x3e62820d
+        || float.to_bits32(feeds[1].data[0]) != 0x3c7e02a9 {
+        return Error("bias correction lost step precision")
+    }
+    Ok(())
+}

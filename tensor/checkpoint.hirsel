@@ -1,0 +1,105 @@
+//! A checkpoint is a schema, a step count, the dense carried values and a digest.
+//! Derive the schema and all bounds from the destination graph, never the file.
+
+fn put_adam(mut raw: Bytes, kind: u8, cfg: AdamConfig) {
+    list.push(mut raw, kind)
+    std.codec.put_f32(mut raw, cfg.rate)
+    std.codec.put_f64(mut raw, cfg.beta1)
+    std.codec.put_f64(mut raw, cfg.beta2)
+    std.codec.put_f32(mut raw, cfg.epsilon)
+    std.codec.put_f32(mut raw, cfg.decay)
+}
+
+fn schema(t: Training) -> Result[(Bytes, u64), String] {
+    let mut raw = clone(b"HTCP")
+    std.codec.put_u32(mut raw, 1)
+    match t.updates.algorithm {
+        Sgd(rate, momentum, decay) => {
+            list.push(mut raw, 0)
+            std.codec.put_f32(mut raw, rate)
+            std.codec.put_f32(mut raw, momentum)
+            std.codec.put_f32(mut raw, decay)
+        },
+        Adam(cfg) => put_adam(mut raw, 1, cfg),
+        AdamW(cfg) => put_adam(mut raw, 2, cfg),
+    }
+    std.codec.put_u64(mut raw, list.len(t.updates.state))
+    let mut size = 40u64
+    for c in t.updates.state {
+        let name = string.as_bytes(c.name)
+        std.codec.put_u64(mut raw, list.len(name))
+        list.extend(mut raw, name)
+        let i = port(t.plan, c.name)?
+        let shape = t.plan.inputs[i].input.shape
+        std.codec.put_u64(mut raw, list.len(shape.dims))
+        for d in shape.dims {
+            std.codec.put_u64(mut raw, d)
+        }
+        let Some(n) = int.checked_mul(shape.count, 4) else {
+            return Error("checkpoint: tensor too large")
+        }
+        let Some(next) = int.checked_add(size, n) else {
+            return Error("checkpoint: state too large")
+        }
+        size = next
+    }
+    let Some(total) = int.checked_add(size, list.len(raw)) else {
+        return Error("checkpoint: file too large")
+    }
+    Ok((take raw, total))
+}
+
+pub fn save(t: Training) -> Result[Bytes, String] {
+    let (header, _) = schema(t)?
+    let mut raw = take header
+    std.codec.put_u64(mut raw, t.completed)
+    for c in t.updates.state {
+        let slot = current(t, c.name)?
+        for x in t.plan.buffers[slot] {
+            std.codec.put_f32(mut raw, x)
+        }
+    }
+    let digest = std.sha256.hash(raw)
+    list.extend(mut raw, inline.as_list(digest))
+    Ok(take raw)
+}
+
+/// Restore into a newly built plan. Nothing changes on a refused checkpoint.
+pub fn reload(mut t: Training, raw: Bytes) -> Result[(), String] {
+    if t.completed != 0 {
+        return Error("reload: expected a new training plan")
+    }
+    let (header, total) = schema(t)?
+    let mut at = list.len(header)
+    if list.len(raw) != total || list.slice(raw, 0, at) != header {
+        return Error("reload: wrong length, format, optimizer or tensor layout")
+    }
+    let end = total - 32
+    let digest = std.sha256.hash(list.slice(raw, 0, end))
+    if list.slice(raw, end, total) != inline.as_list(digest) {
+        return Error("reload: checksum mismatch")
+    }
+    let step = std.codec.take_u64(raw, mut at) ?=> |_| "reload: missing step"
+    if step == 0 {
+        return Error("reload: invalid step")
+    }
+    let mut values: List[List[f32]] = []
+    let mut indices: List[u64] = []
+    for c in t.updates.state {
+        let i = port(t.plan, c.name)?
+        list.push(mut indices, i)
+        let mut data = list.filled(t.plan.inputs[i].input.shape.count, 0.0f32)
+        for j in 0u64 .. list.len(data) {
+            data[j] = std.codec.take_f32(raw, mut at) ?=> |_| "reload: missing data"
+        }
+        list.push(mut values, take data)
+    }
+    while let Some(take data) = list.pop(mut values) {
+        let i = indices[list.len(values)]
+        let slot = t.plan.inputs[i].input.slot
+        t.plan.buffers[slot] = take data
+        t.plan.inputs[i].bound = true
+    }
+    t.completed = step
+    Ok(())
+}
