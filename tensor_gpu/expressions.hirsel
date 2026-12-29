@@ -139,13 +139,15 @@ fn expression(
     inline_nodes: List[bool],
     c: List[V],
     mut reads: List[u64],
+    mut cache_ids: List[u64],
+    mut cache: List[shader.Local],
     mut p: P,
 ) -> V {
     let node = tensor.nodes(g)[index]
     if inline_nodes[index] {
         match node.op {
             tensor.Map(op, x) => {
-                let v = expression(g, x.id, inline_nodes, c, mut reads, mut p)
+                let v = expression(g, x.id, inline_nodes, c, mut reads, mut cache_ids, mut cache, mut p)
                 if op == tensor.Neg {
                     return shader.binary(Xor, v, u(0x80000000, mut p), mut p)
                 }
@@ -159,8 +161,8 @@ fn expression(
                 return bits(shader.unary(code, real(v, mut p), mut p), mut p)
             },
             tensor.Zip(op, x, y) => {
-                let a = expression(g, x.id, inline_nodes, c, mut reads, mut p)
-                let b = expression(g, y.id, inline_nodes, c, mut reads, mut p)
+                let a = expression(g, x.id, inline_nodes, c, mut reads, mut cache_ids, mut cache, mut p)
+                let b = expression(g, y.id, inline_nodes, c, mut reads, mut cache_ids, mut cache, mut p)
                 if op == tensor.Maximum {
                     return choose(wins(a, b, mut p), a, b, mut p)
                 }
@@ -194,5 +196,14 @@ fn expression(
                 | tensor.FoldWindows(..) => {},
         }
     }
-    read_word(buffer(node.storage.id, mut reads, mut p), node.shape, c, mut p)
+    for i in 0u64 .. list.len(cache_ids) {
+        if cache_ids[i] == index {
+            return shader.get(cache[i], mut p)
+        }
+    }
+    let value = read_word(buffer(node.storage.id, mut reads, mut p), node.shape, c, mut p)
+    let local = shader.local(value, mut p)
+    list.push(mut cache_ids, index)
+    list.push(mut cache, local)
+    shader.get(local, mut p)
 }
