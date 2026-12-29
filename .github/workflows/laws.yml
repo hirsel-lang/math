@@ -100,6 +100,7 @@ jobs:
         hirsel.ai/math@1/vec3/cross_is_orthogonal_and_anticommutes
         hirsel.ai/math@1/vec4/normalize_uses_all_four_coordinates
         hirsel.ai/tensor@1/oracle/random_programs_match_fp64_and_central_differences
+        hirsel.ai/tensor@1/tensor/borrowed_output_view_and_refill
         hirsel.ai/tensor@1/tensor/checkpoint_resumes_bitwise_and_refuses_damage
         hirsel.ai/tensor@1/tensor/derivatives_remain_differentiable
         hirsel.ai/tensor@1/tensor/overlapping_views_sum_all_paths
@@ -112,7 +113,7 @@ jobs:
         hirsel.ai/tensor@1/tensor/ten_steps_match_optimizer_and_cnn_traces
         hirsel.ai/tensor@1/tensor/tied_block_matches_gpt2_loss_and_gradients
         hirsel.ai/tensor@1/tensor/views_only_copy_across_stride_breaks
-      floors: '{".": 61, "gpt2 --grant Tasks": 1, "tensor --grant Tasks --grant Fs --fixture vectors=tensor/vectors": 13}'
+      floors: '{".": 61, "gpt2 --grant Tasks": 1, "tensor --grant Tasks --grant Fs --fixture vectors=tensor/vectors": 14}'
 
   consumer:
     runs-on: ubuntu-24.04
