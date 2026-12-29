@@ -105,6 +105,65 @@ fn check_graph(
     Ok(())
 }
 
+/// A plan with few outputs fuses steps and reuses buffers; one that returns every node cannot.
+/// Both must agree to the bit on repeated runs, and the plain one with FP64.
+fn check_plans(
+    mut g: tensor.Graph,
+    loss: tensor.Value,
+    feeds: List[Feed],
+    mut rng: std.rand.Pcg,
+) -> Result[(), String] {
+    let mut few: List[tensor.Value] = [loss, tensor.Value(id: std.rand.below(mut rng, loss.id + 1))]
+    let mut inputs: List[tensor.Value] = []
+    for i in 0u64 .. list.len(tensor.nodes(g)) {
+        if let tensor.Input(_) = tensor.nodes(g)[i].op {
+            list.push(mut inputs, tensor.Value(id: i))
+        }
+    }
+    let ds = tensor.gradients(mut g, loss, inputs)?
+    list.extend(mut few, ds)
+    let n = list.len(tensor.nodes(g))
+    let mut every: List[tensor.Value] = []
+    for i in 0u64 .. n {
+        list.push(mut every, tensor.Value(id: i))
+    }
+    let mut plain = tensor.plan(g, every)?
+    let mut fused = tensor.plan(g, few)?
+    for f in feeds {
+        tensor.feed(mut plain, f.name, f.data)?
+        let _ = tensor.feed(mut fused, f.name, f.data)
+    }
+    tensor.run(mut plain)?
+    let ref = interpret(tensor.nodes(g), feeds, n, 0, 0.0)
+    for i in 0u64 .. n {
+        let got = tensor.output(plain, i)?
+        for j in 0u64 .. list.len(got) {
+            let want = ref[i].values[j]
+            let v = float.widen(got[j])
+            if !(float.abs(v - want) <= 0.00005 * (1.0 + float.abs(want))) {
+                let tag = operation(tensor.nodes(g)[i].op)
+                return Error("plain \(i) \(tag)[\(j)]: \(v) vs \(want)")
+            }
+        }
+    }
+    for round in 0u64 .. 2 {
+        tensor.run(mut fused)?
+        for i in 0u64 .. list.len(few) {
+            let want = tensor.output(plain, few[i].id)?
+            let got = tensor.output(fused, i)?
+            for j in 0u64 .. list.len(want) {
+                if float.to_bits32(got[j]) != float.to_bits32(want[j]) {
+                    let tag = operation(tensor.nodes(g)[few[i].id].op)
+                    return Error(
+                        "fused run \(round) \(few[i].id) \(tag)[\(j)]: \(got[j]) vs \(want[j])",
+                    )
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 @test
 pub fn random_programs_match_fp64_and_central_differences() -> Result[(), String] {
     let mut rng = std.rand.new(94813, 3327)
@@ -126,6 +185,16 @@ pub fn random_programs_match_fp64_and_central_differences() -> Result[(), String
     for program in programs {
         let mut graph = clone(program.graph)
         check_graph(mut graph, program.loss, program.feeds, mut coverage)?
+        let mut again = clone(program.graph)
+        check_plans(mut again, program.loss, program.feeds, mut rng)?
+    }
+    let mut larger: List[cases.Case] = []
+    for i in 0u64 .. 36 {
+        cases.large_chain(mut rng, 1 + i % 5, mut larger)?
+    }
+    for program in larger {
+        let mut graph = clone(program.graph)
+        check_plans(mut graph, program.loss, program.feeds, mut rng)?
     }
     for rank in 0u64 .. 9 {
         if !list.contains(coverage.ranks, rank) {

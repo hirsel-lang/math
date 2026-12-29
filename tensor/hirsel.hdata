@@ -14,6 +14,8 @@ pkg_v1.Package(
         ("views.hirsel", "tensor"),
         ("gradients.hirsel", "tensor"),
         ("plan.hirsel", "tensor"),
+        ("nests.hirsel", "tensor"),
+        ("lanes.hirsel", "tensor"),
         ("kernels.hirsel", "tensor"),
     ],
     dependencies: [

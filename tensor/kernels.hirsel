@@ -1,7 +1,31 @@
-type Walk {
+type Scratch {
+    numbers: List[f32],
+    winners: List[u64],
+    regs: List[List[f32]],
+    at: List[u64],
     pos: List[u64],
-    i: u64,
-    j: u64
+    from: List[u64],
+    held: List[u64],
+    width: List[u64]
+}
+
+const MAX_AXES: u64 = 64
+
+fn scratch(numbers: u64, winners: u64, regs: u64) -> Scratch {
+    let mut out = Scratch(
+        numbers: list.filled(numbers, 0.0f32),
+        winners: list.filled(winners, 0u64),
+        regs: [],
+        at: list.filled(MAX_TERMS + 4, 0u64),
+        pos: list.filled(MAX_AXES, 0u64),
+        from: list.filled(MAX_TERMS + 4, 0u64),
+        held: list.filled(MAX_TERMS + 4, 0u64),
+        width: list.filled(MAX_TERMS + 4, 0u64),
+    )
+    for _ in 0u64 .. regs {
+        list.push(mut out.regs, list.filled(BLOCK, 0.0f32))
+    }
+    take out
 }
 
 fn contiguous(s: Shape) -> bool {
@@ -19,349 +43,6 @@ fn contiguous(s: Shape) -> bool {
     true
 }
 
-fn dense_strides(dims: List[u64], strides: List[u64]) -> bool {
-    let mut want = 1u64
-    let mut i = list.len(dims)
-    while i != 0 {
-        i -= 1
-        if dims[i] > 1 {
-            if strides[i] != want {
-                return false
-            }
-            want *= dims[i]
-        }
-    }
-    true
-}
-
-fn start_at(dims: List[u64], i: u64, j: u64) -> Walk {
-    Walk(pos: list.filled(list.len(dims), 0u64), i: i, j: j)
-}
-
-fn advance(mut w: Walk, dims: List[u64], a: List[u64], b: List[u64]) {
-    let mut k = list.len(dims)
-    while k != 0 {
-        k -= 1
-        if w.pos[k] + 1 < dims[k] {
-            w.pos[k] += 1
-            w.i += a[k]
-            w.j += b[k]
-            return
-        }
-        w.i -= w.pos[k] * a[k]
-        w.j -= w.pos[k] * b[k]
-        w.pos[k] = 0
-    }
-}
-
-fn copy_to(mut out: List[f32], at: u64, strides: List[u64], s: Shape, data: List[f32]) {
-    if s.count == 0 {
-        return
-    }
-    if contiguous(s) && dense_strides(s.dims, strides) {
-        list.copy_from_slice(mut out, at, list.slice(data, s.offset, s.offset + s.count))
-        return
-    }
-    let mut w = start_at(s.dims, s.offset, at)
-    for _ in 0u64 .. s.count {
-        out[w.j] = data[w.i]
-        advance(mut w, s.dims, s.strides, strides)
-    }
-}
-
-fn map_contiguous(mut out: List[f32], op: Unary, s: Shape, data: List[f32]) {
-    match op {
-        Neg => for k in 0u64 .. s.count {
-            out[k] = -data[s.offset + k]
-        },
-        Sqrt => for k in 0u64 .. s.count {
-            out[k] = float.sqrt(data[s.offset + k])
-        },
-        Exp => for k in 0u64 .. s.count {
-            out[k] = math.elementary_f32.exp(data[s.offset + k])
-        },
-        Ln => for k in 0u64 .. s.count {
-            out[k] = math.elementary_f32.ln(data[s.offset + k])
-        },
-        Tanh => for k in 0u64 .. s.count {
-            out[k] = math.elementary_f32.tanh(data[s.offset + k])
-        },
-    }
-}
-
-fn apply_unary(mut out: List[f32], op: Unary, s: Shape, data: List[f32]) {
-    if contiguous(s) {
-        map_contiguous(mut out, op, s, data)
-        return
-    }
-    let mut w = start_at(s.dims, s.offset, 0)
-    for k in 0u64 .. s.count {
-        let v = data[w.i]
-        out[k] = match op {
-            Neg => -v,
-            Sqrt => float.sqrt(v),
-            Exp => math.elementary_f32.exp(v),
-            Ln => math.elementary_f32.ln(v),
-            Tanh => math.elementary_f32.tanh(v),
-        }
-        advance(mut w, s.dims, s.strides, s.strides)
-    }
-}
-
-fn wins(u: f32, v: f32) -> bool {
-    !float.eq(u, u) || u >= v
-}
-
-fn binary_contiguous(
-    mut out: List[f32],
-    op: Binary,
-    s: Shape,
-    a: Shape,
-    x: List[f32],
-    b: Shape,
-    y: List[f32],
-) {
-    let a_scalar = a.count == 1
-    let b_scalar = b.count == 1
-    if a_scalar {
-        let u = x[a.offset]
-        match op {
-            Add => for k in 0u64 .. s.count {
-                out[k] = u + y[b.offset + k]
-            },
-            Sub => for k in 0u64 .. s.count {
-                out[k] = u - y[b.offset + k]
-            },
-            Mul => for k in 0u64 .. s.count {
-                out[k] = u * y[b.offset + k]
-            },
-            Div => for k in 0u64 .. s.count {
-                out[k] = u / y[b.offset + k]
-            },
-            Maximum => for k in 0u64 .. s.count {
-                out[k] = if wins(u, y[b.offset + k]) {
-                    u
-                } else {
-                    y[b.offset + k]
-                }
-            },
-            LeftWins => for k in 0u64 .. s.count {
-                out[k] = if wins(u, y[b.offset + k]) {
-                    1.0f32
-                } else {
-                    0.0f32
-                }
-            },
-        }
-        return
-    }
-    if b_scalar {
-        let v = y[b.offset]
-        match op {
-            Add => for k in 0u64 .. s.count {
-                out[k] = x[a.offset + k] + v
-            },
-            Sub => for k in 0u64 .. s.count {
-                out[k] = x[a.offset + k] - v
-            },
-            Mul => for k in 0u64 .. s.count {
-                out[k] = x[a.offset + k] * v
-            },
-            Div => for k in 0u64 .. s.count {
-                out[k] = x[a.offset + k] / v
-            },
-            Maximum => for k in 0u64 .. s.count {
-                out[k] = if wins(x[a.offset + k], v) {
-                    x[a.offset + k]
-                } else {
-                    v
-                }
-            },
-            LeftWins => for k in 0u64 .. s.count {
-                out[k] = if wins(x[a.offset + k], v) {
-                    1.0f32
-                } else {
-                    0.0f32
-                }
-            },
-        }
-        return
-    }
-    match op {
-        Add => for k in 0u64 .. s.count {
-            out[k] = x[a.offset + k] + y[b.offset + k]
-        },
-        Sub => for k in 0u64 .. s.count {
-            out[k] = x[a.offset + k] - y[b.offset + k]
-        },
-        Mul => for k in 0u64 .. s.count {
-            out[k] = x[a.offset + k] * y[b.offset + k]
-        },
-        Div => for k in 0u64 .. s.count {
-            out[k] = x[a.offset + k] / y[b.offset + k]
-        },
-        Maximum => for k in 0u64 .. s.count {
-            out[k] = if wins(x[a.offset + k], y[b.offset + k]) {
-                x[a.offset + k]
-            } else {
-                y[b.offset + k]
-            }
-        },
-        LeftWins => for k in 0u64 .. s.count {
-            out[k] = if wins(x[a.offset + k], y[b.offset + k]) {
-                1.0f32
-            } else {
-                0.0f32
-            }
-        },
-    }
-}
-
-fn row_offset(source: Shape, out: Shape, rank: u64, row: u64) -> u64 {
-    let shift = rank - list.len(source.dims)
-    let mut rem = row
-    let mut at = source.offset
-    let mut axis = rank - 1
-    while axis != 0 {
-        axis -= 1
-        let coord = rem % out.dims[axis]
-        rem /= out.dims[axis]
-        if axis >= shift && source.dims[axis - shift] > 1 {
-            at += coord * source.strides[axis - shift]
-        }
-    }
-    at
-}
-
-fn binary_rows(
-    mut out: List[f32],
-    op: Binary,
-    s: Shape,
-    a: Shape,
-    x: List[f32],
-    b: Shape,
-    y: List[f32],
-) -> bool {
-    let rank = list.len(s.dims)
-    if rank == 0 || s.count == 0 {
-        return false
-    }
-    let inner = s.dims[rank - 1]
-    if inner == 0 {
-        return false
-    }
-    let astride = if list.len(a.dims) == 0 || a.dims[list.len(a.dims) - 1] == 1 {
-        0u64
-    } else {
-        a.strides[list.len(a.strides) - 1]
-    }
-    let bstride = if list.len(b.dims) == 0 || b.dims[list.len(b.dims) - 1] == 1 {
-        0u64
-    } else {
-        b.strides[list.len(b.strides) - 1]
-    }
-    let rows = s.count / inner
-    match op {
-        Add => for row in 0u64 .. rows {
-            let ai = row_offset(a, s, rank, row)
-            let bi = row_offset(b, s, rank, row)
-            for j in 0u64 .. inner {
-                out[row * inner + j] = x[ai + j * astride] + y[bi + j * bstride]
-            }
-        },
-        Sub => for row in 0u64 .. rows {
-            let ai = row_offset(a, s, rank, row)
-            let bi = row_offset(b, s, rank, row)
-            for j in 0u64 .. inner {
-                out[row * inner + j] = x[ai + j * astride] - y[bi + j * bstride]
-            }
-        },
-        Mul => for row in 0u64 .. rows {
-            let ai = row_offset(a, s, rank, row)
-            let bi = row_offset(b, s, rank, row)
-            for j in 0u64 .. inner {
-                out[row * inner + j] = x[ai + j * astride] * y[bi + j * bstride]
-            }
-        },
-        Div => for row in 0u64 .. rows {
-            let ai = row_offset(a, s, rank, row)
-            let bi = row_offset(b, s, rank, row)
-            for j in 0u64 .. inner {
-                out[row * inner + j] = x[ai + j * astride] / y[bi + j * bstride]
-            }
-        },
-        Maximum => for row in 0u64 .. rows {
-            let ai = row_offset(a, s, rank, row)
-            let bi = row_offset(b, s, rank, row)
-            for j in 0u64 .. inner {
-                let u = x[ai + j * astride]
-                let v = y[bi + j * bstride]
-                out[row * inner + j] = if wins(u, v) {
-                    u
-                } else {
-                    v
-                }
-            }
-        },
-        LeftWins => for row in 0u64 .. rows {
-            let ai = row_offset(a, s, rank, row)
-            let bi = row_offset(b, s, rank, row)
-            for j in 0u64 .. inner {
-                out[row * inner + j] = if wins(x[ai + j * astride], y[bi + j * bstride]) {
-                    1.0f32
-                } else {
-                    0.0f32
-                }
-            }
-        },
-    }
-    true
-}
-
-fn apply_binary(
-    mut out: List[f32],
-    op: Binary,
-    s: Shape,
-    a: Shape,
-    x: List[f32],
-    b: Shape,
-    y: List[f32],
-    sa: List[u64],
-    sb: List[u64],
-) {
-    if (a.count == 1 && contiguous(b))
-        || (b.count == 1 && contiguous(a))
-        || (a.dims == s.dims && b.dims == s.dims && contiguous(a) && contiguous(b)) {
-        binary_contiguous(mut out, op, s, a, x, b, y)
-        return
-    }
-    if binary_rows(mut out, op, s, a, x, b, y) {
-        return
-    }
-    let mut w = start_at(s.dims, a.offset, b.offset)
-    for k in 0u64 .. s.count {
-        let u = x[w.i]
-        let v = y[w.j]
-        out[k] = match op {
-            Add => u + v,
-            Sub => u - v,
-            Mul => u * v,
-            Div => u / v,
-            Maximum => if wins(u, v) {
-                u
-            } else {
-                v
-            },
-            LeftWins => if wins(u, v) {
-                1.0f32
-            } else {
-                0.0f32
-            },
-        }
-        advance(mut w, s.dims, sa, sb)
-    }
-}
-
 fn groups(s: Shape, axes: List[u64]) -> Shape {
     let dims = reduced(s.dims, axes, true)
     let mut layout = dense(dims, option.unwrap(count_of(dims)))
@@ -371,285 +52,427 @@ fn groups(s: Shape, axes: List[u64]) -> Shape {
     take layout
 }
 
-fn suffix_inner(s: Shape, axes: List[u64]) -> Option[u64] {
-    let rank = list.len(s.dims)
-    if list.len(axes) > rank {
-        return None
+fn run_kernel(k: Kernel, own: u64, buffers: List[List[f32]], mut out: List[f32], mut s: Scratch) {
+    let n = list.len(k.loads)
+    for i in 0u64 .. n {
+        s.at[i] = k.loads[i].at
+        s.held[i] = NONE
     }
-    let cut = rank - list.len(axes)
-    let mut inner = 1u64
-    for axis in axes {
-        if axis < cut {
-            return None
+    s.at[n] = k.out.at
+    let axes = list.len(k.outer)
+    list.fill_slice(mut s.pos, 0, axes, 0u64)
+    loop {
+        let mut r = 0u64
+        while r < k.rows {
+            let rows = std.order.min(k.high, k.rows - r)
+            let mut c = 0u64
+            while c < k.cols {
+                let cols = std.order.min(k.wide, k.cols - c)
+                run_tile(k, own, buffers, mut out, mut s, r, c, rows, cols)
+                c += k.wide
+            }
+            r += k.high
         }
-        inner *= s.dims[axis]
+        let mut x = axes
+        loop {
+            if x == 0 {
+                return
+            }
+            x -= 1
+            if s.pos[x] + 1 < k.outer[x] {
+                s.pos[x] += 1
+                for i in 0u64 .. n {
+                    s.at[i] += k.loads[i].outer[x]
+                }
+                s.at[n] += k.out.outer[x]
+                break
+            }
+            for i in 0u64 .. n {
+                s.at[i] -= s.pos[x] * k.loads[i].outer[x]
+            }
+            s.at[n] -= s.pos[x] * k.out.outer[x]
+            s.pos[x] = 0
+        }
     }
-    Some(inner)
 }
 
-fn sums_suffix(mut out: List[f32], s: Shape, data: List[f32], axes: List[u64], mean: bool) -> bool {
-    let Some(inner) = suffix_inner(s, axes) else {
-        return false
+// Brings a tile of an operand into its register unless it can be read where it lies.
+fn fetch(
+    k: Kernel,
+    i: u64,
+    own: u64,
+    buffers: List[List[f32]],
+    out: List[f32],
+    mut s: Scratch,
+    at: u64,
+    rows: u64,
+    cols: u64,
+) {
+    let p = k.loads[i]
+    if p.col == 1
+        && p.slot != own
+        && (rows == 1 || p.row == cols)
+        && at + rounded(rows * cols) <= list.len(buffers[p.slot]) {
+        s.from[i] = at
+        return
     }
-    if !contiguous(s) {
-        return false
+    s.from[i] = NONE
+    if p.still && s.held[i] == at && s.width[i] == cols {
+        return
     }
-    if inner == 0 {
-        list.fill_slice(mut out, 0, list.len(out), 0.0f32)
-        return true
+    s.held[i] = at
+    s.width[i] = cols
+    let mut reg = list.set(mut s.regs, p.reg, [])
+    let x = if p.slot == own {
+        out
+    } else {
+        buffers[p.slot]
     }
-    let groups = s.count / inner
-    for g in 0u64 .. groups {
-        let mut v = 0.0f32
-        let base = s.offset + g * inner
-        for k in 0u64 .. inner {
-            v = v + data[base + k]
-        }
-        out[g] = if mean {
-            v / float.from_int(inner)
-        } else {
-            v
-        }
-    }
-    true
+    let to = Region(at: 0, row: cols, col: 1)
+    move_region(mut reg, to, x, Region(at: at, row: p.row, col: p.col), rows, cols)
+    s.regs[p.reg] = take reg
 }
 
-fn maxima_suffix(
+fn compute(
+    k: Kernel,
+    act: Act,
+    buffers: List[List[f32]],
+    s: Scratch,
     mut out: List[f32],
-    s: Shape,
-    data: List[f32],
-    axes: List[u64],
-    mask: bool,
-) -> bool {
-    let Some(inner) = suffix_inner(s, axes) else {
-        return false
+    to: u64,
+    n: u64,
+) {
+    let m = rounded(n)
+    match act {
+        Fetch(_) => {},
+        Alone(op, a, _) => {
+            let x = match a {
+                Held(r) => list.slice(s.regs[r], 0, m),
+                From(i) => if s.from[i] == NONE {
+                    list.slice(s.regs[k.loads[i].reg], 0, m)
+                } else {
+                    list.slice(buffers[k.loads[i].slot], s.from[i], s.from[i] + m)
+                },
+            }
+            transform(mut out, to, op, x, n)
+        },
+        Both(op, a, b, _) => {
+            let x = match a {
+                Held(r) => list.slice(s.regs[r], 0, m),
+                From(i) => if s.from[i] == NONE {
+                    list.slice(s.regs[k.loads[i].reg], 0, m)
+                } else {
+                    list.slice(buffers[k.loads[i].slot], s.from[i], s.from[i] + m)
+                },
+            }
+            let y = match b {
+                Held(r) => list.slice(s.regs[r], 0, m),
+                From(i) => if s.from[i] == NONE {
+                    list.slice(s.regs[k.loads[i].reg], 0, m)
+                } else {
+                    list.slice(buffers[k.loads[i].slot], s.from[i], s.from[i] + m)
+                },
+            }
+            combine(mut out, to, op, x, y, n)
+        },
     }
-    if !contiguous(s) || inner == 0 {
-        return false
+}
+
+fn run_tile(
+    k: Kernel,
+    own: u64,
+    buffers: List[List[f32]],
+    mut out: List[f32],
+    mut s: Scratch,
+    r: u64,
+    c: u64,
+    rows: u64,
+    cols: u64,
+) {
+    let n = rows * cols
+    let to = s.at[list.len(k.loads)] + r * k.out.row + c * k.out.col
+    let whole = k.sink == Store
+        && k.out.col == 1
+        && (rows == 1 || k.out.row == cols)
+        && (n % GROUP == 0 || (k.tight && own == NONE && to + rounded(n) <= list.len(out)))
+    let count = list.len(k.acts)
+    for i in 0u64 .. count {
+        let act = k.acts[i]
+        match act {
+            Fetch(q) => {
+                let p = k.loads[q]
+                let at = s.at[q] + r * p.row + c * p.col
+                fetch(k, q, own, buffers, out, mut s, at, rows, cols)
+            },
+            Alone(_, _, reg) | Both(_, _, _, reg) => {
+                if whole && i + 1 == count {
+                    compute(k, act, buffers, s, mut out, to, n)
+                    return
+                }
+                let mut target = list.set(mut s.regs, reg, [])
+                compute(k, act, buffers, s, mut target, 0, n)
+                s.regs[reg] = take target
+            },
+        }
     }
-    if mask {
-        list.fill_slice(mut out, 0, s.count, 0.0f32)
+    let mut from = Region(at: 0, row: cols, col: 1)
+    let mut reg = NONE
+    let mut slot = NONE
+    match k.last {
+        Held(r) => {
+            reg = r
+        },
+        From(q) => {
+            let p = k.loads[q]
+            reg = p.reg
+            if count == 0 {
+                slot = p.slot
+                from = Region(at: s.at[q] + r * p.row + c * p.col, row: p.row, col: p.col)
+            }
+        },
     }
-    let groups = s.count / inner
-    for g in 0u64 .. groups {
-        let base = s.offset + g * inner
-        let mut winner = base
-        let mut prev = data[base]
-        for k in 1u64 .. inner {
-            let v = data[base + k]
-            if float.eq(prev, prev) && (!float.eq(v, v) || v > prev) {
-                prev = v
-                winner = base + k
+    let mark = if k.sink == Marks {
+        s.at[1] + r * k.loads[1].row + c * k.loads[1].col
+    } else {
+        NONE
+    }
+    if slot != NONE {
+        finish(k, buffers[slot], from, mut out, to, mut s.numbers, mut s.winners, mark, rows, cols)
+    } else {
+        finish(k, s.regs[reg], from, mut out, to, mut s.numbers, mut s.winners, mark, rows, cols)
+    }
+}
+
+fn finish(
+    k: Kernel,
+    x: List[f32],
+    from: Region,
+    mut out: List[f32],
+    to: u64,
+    mut numbers: List[f32],
+    mut winners: List[u64],
+    mark: u64,
+    rows: u64,
+    cols: u64,
+) {
+    let (apart, sums) = if k.across {
+        (k.out.col, Region(at: from.at, row: from.col, col: from.row))
+    } else {
+        (k.out.row, from)
+    }
+    let (groups, each) = if k.across {
+        (cols, rows)
+    } else {
+        (rows, cols)
+    }
+    match k.sink {
+        Store => {
+            let d = Region(at: to, row: k.out.row, col: k.out.col)
+            move_region(mut out, d, x, from, rows, cols)
+        },
+        Total => sum_region(mut out, to, apart, x, sums, groups, each),
+        Greatest => max_region(mut out, to, apart, x, sums, groups, each),
+        Marks => {
+            let p = k.loads[1]
+            for i in 0u64 .. rows {
+                for j in 0u64 .. cols {
+                    let g = to + i * k.out.row + j * k.out.col
+                    let v = x[from.at + i * from.row + j * from.col]
+                    let prev = numbers[g]
+                    if winners[g] == NONE
+                        || (float.eq(prev, prev) && (!float.eq(v, v) || v > prev)) {
+                        numbers[g] = v
+                        winners[g] = mark + i * p.row + j * p.col
+                    }
+                }
+            }
+        },
+    }
+}
+
+// Repeats the border of each padded image outwards.
+fn repeat_edges(mut out: List[f32], images: u64, w: Window) {
+    let width = w.width + 2 * w.padding
+    let height = w.height + 2 * w.padding
+    for i in 0u64 .. images {
+        let base = i * width * height
+        for y in w.padding .. w.padding + w.height {
+            let row = base + y * width
+            let first = out[row + w.padding]
+            let last = out[row + w.padding + w.width - 1]
+            list.fill_slice(mut out, row, w.padding, first)
+            list.fill_slice(mut out, row + w.padding + w.width, w.padding, last)
+        }
+        let first = base + w.padding * width
+        let end = first + w.height * width
+        for y in 0u64 .. w.padding {
+            list.copy_within(mut out, first, base + y * width, width)
+            list.copy_within(mut out, end - width, end + y * width, width)
+        }
+    }
+}
+
+// Adds every patch into its image in patch order. Lanes outside the image are dropped, or
+// clamped to its border.
+fn fold(mut out: List[f32], s: Path, data: List[f32], dims: List[u64], w: Window) {
+    let pad = w.padding
+    let a: View[List[u64]] = s.outer
+    let clamp = w.replicate && pad != 0
+    for n in 0u64 .. dims[0] {
+        for r in 0u64 .. dims[1] {
+            for t in 0u64 .. dims[2] {
+                let top = r * w.stride
+                let left = t * w.stride
+                let y0 = std.order.max(top, pad) - top
+                let y1 = std.order.min(w.kh, w.height + pad - std.order.min(top, w.height + pad))
+                let x0 = std.order.max(left, pad) - left
+                let x1 = std.order.min(w.kw, w.width + pad - std.order.min(left, w.width + pad))
+                for channel in 0u64 .. dims[3] {
+                    let image = (n * dims[3] + channel) * w.height * w.width
+                    let patch = s.at + n * a[0] + r * a[1] + t * a[2] + channel * a[3]
+                    if clamp {
+                        for dy in 0u64 .. w.kh {
+                            let y = std.order.min(std.order.max(top + dy, pad) - pad, w.height - 1)
+                            for dx in 0u64 .. w.kw {
+                                let col = std.order.max(left + dx, pad) - pad
+                                let x = std.order.min(col, w.width - 1)
+                                out[image + y * w.width + x] += data[patch + dy * a[4] + dx * a[5]]
+                            }
+                        }
+                        continue
+                    }
+                    if y0 >= y1 || x0 >= x1 {
+                        continue
+                    }
+                    let d = Region(
+                        at: image + (top + y0 - pad) * w.width + left + x0 - pad,
+                        row: w.width,
+                        col: 1,
+                    )
+                    let from = Region(at: patch + y0 * a[4] + x0 * a[5], row: a[4], col: a[5])
+                    add_region(mut out, d, data, from, y1 - y0, x1 - x0)
+                }
             }
         }
-        if mask {
-            out[winner - s.offset] = 1.0f32
-        } else {
-            out[g] = prev
-        }
-    }
-    true
-}
-
-fn maxima(
-    mut out: List[f32],
-    s: Shape,
-    data: List[f32],
-    axes: List[u64],
-    mask: bool,
-    group: Shape,
-    mut scratch: Scratch,
-) {
-    if maxima_suffix(mut out, s, data, axes, mask) {
-        return
-    }
-    list.fill_slice(mut scratch.winners, 0, group.count, s.count)
-    let mut w = start_at(s.dims, s.offset, 0)
-    for k in 0u64 .. s.count {
-        let v = data[w.i]
-        let prev = scratch.numbers[w.j]
-        if scratch.winners[w.j] == s.count
-            || (float.eq(prev, prev) && (!float.eq(v, v) || v > prev)) {
-            scratch.numbers[w.j] = v
-            scratch.winners[w.j] = k
-        }
-        advance(mut w, s.dims, s.strides, group.strides)
-    }
-    if mask {
-        list.fill_slice(mut out, 0, s.count, 0.0f32)
-        for k in list.slice(scratch.winners, 0, group.count) {
-            out[k] = 1.0f32
-        }
-    } else {
-        list.copy_from_slice(mut out, 0, list.slice(scratch.numbers, 0, group.count))
     }
 }
 
-fn sums(mut out: List[f32], s: Shape, data: List[f32], axes: List[u64], mean: bool, group: Shape) {
-    if sums_suffix(mut out, s, data, axes, mean) {
-        return
-    }
-    list.fill_slice(mut out, 0, group.count, 0.0f32)
-    let mut w = start_at(s.dims, s.offset, 0)
-    for _ in 0u64 .. s.count {
-        out[w.j] += data[w.i]
-        advance(mut w, s.dims, s.strides, group.strides)
-    }
-    if mean {
-        let size = divisor(s.dims, axes)
-        for k in 0u64 .. group.count {
-            out[k] /= size
+// Moves or adds one slice per index along an axis; `x` steps by the index when gathering and
+// `out` steps by it when adding.
+fn take_slices(mut out: List[f32], x: List[f32], q: Slices, mut s: Scratch) {
+    let axes = list.len(q.outer)
+    list.fill_slice(mut s.pos, 0, axes, 0u64)
+    let mut at = q.x.at
+    let mut to = 0u64
+    loop {
+        for i in 0u64 .. list.len(q.ids) {
+            if q.add {
+                let d = Region(at: to + q.ids[i] * q.out.row, row: 0, col: q.out.col)
+                let from = Region(at: at + i * q.x.row, row: 0, col: q.x.col)
+                add_region(mut out, d, x, from, 1, q.cols)
+            } else {
+                let d = Region(at: to + i * q.out.row, row: 0, col: q.out.col)
+                let from = Region(at: at + q.ids[i] * q.x.row, row: 0, col: q.x.col)
+                move_region(mut out, d, x, from, 1, q.cols)
+            }
+        }
+        let mut a = axes
+        loop {
+            if a == 0 {
+                return
+            }
+            a -= 1
+            if s.pos[a] + 1 < q.outer[a] {
+                s.pos[a] += 1
+                at += q.x.outer[a]
+                to += q.out.outer[a]
+                break
+            }
+            at -= s.pos[a] * q.x.outer[a]
+            to -= s.pos[a] * q.out.outer[a]
+            s.pos[a] = 0
         }
     }
 }
 
-fn product(
+fn multiply(
     mut out: List[f32],
     mut panels: List[f32],
-    s: Shape,
-    a: Shape,
+    q: Product,
     x: List[f32],
-    b: Shape,
     y: List[f32],
-    sa: List[u64],
-    sb: List[u64],
-    batch: List[u64],
+    mut pos: List[u64],
 ) {
-    list.fill_slice(mut out, 0, s.count, 0.0f32)
-    let r = list.len(s.dims)
-    let m = s.dims[r - 2]
-    let n = s.dims[r - 1]
-    let k = a.dims[list.len(a.dims) - 1]
-    if s.count == 0 || k == 0 {
-        return
-    }
-    let mut shared_right = true
-    for axis in 0u64 .. r - 2 {
-        if sb[axis] != 0 {
-            shared_right = false
-        }
-    }
-    if shared_right {
-        math.dense_f32.pack_panels(mut panels, 0, y, b.offset, sb[r - 2], sb[r - 1], k, n)
-    }
-    let mut w = start_at(batch, a.offset, b.offset)
-    for i in 0u64 .. s.count / (m * n) {
-        if !shared_right {
-            math.dense_f32.pack_panels(mut panels, 0, y, w.j, sb[r - 2], sb[r - 1], k, n)
+    let axes = list.len(q.batch)
+    list.fill_slice(mut pos, 0, axes, 0u64)
+    let mut a = q.a.at
+    let mut b = q.b.at
+    let mut packed = NONE
+    let mut to = 0u64
+    loop {
+        if packed != b {
+            math.dense_f32.pack_panels(mut panels, 0, y, b, q.b.row, q.b.col, q.k, q.n)
+            packed = b
         }
         math.dense_f32.accumulate_panels(
             mut out,
-            i * m * n,
+            to,
             x,
-            w.i,
-            sa[r - 2],
-            sa[r - 1],
+            a,
+            q.a.row,
+            q.a.col,
             panels,
             0,
-            m,
-            n,
-            k,
+            q.m,
+            q.n,
+            q.k,
         )
-        advance(mut w, batch, sa, sb)
+        to += q.m * q.n
+        let mut i = axes
+        loop {
+            if i == 0 {
+                return
+            }
+            i -= 1
+            if pos[i] + 1 < q.batch[i] {
+                pos[i] += 1
+                a += q.a.outer[i]
+                b += q.b.outer[i]
+                break
+            }
+            a -= pos[i] * q.a.outer[i]
+            b -= pos[i] * q.b.outer[i]
+            pos[i] = 0
+        }
     }
 }
 
-fn execute(step: Step, buffers: List[List[f32]], mut out: List[f32], mut scratch: Scratch) {
-    let s: View[Shape] = step.out.shape
-    let a = step.args[0].shape
-    let x = buffers[step.args[0].slot]
-    match step.op {
-        Input(_)
-            | Constant(_)
-            | Reshape(_)
-            | Expand(_)
-            | Permute(_, _)
-            | Slice(_, _, _, _, _) => fail("non-compute node in plan"),
-        Copy(_) => {
-            let target = dense(a.dims, a.count)
-            copy_to(mut out, 0, target.strides, a, x)
+fn execute(step: Step, buffers: List[List[f32]], mut out: List[f32], mut s: Scratch) {
+    if let Some(v) = step.start {
+        list.fill_slice(mut out, 0, step.count, v)
+    }
+    match step.work {
+        Nests(kernels) => for k in kernels {
+            run_kernel(k, step.own, buffers, mut out, mut s)
         },
-        Windows(_, spec) => move_windows(mut out, a, x, s.dims, spec, false),
-        FoldWindows(_, spec) => move_windows(mut out, a, x, a.dims, spec, true),
-        Map(kind, _) => apply_unary(mut out, kind, a, x),
-        Zip(
-            kind,
-            _,
-            _,
-        ) => apply_binary(
-            mut out,
-            kind,
-            s,
-            a,
-            x,
-            step.args[1].shape,
-            buffers[step.args[1].slot],
-            step.aligned_a,
-            step.aligned_b,
-        ),
-        Reduce(kind, _, axes, _) => {
-            if kind == Max {
-                maxima(mut out, a, x, axes, false, step.group, mut scratch)
-            } else {
-                sums(mut out, a, x, axes, kind == Mean, step.group)
+        FirstOf(k, count) => {
+            list.fill_slice(mut s.winners, 0, count, NONE)
+            run_kernel(k, NONE, buffers, mut out, mut s)
+            for i in 0u64 .. count {
+                out[s.winners[i]] = 1.0f32
             }
         },
-        FirstMax(_, axes) => maxima(mut out, a, x, axes, true, step.group, mut scratch),
-        Matmul(
-            _,
-            _,
-        ) => product(
-            mut out,
-            mut scratch.numbers,
-            s,
-            a,
-            x,
-            step.args[1].shape,
-            buffers[step.args[1].slot],
-            step.aligned_a,
-            step.aligned_b,
-            step.batch,
-        ),
-        Concat(_, _, axis) => {
-            copy_to(mut out, 0, s.strides, a, x)
-            let other = step.args[1]
-            copy_to(
-                mut out,
-                a.dims[axis] * s.strides[axis],
-                s.strides,
-                other.shape,
-                buffers[other.slot],
-            )
-        },
-        Gather(_, axis, ids) => {
-            let mut strides = clone(a.strides)
-            strides[axis] = 0
-            let mut w = start_at(s.dims, a.offset, 0)
-            for k in 0u64 .. s.count {
-                out[k] = x[w.i + ids[w.pos[axis]] * a.strides[axis]]
-                advance(mut w, s.dims, strides, s.strides)
-            }
-        },
-        IndexAdd(_, axis, ids) => {
-            list.fill_slice(mut out, 0, s.count, 0.0f32)
-            let mut strides = clone(s.strides)
-            strides[axis] = 0
-            let mut w = start_at(a.dims, a.offset, 0)
-            for _ in 0u64 .. a.count {
-                let j = w.j + ids[w.pos[axis]] * s.strides[axis]
-                out[j] += x[w.i]
-                advance(mut w, a.dims, a.strides, strides)
-            }
-        },
-        Scatter(_, axis, lo, _, stride) => {
-            list.fill_slice(mut out, 0, s.count, 0.0f32)
-            if a.count != 0 {
-                let mut strides = clone(s.strides)
-                if a.dims[axis] > 1 {
-                    strides[axis] *= stride
-                }
-                copy_to(mut out, lo * s.strides[axis], strides, a, x)
-            }
-        },
+        Fold(p, dims, w) => fold(mut out, p, buffers[p.slot], dims, w),
+        Take(q) => take_slices(mut out, buffers[q.x.slot], q, mut s),
+        Multiply(
+            q,
+        ) => multiply(mut out, mut s.numbers, q, buffers[q.a.slot], buffers[q.b.slot], mut s.pos),
+    }
+    if let Some(w) = step.edges {
+        let image = (w.width + 2 * w.padding) * (w.height + 2 * w.padding)
+        repeat_edges(mut out, step.count / image, w)
+    }
+    if let Some(by) = step.divide {
+        divide(mut out, step.count, by)
     }
 }

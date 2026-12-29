@@ -288,25 +288,22 @@ pub fn observation(t: Training, i: u64) -> Result[List[f32], String] {
     output(t.plan, i)
 }
 
-fn current(t: Training, name: String) -> Result[u64, String] {
-    let i = port(t.plan, name)?
-    let q = t.plan.inputs[i]
-    let Some(slot) = q.next else {
+fn current(t: Training, name: String) -> Result[View[List[f32]] in t, String] {
+    let q = t.plan.inputs[port(t.plan, name)?]
+    let Some(next) = q.next else {
         return Error("training: expected carried input")
     }
     if !q.bound {
         return Error("training: missing initial value")
     }
-    Ok(
-        if t.plan.ran && !q.fresh {
-            slot
-        } else {
-            q.input.slot
-        },
-    )
+    let slot = if t.plan.ran && !q.fresh {
+        next
+    } else {
+        q.input.slot
+    }
+    Ok(list.slice(t.plan.buffers[slot], 0, q.input.stored))
 }
 
 pub fn state(t: Training, name: String) -> Result[List[f32], String] {
-    let slot = current(t, name)?
-    Ok(clone(t.plan.buffers[slot]))
+    Ok(clone(current(t, name)?))
 }

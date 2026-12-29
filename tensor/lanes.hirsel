@@ -1,0 +1,442 @@
+//! The inner loops. `combine` and `transform` work in whole groups of 32 lanes: they round
+//! the count up, so operands and results need that room and lanes past the count are junk.
+
+const GROUP: u64 = 32
+
+fn rounded(n: u64) -> u64 {
+    (n + GROUP - 1) / GROUP * GROUP
+}
+
+fn combine(mut out: List[f32], to: u64, op: Binary, x: List[f32], y: List[f32], n: u64) {
+    let groups = (n + GROUP - 1) / GROUP
+    match op {
+        Add => for q in 0u64 .. groups {
+            let i = q * 32
+            let a: Simd[f32, 8] = list.lanes(x, i)
+            let b: Simd[f32, 8] = list.lanes(x, i + 8)
+            let c: Simd[f32, 8] = list.lanes(x, i + 16)
+            let d: Simd[f32, 8] = list.lanes(x, i + 24)
+            list.set_lanes(mut out, to + i, simd.add(a, list.lanes(y, i)))
+            list.set_lanes(mut out, to + i + 8, simd.add(b, list.lanes(y, i + 8)))
+            list.set_lanes(mut out, to + i + 16, simd.add(c, list.lanes(y, i + 16)))
+            list.set_lanes(mut out, to + i + 24, simd.add(d, list.lanes(y, i + 24)))
+        },
+        Sub => for q in 0u64 .. groups {
+            let i = q * 32
+            let a: Simd[f32, 8] = list.lanes(x, i)
+            let b: Simd[f32, 8] = list.lanes(x, i + 8)
+            let c: Simd[f32, 8] = list.lanes(x, i + 16)
+            let d: Simd[f32, 8] = list.lanes(x, i + 24)
+            list.set_lanes(mut out, to + i, simd.sub(a, list.lanes(y, i)))
+            list.set_lanes(mut out, to + i + 8, simd.sub(b, list.lanes(y, i + 8)))
+            list.set_lanes(mut out, to + i + 16, simd.sub(c, list.lanes(y, i + 16)))
+            list.set_lanes(mut out, to + i + 24, simd.sub(d, list.lanes(y, i + 24)))
+        },
+        Mul => for q in 0u64 .. groups {
+            let i = q * 32
+            let a: Simd[f32, 8] = list.lanes(x, i)
+            let b: Simd[f32, 8] = list.lanes(x, i + 8)
+            let c: Simd[f32, 8] = list.lanes(x, i + 16)
+            let d: Simd[f32, 8] = list.lanes(x, i + 24)
+            list.set_lanes(mut out, to + i, simd.mul(a, list.lanes(y, i)))
+            list.set_lanes(mut out, to + i + 8, simd.mul(b, list.lanes(y, i + 8)))
+            list.set_lanes(mut out, to + i + 16, simd.mul(c, list.lanes(y, i + 16)))
+            list.set_lanes(mut out, to + i + 24, simd.mul(d, list.lanes(y, i + 24)))
+        },
+        Div => for q in 0u64 .. groups {
+            let i = q * 32
+            let a: Simd[f32, 8] = list.lanes(x, i)
+            let b: Simd[f32, 8] = list.lanes(x, i + 8)
+            let c: Simd[f32, 8] = list.lanes(x, i + 16)
+            let d: Simd[f32, 8] = list.lanes(x, i + 24)
+            list.set_lanes(mut out, to + i, simd.div(a, list.lanes(y, i)))
+            list.set_lanes(mut out, to + i + 8, simd.div(b, list.lanes(y, i + 8)))
+            list.set_lanes(mut out, to + i + 16, simd.div(c, list.lanes(y, i + 16)))
+            list.set_lanes(mut out, to + i + 24, simd.div(d, list.lanes(y, i + 24)))
+        },
+        Maximum => for q in 0u64 .. groups * 4 {
+            let u: Simd[f32, 8] = list.lanes(x, q * 8)
+            let v: Simd[f32, 8] = list.lanes(y, q * 8)
+            let rest = simd.select(simd.ne(u, u), u, v)
+            list.set_lanes(mut out, to + q * 8, simd.select(simd.ge(u, v), u, rest))
+        },
+        LeftWins => {
+            let one: Simd[f32, 8] = simd.splat(1.0f32)
+            let zero: Simd[f32, 8] = simd.splat(0.0f32)
+            for q in 0u64 .. groups * 4 {
+                let u: Simd[f32, 8] = list.lanes(x, q * 8)
+                let v: Simd[f32, 8] = list.lanes(y, q * 8)
+                let rest = simd.select(simd.ne(u, u), one, zero)
+                list.set_lanes(mut out, to + q * 8, simd.select(simd.ge(u, v), one, rest))
+            }
+        },
+    }
+}
+
+fn transform(mut out: List[f32], to: u64, op: Unary, x: List[f32], n: u64) {
+    match op {
+        Neg => for q in 0u64 .. (n + 7) / 8 {
+            let v: Simd[f32, 8] = list.lanes(x, q * 8)
+            list.set_lanes(mut out, to + q * 8, simd.neg(v))
+        },
+        Sqrt => for q in 0u64 .. (n + 7) / 8 {
+            let v: Simd[f32, 8] = list.lanes(x, q * 8)
+            list.set_lanes(mut out, to + q * 8, simd.sqrt(v))
+        },
+        Exp => for i in 0u64 .. n {
+            out[to + i] = math.elementary_f32.exp(x[i])
+        },
+        Ln => for i in 0u64 .. n {
+            out[to + i] = math.elementary_f32.ln(x[i])
+        },
+        Tanh => for i in 0u64 .. n {
+            out[to + i] = math.elementary_f32.tanh(x[i])
+        },
+    }
+}
+
+// A two-dimensional region of a list: element (i, j) lies at `at + i*row + j*col`.
+type Region {
+    at: u64,
+    row: u64,
+    col: u64
+}
+
+fn move_row(mut out: List[f32], to: u64, x: List[f32], at: u64, n: u64) {
+    if n >= 128 {
+        list.copy_from_slice(mut out, to, list.slice(x, at, at + n))
+        return
+    }
+    let wide = n / 8
+    for q in 0u64 .. wide {
+        let v: Simd[f32, 8] = list.lanes(x, at + q * 8)
+        list.set_lanes(mut out, to + q * 8, v)
+    }
+    for j in wide * 8 .. n {
+        out[to + j] = x[at + j]
+    }
+}
+
+fn move_even(mut out: List[f32], to: u64, x: List[f32], at: u64, n: u64) {
+    let wide = n / 4
+    // The last pair of lanes would read one element past the final even one.
+    let safe = if at + 8 * wide > list.len(x) {
+        wide - 1
+    } else {
+        wide
+    }
+    for q in 0u64 .. safe {
+        let a: Simd[f32, 4] = list.lanes(x, at + q * 8)
+        let b: Simd[f32, 4] = list.lanes(x, at + q * 8 + 4)
+        list.set_lanes(mut out, to + q * 4, simd.shuffle(a, b, [0, 2, 4, 6]))
+    }
+    for j in safe * 4 .. n {
+        out[to + j] = x[at + 2 * j]
+    }
+}
+
+// Four rows whose elements are neighbours in the source.
+fn move_across(mut out: List[f32], d: Region, x: List[f32], at: u64, col: u64, n: u64) {
+    let quads = n / 4
+    for q in 0u64 .. quads {
+        let from = at + q * 4 * col
+        let r0: Simd[f32, 4] = list.lanes(x, from)
+        let r1: Simd[f32, 4] = list.lanes(x, from + col)
+        let r2: Simd[f32, 4] = list.lanes(x, from + 2 * col)
+        let r3: Simd[f32, 4] = list.lanes(x, from + 3 * col)
+        let lo01 = simd.shuffle(r0, r1, [0, 4, 1, 5])
+        let hi01 = simd.shuffle(r0, r1, [2, 6, 3, 7])
+        let lo23 = simd.shuffle(r2, r3, [0, 4, 1, 5])
+        let hi23 = simd.shuffle(r2, r3, [2, 6, 3, 7])
+        let to = d.at + q * 4
+        list.set_lanes(mut out, to, simd.shuffle(lo01, lo23, [0, 1, 4, 5]))
+        list.set_lanes(mut out, to + d.row, simd.shuffle(lo01, lo23, [2, 3, 6, 7]))
+        list.set_lanes(mut out, to + 2 * d.row, simd.shuffle(hi01, hi23, [0, 1, 4, 5]))
+        list.set_lanes(mut out, to + 3 * d.row, simd.shuffle(hi01, hi23, [2, 3, 6, 7]))
+    }
+    for j in quads * 4 .. n {
+        for i in 0u64 .. 4 {
+            out[d.at + i * d.row + j] = x[at + i + j * col]
+        }
+    }
+}
+
+fn move_region(mut out: List[f32], d: Region, x: List[f32], s: Region, rows: u64, cols: u64) {
+    if rows == 0 || cols == 0 {
+        return
+    }
+    let mut first = 0u64
+    if d.col == 1 && s.row == 1 && s.col != 1 {
+        for q in 0u64 .. rows / 4 {
+            let to = Region(at: d.at + q * 4 * d.row, row: d.row, col: 1)
+            move_across(mut out, to, x, s.at + q * 4, s.col, cols)
+        }
+        first = rows / 4 * 4
+    }
+    for i in first .. rows {
+        let to = d.at + i * d.row
+        let at = s.at + i * s.row
+        if d.col == 1 && s.col == 1 {
+            move_row(mut out, to, x, at, cols)
+        } else if d.col == 1 && s.col == 0 {
+            list.fill_slice(mut out, to, cols, x[at])
+        } else if d.col == 1 && s.col == 2 && cols >= 4 {
+            move_even(mut out, to, x, at, cols)
+        } else {
+            for j in 0u64 .. cols {
+                out[to + j * d.col] = x[at + j * s.col]
+            }
+        }
+    }
+}
+
+// Adds x[at], x[at + step], ... to v in that order. Unrolling moves NaN normalization out of
+// the dependency chain, so the latency of one addition is what remains.
+fn serial(v: f32, x: List[f32], at: u64, step: u64, n: u64) -> f32 {
+    let mut acc = v
+    let wide = n / 8
+    if step == 1 {
+        for q in 0u64 .. wide {
+            let r = list.slice(x, at + q * 8, at + q * 8 + 8)
+            acc = acc + r[0] + r[1] + r[2] + r[3] + r[4] + r[5] + r[6] + r[7]
+        }
+    } else {
+        for q in 0u64 .. wide {
+            let r = list.slice(x, at + q * 8 * step, at + (q * 8 + 7) * step + 1)
+            let half = acc + r[0] + r[step] + r[2 * step] + r[3 * step]
+            acc = half + r[4 * step] + r[5 * step] + r[6 * step] + r[7 * step]
+        }
+    }
+    for i in wide * 8 .. n {
+        acc += x[at + i * step]
+    }
+    acc
+}
+
+// Eight sums at once, each over its own run of n neighbours, runs `row` apart.
+fn eight_runs(start: Simd[f32, 8], x: List[f32], at: u64, row: u64, n: u64) -> Simd[f32, 8] {
+    let x0 = list.slice(x, at, at + n)
+    let x1 = list.slice(x, at + row, at + row + n)
+    let x2 = list.slice(x, at + 2 * row, at + 2 * row + n)
+    let x3 = list.slice(x, at + 3 * row, at + 3 * row + n)
+    let x4 = list.slice(x, at + 4 * row, at + 4 * row + n)
+    let x5 = list.slice(x, at + 5 * row, at + 5 * row + n)
+    let x6 = list.slice(x, at + 6 * row, at + 6 * row + n)
+    let x7 = list.slice(x, at + 7 * row, at + 7 * row + n)
+    let mut acc = start
+    for q in 0u64 .. n / 8 {
+        let j = q * 8
+        let r0: Simd[f32, 8] = list.lanes(x0, j)
+        let r1: Simd[f32, 8] = list.lanes(x1, j)
+        let r2: Simd[f32, 8] = list.lanes(x2, j)
+        let r3: Simd[f32, 8] = list.lanes(x3, j)
+        let r4: Simd[f32, 8] = list.lanes(x4, j)
+        let r5: Simd[f32, 8] = list.lanes(x5, j)
+        let r6: Simd[f32, 8] = list.lanes(x6, j)
+        let r7: Simd[f32, 8] = list.lanes(x7, j)
+        let a0 = simd.shuffle(r0, r1, [0, 8, 1, 9, 4, 12, 5, 13])
+        let a1 = simd.shuffle(r0, r1, [2, 10, 3, 11, 6, 14, 7, 15])
+        let a2 = simd.shuffle(r2, r3, [0, 8, 1, 9, 4, 12, 5, 13])
+        let a3 = simd.shuffle(r2, r3, [2, 10, 3, 11, 6, 14, 7, 15])
+        let a4 = simd.shuffle(r4, r5, [0, 8, 1, 9, 4, 12, 5, 13])
+        let a5 = simd.shuffle(r4, r5, [2, 10, 3, 11, 6, 14, 7, 15])
+        let a6 = simd.shuffle(r6, r7, [0, 8, 1, 9, 4, 12, 5, 13])
+        let a7 = simd.shuffle(r6, r7, [2, 10, 3, 11, 6, 14, 7, 15])
+        let b0 = simd.shuffle(a0, a2, [0, 1, 8, 9, 4, 5, 12, 13])
+        let b1 = simd.shuffle(a0, a2, [2, 3, 10, 11, 6, 7, 14, 15])
+        let b2 = simd.shuffle(a1, a3, [0, 1, 8, 9, 4, 5, 12, 13])
+        let b3 = simd.shuffle(a1, a3, [2, 3, 10, 11, 6, 7, 14, 15])
+        let b4 = simd.shuffle(a4, a6, [0, 1, 8, 9, 4, 5, 12, 13])
+        let b5 = simd.shuffle(a4, a6, [2, 3, 10, 11, 6, 7, 14, 15])
+        let b6 = simd.shuffle(a5, a7, [0, 1, 8, 9, 4, 5, 12, 13])
+        let b7 = simd.shuffle(a5, a7, [2, 3, 10, 11, 6, 7, 14, 15])
+        let c0 = simd.add(acc, simd.shuffle(b0, b4, [0, 1, 2, 3, 8, 9, 10, 11]))
+        let c1 = simd.add(c0, simd.shuffle(b1, b5, [0, 1, 2, 3, 8, 9, 10, 11]))
+        let c2 = simd.add(c1, simd.shuffle(b2, b6, [0, 1, 2, 3, 8, 9, 10, 11]))
+        let c3 = simd.add(c2, simd.shuffle(b3, b7, [0, 1, 2, 3, 8, 9, 10, 11]))
+        let c4 = simd.add(c3, simd.shuffle(b0, b4, [4, 5, 6, 7, 12, 13, 14, 15]))
+        let c5 = simd.add(c4, simd.shuffle(b1, b5, [4, 5, 6, 7, 12, 13, 14, 15]))
+        let c6 = simd.add(c5, simd.shuffle(b2, b6, [4, 5, 6, 7, 12, 13, 14, 15]))
+        acc = simd.add(c6, simd.shuffle(b3, b7, [4, 5, 6, 7, 12, 13, 14, 15]))
+    }
+    for j in n / 8 * 8 .. n {
+        let v: Inline[f32, 8] = [x0[j], x1[j], x2[j], x3[j], x4[j], x5[j], x6[j], x7[j]]
+        acc = simd.add(acc, simd.from(v))
+    }
+    acc
+}
+
+// 32 neighbouring sums over n rows of x, `row` apart.
+fn sum_wide(mut out: List[f32], to: u64, x: List[f32], at: u64, row: u64, n: u64) {
+    let mut a: Simd[f32, 8] = list.lanes(out, to)
+    let mut b: Simd[f32, 8] = list.lanes(out, to + 8)
+    let mut c: Simd[f32, 8] = list.lanes(out, to + 16)
+    let mut d: Simd[f32, 8] = list.lanes(out, to + 24)
+    for q in 0u64 .. n / 4 {
+        let i = at + q * 4 * row
+        let j = i + row
+        let k = j + row
+        let l = k + row
+        let a1 = simd.add(simd.add(a, list.lanes(x, i)), list.lanes(x, j))
+        let b1 = simd.add(simd.add(b, list.lanes(x, i + 8)), list.lanes(x, j + 8))
+        let c1 = simd.add(simd.add(c, list.lanes(x, i + 16)), list.lanes(x, j + 16))
+        let d1 = simd.add(simd.add(d, list.lanes(x, i + 24)), list.lanes(x, j + 24))
+        a = simd.add(simd.add(a1, list.lanes(x, k)), list.lanes(x, l))
+        b = simd.add(simd.add(b1, list.lanes(x, k + 8)), list.lanes(x, l + 8))
+        c = simd.add(simd.add(c1, list.lanes(x, k + 16)), list.lanes(x, l + 16))
+        d = simd.add(simd.add(d1, list.lanes(x, k + 24)), list.lanes(x, l + 24))
+    }
+    for q in n / 4 * 4 .. n {
+        let i = at + q * row
+        a = simd.add(a, list.lanes(x, i))
+        b = simd.add(b, list.lanes(x, i + 8))
+        c = simd.add(c, list.lanes(x, i + 16))
+        d = simd.add(d, list.lanes(x, i + 24))
+    }
+    list.set_lanes(mut out, to, a)
+    list.set_lanes(mut out, to + 8, b)
+    list.set_lanes(mut out, to + 16, c)
+    list.set_lanes(mut out, to + 24, d)
+}
+
+// Eight running values `apart` apart.
+fn eight(xs: List[f32], at: u64, apart: u64) -> Simd[f32, 8] {
+    if apart == 1 {
+        return list.lanes(xs, at)
+    }
+    let r = list.slice(xs, at, at + 7 * apart + 1)
+    let v: Inline[
+        f32,
+        8,
+    ] = [
+        r[0],
+        r[apart],
+        r[2 * apart],
+        r[3 * apart],
+        r[4 * apart],
+        r[5 * apart],
+        r[6 * apart],
+        r[7 * apart],
+    ]
+    simd.from(v)
+}
+
+fn put_eight(mut out: List[f32], to: u64, apart: u64, v: Simd[f32, 8]) {
+    if apart == 1 {
+        list.set_lanes(mut out, to, v)
+        return
+    }
+    out[to + 0 * apart] = simd.extract(v, 0)
+    out[to + 1 * apart] = simd.extract(v, 1)
+    out[to + 2 * apart] = simd.extract(v, 2)
+    out[to + 3 * apart] = simd.extract(v, 3)
+    out[to + 4 * apart] = simd.extract(v, 4)
+    out[to + 5 * apart] = simd.extract(v, 5)
+    out[to + 6 * apart] = simd.extract(v, 6)
+    out[to + 7 * apart] = simd.extract(v, 7)
+}
+
+// Continues `groups` sums, `apart` apart in out, over the columns of a region in order.
+fn sum_region(
+    mut out: List[f32],
+    to: u64,
+    apart: u64,
+    x: List[f32],
+    s: Region,
+    groups: u64,
+    n: u64,
+) {
+    let mut g = 0u64
+    if s.row == 1 {
+        while apart == 1 && g + 32 <= groups {
+            sum_wide(mut out, to + g, x, s.at + g, s.col, n)
+            g += 32
+        }
+        while g + 8 <= groups {
+            let mut acc = eight(out, to + g * apart, apart)
+            for q in 0u64 .. n {
+                acc = simd.add(acc, list.lanes(x, s.at + g + q * s.col))
+            }
+            put_eight(mut out, to + g * apart, apart, acc)
+            g += 8
+        }
+    } else if s.col == 1 {
+        while g + 8 <= groups {
+            let start = eight(out, to + g * apart, apart)
+            let end = eight_runs(start, x, s.at + g * s.row, s.row, n)
+            put_eight(mut out, to + g * apart, apart, end)
+            g += 8
+        }
+    }
+    for i in g .. groups {
+        let k = to + i * apart
+        out[k] = serial(out[k], x, s.at + i * s.row, s.col, n)
+    }
+}
+
+// A NaN stays; a NaN or a greater value replaces.
+fn max_region(
+    mut out: List[f32],
+    to: u64,
+    apart: u64,
+    x: List[f32],
+    s: Region,
+    groups: u64,
+    n: u64,
+) {
+    let mut g = 0u64
+    if s.row == 1 {
+        while g + 8 <= groups {
+            let mut best = eight(out, to + g * apart, apart)
+            for q in 0u64 .. n {
+                let v: Simd[f32, 8] = list.lanes(x, s.at + g + q * s.col)
+                let next = simd.select(simd.le(v, best), best, v)
+                best = simd.select(simd.ne(best, best), best, next)
+            }
+            put_eight(mut out, to + g * apart, apart, best)
+            g += 8
+        }
+    }
+    for i in g .. groups {
+        let k = to + i * apart
+        let mut best = out[k]
+        for q in 0u64 .. n {
+            let v = x[s.at + i * s.row + q * s.col]
+            if float.eq(best, best) && (!float.eq(v, v) || v > best) {
+                best = v
+            }
+        }
+        out[k] = best
+    }
+}
+
+// Adds the region of x to that of out, row after row, so overlapping rows add in order.
+fn add_region(mut out: List[f32], d: Region, x: List[f32], s: Region, rows: u64, cols: u64) {
+    for i in 0u64 .. rows {
+        let to = d.at + i * d.row
+        let at = s.at + i * s.row
+        let mut j = 0u64
+        if d.col == 1 && s.col == 1 {
+            while j + 8 <= cols {
+                let v: Simd[f32, 8] = list.lanes(out, to + j)
+                list.set_lanes(mut out, to + j, simd.add(v, list.lanes(x, at + j)))
+                j += 8
+            }
+        }
+        for q in j .. cols {
+            out[to + q * d.col] += x[at + q * s.col]
+        }
+    }
+}
+
+fn divide(mut out: List[f32], n: u64, by: f32) {
+    let wide = n / 8
+    let d: Simd[f32, 8] = simd.splat(by)
+    for q in 0u64 .. wide {
+        let v: Simd[f32, 8] = list.lanes(out, q * 8)
+        list.set_lanes(mut out, q * 8, simd.div(v, d))
+    }
+    for i in wide * 8 .. n {
+        out[i] /= by
+    }
+}

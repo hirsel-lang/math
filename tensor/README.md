@@ -128,7 +128,8 @@ the original image size and is the transpose of that map. This pair keeps
 the graph size independent of image size. Convolution projects all patches
 with one packed matrix multiplication. Pooling reduces the last two axes.
 A backend can fuse patch extraction into a matrix pack or a shader load.
-The serial implementation materializes patches and uses ordinary reductions.
+The CPU executor reads unpadded windows as a view of the image and padded ones
+as a view of a padded copy, so pooling never stores the patches.
 
 ## Differentiation
 
@@ -151,9 +152,9 @@ at ties. Domain errors and nonfinite arithmetic can propagate nonfinite gradient
 ## Planning and execution
 
 * `plan(g, outputs) -> Result[Plan, String]` follows only the requested Values
-  and their ancestors. The plan owns the schedule, live constants, reusable
-  result buffers and shared maximum and panel scratch. It can outlive the graph.
-  Each live materialized result has its own slot. Views use their owner's slot.
+  and their ancestors. The plan owns the schedule, live constants, result
+  buffers and shared scratch. It can outlive the graph. A buffer passes to a
+  later step once its last reader has run. Views use their owner's buffer.
 * `feed(mut p, name, data: List[f32]) -> Result[(), String]` copies row-major
   data into a live input's buffer without allocating. An unknown name or a wrong
   length fails before changing state. Feeding ends reading the outputs of the last
@@ -171,11 +172,13 @@ at ties. Domain errors and nonfinite arithmetic can propagate nonfinite gradient
   Each input and output storage may participate in one such connection.
   This lets a parameter or moment stay in the plan between steps.
 
-The current executor is serial. Loop metadata for aligned operands, reduction
-groups and batched products is normalized while building the plan. Contiguous
-maps, copies, binary rows, strict suffix reductions and broadcast right panels
-use direct loops. Fusion, lifetime-based temporary reuse and worker scheduling
-remain future work.
+The plan turns every map, copy, binary operation and reduction into one form of
+loop nest. Adjacent axes with matching strides merge, and an elementwise result
+with a single reader joins that reader's nest, which computes it in blocks that
+stay in the first-level cache. Reductions read permuted, sliced and broadcast
+views in place and vectorize across output groups, never inside one sum. A step
+may write over an operand it reads for the last time. Steps run in order on the
+calling thread.
 
 ## Numeric contract
 

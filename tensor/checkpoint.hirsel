@@ -54,8 +54,7 @@ pub fn save(t: Training) -> Result[Bytes, String] {
     let mut raw = take header
     std.codec.put_u64(mut raw, t.completed)
     for c in t.updates.state {
-        let slot = current(t, c.name)?
-        for x in t.plan.buffers[slot] {
+        for x in current(t, c.name)? {
             std.codec.put_f32(mut raw, x)
         }
     }
@@ -94,11 +93,10 @@ pub fn reload(mut t: Training, raw: Bytes) -> Result[(), String] {
         }
         list.push(mut values, take data)
     }
-    while let Some(take data) = list.pop(mut values) {
+    while let Some(data) = list.pop(mut values) {
         let i = indices[list.len(values)]
-        let slot = t.plan.inputs[i].input.slot
-        t.plan.buffers[slot] = take data
-        t.plan.inputs[i].bound = true
+        let name = clone(t.plan.inputs[i].name)
+        feed(mut t.plan, name, data)?
     }
     t.completed = step
     Ok(())

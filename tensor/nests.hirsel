@@ -1,0 +1,799 @@
+//! Turns graph nodes into loop nests. A draft is one iteration space with every operand and
+//! the result as strides over it. Copies and unpadded windows are read through, elementwise
+//! producers are computed inside their only consumer, and axes are joined where all agree.
+
+type Track {
+    key: u64,
+    offset: u64,
+    strides: List[u64]
+}
+
+type Expr = Open(u64) | Load(u64) | Apply(Unary, u64) | Combine(Binary, u64, u64) | Gone
+
+// Track 0 is the result's own layout and term 0 its value.
+type Draft {
+    dims: List[u64],
+    marks: List[u64],
+    tracks: List[Track],
+    terms: List[Expr],
+    nodes: List[u64]
+}
+
+type Usage {
+    readers: List[List[u64]],
+    wanted: List[bool],
+    needed: List[bool]
+}
+
+const MAX_TERMS: u64 = 28
+
+const NONE: u64 = 0xffffffffffffffff
+
+fn draft(dims: List[u64], take result: Track, take operand: Track) -> Draft {
+    let key = operand.key
+    Draft(
+        dims: clone(dims),
+        marks: indices(list.len(dims)),
+        tracks: [take result, take operand],
+        terms: [Open(1)],
+        nodes: [key],
+    )
+}
+
+fn viewed(g: Graph, x: Value, rank: u64) -> Track {
+    let n = g.nodes[x.id]
+    Track(key: n.storage.id, offset: n.shape.offset, strides: aligned(n.shape, rank))
+}
+
+fn split(mut d: Draft, axis: u64, inner: u64) {
+    d.dims[axis] /= inner
+    list.insert(mut d.dims, axis + 1, inner)
+    let mark = d.marks[axis]
+    list.insert(mut d.marks, axis + 1, mark)
+    for i in 0u64 .. list.len(d.tracks) {
+        let s = d.tracks[i].strides[axis]
+        d.tracks[i].strides[axis] = s * inner
+        list.insert(mut d.tracks[i].strides, axis + 1, s)
+    }
+}
+
+type Mapping {
+    axis: List[u64],
+    step: List[u64],
+    start: List[u64]
+}
+
+// The axis of a dense layout on which a stride moves.
+fn home(dims: List[u64], base: List[u64], stride: u64) -> Option[u64] {
+    let mut j = list.len(dims)
+    while j != 0 {
+        j -= 1
+        if dims[j] > 1 && stride < base[j] * dims[j] {
+            return Some(j)
+        }
+    }
+    None
+}
+
+// Expresses a track over a dense row-major layout as coordinates of that layout, splitting
+// iteration axes that cross one of its axes. None when some step carries between axes.
+fn mapping(mut d: Draft, t: u64, dims: List[u64]) -> Option[Mapping] {
+    let base = dense(dims, 0).strides
+    let mut k = list.len(d.dims)
+    while k != 0 {
+        k -= 1
+        let s = d.tracks[t].strides[k]
+        let n = d.dims[k]
+        if n == 1 || s == 0 {
+            continue
+        }
+        let j = home(dims, base, s)?
+        let step = s / base[j]
+        if s % base[j] != 0 {
+            return None
+        }
+        if (n - 1) * step >= dims[j] {
+            let inner = dims[j] / step
+            if dims[j] % step != 0 || n % inner != 0 {
+                return None
+            }
+            split(mut d, k, inner)
+            k += 1
+        }
+    }
+    let rank = list.len(d.dims)
+    let mut out = Mapping(
+        axis: list.filled(rank, NONE),
+        step: list.filled(rank, 0u64),
+        start: list.filled(list.len(dims), 0u64),
+    )
+    for j in 0u64 .. list.len(dims) {
+        out.start[j] = d.tracks[t].offset / base[j] % dims[j]
+    }
+    let mut last = clone(out.start)
+    for i in 0u64 .. rank {
+        let s = d.tracks[t].strides[i]
+        if d.dims[i] == 1 || s == 0 {
+            continue
+        }
+        let j = home(dims, base, s)?
+        out.axis[i] = j
+        out.step[i] = s / base[j]
+        last[j] += (d.dims[i] - 1) * out.step[i]
+        if last[j] >= dims[j] {
+            return None
+        }
+    }
+    Some(take out)
+}
+
+fn through(m: Mapping, key: u64, offset: u64, strides: List[u64]) -> Track {
+    let mut at = offset
+    for j in 0u64 .. list.len(strides) {
+        at += m.start[j] * strides[j]
+    }
+    let mut out = list.filled(list.len(m.axis), 0u64)
+    for i in 0u64 .. list.len(out) {
+        if m.axis[i] != NONE {
+            out[i] = m.step[i] * strides[m.axis[i]]
+        }
+    }
+    Track(key: key, offset: at, strides: take out)
+}
+
+fn same(a: Track, b: Track) -> bool {
+    a.key == b.key && a.offset == b.offset && a.strides == b.strides
+}
+
+// The term for an operand, shared with an equal open one.
+fn operand(mut d: Draft, take track: Track) -> u64 {
+    for i in 0u64 .. list.len(d.terms) {
+        if let Open(t) = d.terms[i] {
+            if same(d.tracks[t], track) {
+                return i
+            }
+        }
+    }
+    list.push(mut d.nodes, track.key)
+    list.push(mut d.terms, Open(list.len(d.tracks)))
+    list.push(mut d.tracks, take track)
+    list.len(d.terms) - 1
+}
+
+fn redirect(mut d: Draft, from: u64, to: u64) {
+    for i in 0u64 .. list.len(d.terms) {
+        d.terms[i] = match d.terms[i] {
+            Apply(op, a) => Apply(
+                op,
+                if a == from {
+                    to
+                } else {
+                    a
+                },
+            ),
+            Combine(op, a, b) => Combine(
+                op,
+                if a == from {
+                    to
+                } else {
+                    a
+                },
+                if b == from {
+                    to
+                } else {
+                    b
+                },
+            ),
+            Open(t) => Open(t),
+            Load(t) => Load(t),
+            Gone => Gone,
+        }
+    }
+}
+
+// What a node merely rearranges: the layout it is dense in and its operand over that layout.
+type Lens {
+    dims: List[u64],
+    key: u64,
+    offset: u64,
+    strides: List[u64]
+}
+
+fn is_one(g: Graph, x: Value) -> bool {
+    if let Constant(data) = g.nodes[g.nodes[x.id].storage.id].op {
+        return list.len(data) == 1 && float.eq(data[0], 1.0f32)
+    }
+    false
+}
+
+fn window_strides(s: List[u64], w: Window) -> List[u64] {
+    [s[0], w.stride * s[2], w.stride * s[3], s[1], s[2], s[3]]
+}
+
+fn padded(dims: List[u64], w: Window) -> List[u64] {
+    [dims[0], dims[1], w.height + 2 * w.padding, w.width + 2 * w.padding]
+}
+
+fn lens(g: Graph, key: u64) -> Option[Lens] {
+    let n = g.nodes[key]
+    match n.op {
+        Copy(x) => {
+            let s = g.nodes[x.id].shape
+            Some(Lens(
+                dims: clone(s.dims),
+                key: g.nodes[x.id].storage.id,
+                offset: s.offset,
+                strides: clone(s.strides),
+            ))
+        },
+        Windows(x, w) => {
+            let s = g.nodes[x.id].shape
+            if w.padding == 0 {
+                return Some(Lens(
+                    dims: clone(n.shape.dims),
+                    key: g.nodes[x.id].storage.id,
+                    offset: s.offset,
+                    strides: window_strides(s.strides, w),
+                ))
+            }
+            let image = padded(s.dims, w)
+            Some(Lens(
+                dims: clone(n.shape.dims),
+                key: list.len(g.nodes) + key,
+                offset: 0,
+                strides: window_strides(dense(image, 0).strides, w),
+            ))
+        },
+        Zip(op, x, y) => {
+            if op != Mul {
+                return None
+            }
+            let other = if is_one(g, x) {
+                y
+            } else if is_one(g, y) {
+                x
+            } else {
+                return None
+            }
+            let s = g.nodes[other.id].shape
+            Some(Lens(
+                dims: clone(n.shape.dims),
+                key: g.nodes[other.id].storage.id,
+                offset: s.offset,
+                strides: aligned(s, list.len(n.shape.dims)),
+            ))
+        },
+        Input(_)
+            | Constant(_)
+            | Map(_, _)
+            | Reduce(_, _, _, _)
+            | FirstMax(_, _)
+            | Concat(_, _, _)
+            | Gather(_, _, _)
+            | IndexAdd(_, _, _)
+            | Matmul(_, _)
+            | Slice(_, _, _, _, _)
+            | Scatter(_, _, _, _, _)
+            | Permute(_, _)
+            | Reshape(_)
+            | Expand(_)
+            | FoldWindows(_, _) => None,
+    }
+}
+
+fn enclosed(u: Usage, inside: List[u64], key: u64) -> bool {
+    if list.len(inside) == 0 {
+        return false
+    }
+    if inside[0] == key {
+        return true
+    }
+    if u.wanted[key] {
+        return false
+    }
+    for r in u.readers[key] {
+        if !list.contains(inside, r) {
+            return false
+        }
+    }
+    true
+}
+
+// Whether a track visits as many elements as the node has, so nothing is computed twice.
+fn visits_once(d: Draft, t: u64, count: u64) -> bool {
+    let mut n = 1u64
+    for i in 0u64 .. list.len(d.dims) {
+        if d.dims[i] != 1 && d.tracks[t].strides[i] == 0 {
+            return false
+        }
+        n *= d.dims[i]
+    }
+    n == count
+}
+
+// Resolves every open term. With an owner, elementwise nodes that only it reads are computed
+// in the nest; the rest is loaded.
+fn grow(g: Graph, u: Usage, mut d: Draft, owner: Option[u64]) {
+    let total = list.len(g.nodes)
+    let mut inside: List[u64] = []
+    if let Some(root) = owner {
+        list.push(mut inside, root)
+    }
+    loop {
+        let mut pick = NONE
+        for i in 0u64 .. list.len(d.terms) {
+            if let Open(_) = d.terms[i] {
+                if pick == NONE || d.nodes[i] > d.nodes[pick] {
+                    pick = i
+                }
+            }
+        }
+        if pick == NONE {
+            return
+        }
+        let Open(t) = d.terms[pick] else {
+            return
+        }
+        let key = d.nodes[pick]
+        let mut twin = NONE
+        let mut alone = true
+        for i in 0u64 .. list.len(d.terms) {
+            if i != pick && d.nodes[i] == key {
+                let other = match d.terms[i] {
+                    Open(q) | Load(q) => q,
+                    Apply(_, _) | Combine(_, _, _) | Gone => NONE,
+                }
+                if other != NONE {
+                    alone = false
+                    if same(d.tracks[t], d.tracks[other]) {
+                        twin = i
+                    }
+                }
+            }
+        }
+        // Term 0 is never referenced, so it stays and the other goes.
+        if twin != NONE && pick != 0 {
+            redirect(mut d, pick, twin)
+            d.terms[pick] = Gone
+            continue
+        }
+        d.terms[pick] = Load(t)
+        if key >= total {
+            continue
+        }
+        let within = enclosed(u, inside, key)
+        if let Some(seen) = lens(g, key) {
+            if let Some(m) = mapping(mut d, t, seen.dims) {
+                if within {
+                    list.push(mut inside, key)
+                }
+                d.tracks[t] = through(m, seen.key, seen.offset, seen.strides)
+                d.nodes[pick] = seen.key
+                d.terms[pick] = Open(t)
+                continue
+            }
+        }
+        if !alone
+            || !within
+            || list.len(d.terms) >= MAX_TERMS
+            || !visits_once(d, t, g.nodes[key].shape.count) {
+            continue
+        }
+        let dims = g.nodes[key].shape.dims
+        let rank = list.len(dims)
+        if let Map(op, x) = g.nodes[key].op {
+            if let Some(m) = mapping(mut d, t, dims) {
+                let a = viewed(g, x, rank)
+                let i = operand(mut d, through(m, a.key, a.offset, a.strides))
+                d.terms[pick] = Apply(op, i)
+                list.push(mut inside, key)
+            }
+        } else if let Zip(op, x, y) = g.nodes[key].op {
+            if let Some(m) = mapping(mut d, t, dims) {
+                let a = viewed(g, x, rank)
+                let b = viewed(g, y, rank)
+                let i = operand(mut d, through(m, a.key, a.offset, a.strides))
+                let j = operand(mut d, through(m, b.key, b.offset, b.strides))
+                d.terms[pick] = Combine(op, i, j)
+                list.push(mut inside, key)
+            }
+        }
+    }
+}
+
+type Sink: key = Store | Total | Greatest | Marks
+
+// A row-major tile has `row` and `col` strides; `outer` steps every other axis. A `still`
+// operand is the same for every tile and keeps a register of its own.
+type Path {
+    slot: u64,
+    at: u64,
+    outer: List[u64],
+    row: u64,
+    col: u64,
+    reg: u64,
+    still: bool
+}
+
+type Ref = Held(u64) | From(u64)
+
+type Act = Fetch(u64) | Alone(Unary, Ref, u64) | Both(Binary, Ref, Ref, u64)
+
+// `across` puts the groups of a reduction in columns. `tight` results are dense and written
+// in ascending order.
+type Kernel {
+    outer: List[u64],
+    rows: u64,
+    cols: u64,
+    high: u64,
+    wide: u64,
+    out: Path,
+    loads: List[Path],
+    acts: List[Act],
+    last: Ref,
+    sink: Sink,
+    across: bool,
+    tight: bool
+}
+
+const BLOCK: u64 = 512
+
+const LANES: u64 = 8
+
+// Drops axes of one element and joins neighbours on which every track agrees.
+fn joined(mut dims: List[u64], mut tracks: List[Track]) {
+    let mut i = list.len(dims)
+    while i != 0 {
+        i -= 1
+        let mut join = dims[i] == 1
+        if !join && i + 1 < list.len(dims) {
+            join = true
+            for t in tracks {
+                if t.strides[i] != t.strides[i + 1] * dims[i + 1] {
+                    join = false
+                }
+            }
+            if join {
+                dims[i + 1] *= dims[i]
+            }
+        }
+        if join {
+            let _ = list.remove(mut dims, i)
+            for q in 0u64 .. list.len(tracks) {
+                let _ = list.remove(mut tracks[q].strides, i)
+            }
+        }
+    }
+}
+
+fn stride(t: Track, axis: u64) -> u64 {
+    if axis == NONE {
+        0
+    } else {
+        t.strides[axis]
+    }
+}
+
+fn extent(dims: List[u64], axis: u64) -> u64 {
+    if axis == NONE {
+        1
+    } else {
+        dims[axis]
+    }
+}
+
+type Tile {
+    row: u64,
+    col: u64,
+    high: u64,
+    wide: u64,
+    across: bool
+}
+
+fn neighbours(tracks: List[Track], axis: u64) -> u64 {
+    let mut n = 0u64
+    for q in 1u64 .. list.len(tracks) {
+        if stride(tracks[q], axis) == 1 {
+            n += 1
+        }
+    }
+    n
+}
+
+fn store_tile(dims: List[u64], tracks: List[Track], pure: bool) -> Tile {
+    let rank = list.len(dims)
+    if rank == 0 {
+        return Tile(row: NONE, col: NONE, high: 1, wide: 1, across: false)
+    }
+    let mut row = NONE
+    let mut best = 0u64
+    let mut i = rank - 1
+    while i != 0 {
+        i -= 1
+        let n = neighbours(tracks, i)
+        if row == NONE || n > best {
+            row = i
+            best = n
+        }
+    }
+    let cols = dims[rank - 1]
+    let wide = std.order.min(
+        cols,
+        if best != 0 {
+            BLOCK / LANES
+        } else {
+            BLOCK
+        },
+    )
+    if pure {
+        let far = if best == 0 {
+            cols
+        } else {
+            std.order.min(cols, BLOCK)
+        }
+        return Tile(row: row, col: rank - 1, high: extent(dims, row), wide: far, across: false)
+    }
+    let high = if wide < cols && best == 0 {
+        1u64
+    } else {
+        std.order.min(BLOCK / wide, extent(dims, row))
+    }
+    Tile(row: row, col: rank - 1, high: high, wide: wide, across: false)
+}
+
+// Reduced axes keep their order: the last one lies in the tile and the others step outside.
+fn fold_tile(dims: List[u64], tracks: List[Track], pure: bool) -> Tile {
+    let mut along = NONE
+    let mut group = NONE
+    let mut best = 0u64
+    let mut i = list.len(dims)
+    while i != 0 {
+        i -= 1
+        if tracks[0].strides[i] == 0 {
+            if along == NONE {
+                along = i
+            }
+        } else {
+            let n = neighbours(tracks, i)
+            let score = if dims[i] < LANES {
+                1u64
+            } else {
+                2 + n
+            }
+            if score > best {
+                group = i
+                best = score
+            }
+        }
+    }
+    let groups = extent(dims, group)
+    let n = extent(dims, along)
+    let up = neighbours(tracks, group)
+    let side = neighbours(tracks, along)
+    let across = groups >= LANES && up >= side
+    if pure && (up != 0 || side != 0 || group == NONE) {
+        if across {
+            return Tile(
+                row: along,
+                col: group,
+                high: std.order.min(n, 64),
+                wide: std.order.min(groups, 2 * BLOCK),
+                across: true,
+            )
+        }
+        return Tile(row: group, col: along, high: groups, wide: n, across: false)
+    }
+    if across {
+        let wide = std.order.min(groups, BLOCK)
+        return Tile(
+            row: along,
+            col: group,
+            high: std.order.min(n, BLOCK / wide),
+            wide: wide,
+            across: true,
+        )
+    }
+    let wide = std.order.min(n, BLOCK / std.order.min(groups, LANES))
+    let fit = BLOCK / wide
+    let high = if groups <= fit {
+        groups
+    } else {
+        fit / LANES * LANES
+    }
+    Tile(row: group, col: along, high: high, wide: wide, across: false)
+}
+
+fn path(t: Track, outer: List[u64], tile: Tile) -> Path {
+    let mut steps: List[u64] = []
+    for i in outer {
+        list.push(mut steps, t.strides[i])
+    }
+    Path(
+        slot: t.key,
+        at: t.offset,
+        outer: take steps,
+        row: stride(t, tile.row),
+        col: stride(t, tile.col),
+        reg: NONE,
+        still: false,
+    )
+}
+
+fn release(mut free: List[u64], r: Ref, mut uses: List[u64], loads: List[Path]) {
+    let reg = match r {
+        Held(q) => q,
+        From(i) => if loads[i].still {
+            return
+        } else {
+            loads[i].reg
+        },
+    }
+    uses[reg] -= 1
+    if uses[reg] == 0 {
+        list.push(mut free, reg)
+    }
+}
+
+fn claim(mut free: List[u64], mut uses: List[u64], count: u64) -> u64 {
+    if let Some(r) = list.pop(mut free) {
+        uses[r] = count
+        return r
+    }
+    list.push(mut uses, count)
+    list.len(uses) - 1
+}
+
+fn mentions(terms: List[Expr], i: u64) -> u64 {
+    let mut n = 0u64
+    for e in terms {
+        match e {
+            Apply(_, a) => if a == i {
+                n += 1
+            },
+            Combine(_, a, b) => {
+                if a == i {
+                    n += 1
+                }
+                if b == i {
+                    n += 1
+                }
+            },
+            Open(_) | Load(_) | Gone => {},
+        }
+    }
+    n
+}
+
+fn settle(take d: Draft, sink: Sink) -> Kernel {
+    let mut dims = clone(d.dims)
+    let mut tracks: List[Track] = [clone(d.tracks[0])]
+    let mut refs: List[Ref] = list.filled(list.len(d.terms), Held(NONE))
+    for i in 0u64 .. list.len(d.terms) {
+        if let Load(t) = d.terms[i] {
+            refs[i] = From(list.len(tracks) - 1)
+            list.push(mut tracks, clone(d.tracks[t]))
+        }
+    }
+    joined(mut dims, mut tracks)
+    let pure = match d.terms[0] {
+        Load(_) => true,
+        Open(_) | Apply(_, _) | Combine(_, _, _) | Gone => false,
+    }
+    let tile = if sink == Store {
+        store_tile(dims, tracks, pure)
+    } else {
+        fold_tile(dims, tracks, pure || sink == Marks)
+    }
+    let mut outer: List[u64] = []
+    let mut lens: List[u64] = []
+    for i in 0u64 .. list.len(dims) {
+        if i != tile.row && i != tile.col {
+            list.push(mut outer, i)
+            list.push(mut lens, dims[i])
+        }
+    }
+    let rows = extent(dims, tile.row)
+    let cols = extent(dims, tile.col)
+    let mut loads: List[Path] = []
+    for q in 1u64 .. list.len(tracks) {
+        let mut p = path(tracks[q], outer, tile)
+        p.still = (p.row == 0 || tile.high == rows) && (p.col == 0 || tile.wide == cols)
+        for x in p.outer {
+            if x != 0 {
+                p.still = false
+            }
+        }
+        list.push(mut loads, take p)
+    }
+    let mut free: List[u64] = []
+    let mut uses: List[u64] = []
+    let mut acts: List[Act] = []
+    let direct = pure
+        && (
+            sink == Store
+                || sink == Marks
+                || tile.row == NONE
+                || tile.col == NONE
+                || loads[0].row == 1
+                || loads[0].col == 1
+        )
+    // Operands have lower node ids than their readers.
+    let mut done = list.filled(list.len(d.terms), direct)
+    loop {
+        let mut pick = NONE
+        for i in 0u64 .. list.len(d.terms) {
+            if !done[i] && (pick == NONE || d.nodes[i] < d.nodes[pick]) {
+                match d.terms[i] {
+                    Apply(_, _) | Combine(_, _, _) => {
+                        pick = i
+                    },
+                    Open(_) | Load(_) | Gone => {},
+                }
+            }
+        }
+        if pick == NONE {
+            break
+        }
+        done[pick] = true
+        let args: List[u64] = match d.terms[pick] {
+            Apply(_, a) => [a],
+            Combine(_, a, b) => [a, b],
+            Open(_) | Load(_) | Gone => [],
+        }
+        for a in args {
+            if let From(i) = refs[a] {
+                if loads[i].reg == NONE {
+                    loads[i].reg = if loads[i].still {
+                        list.push(mut uses, NONE)
+                        list.len(uses) - 1
+                    } else {
+                        claim(mut free, mut uses, mentions(d.terms, a))
+                    }
+                    list.push(mut acts, Fetch(i))
+                }
+            }
+        }
+        let to = claim(mut free, mut uses, std.order.max(mentions(d.terms, pick), 1))
+        refs[pick] = Held(to)
+        match d.terms[pick] {
+            Apply(op, a) => list.push(mut acts, Alone(op, refs[a], to)),
+            Combine(op, a, b) => list.push(mut acts, Both(op, refs[a], refs[b], to)),
+            Open(_) | Load(_) | Gone => {},
+        }
+        for a in args {
+            release(mut free, refs[a], mut uses, loads)
+        }
+    }
+    if pure && !direct {
+        loads[0].reg = 0
+        list.push(mut acts, Fetch(0))
+    }
+    let out = path(tracks[0], outer, tile)
+    let result = dense(dims, 0).strides
+    Kernel(
+        outer: take lens,
+        rows: rows,
+        cols: cols,
+        high: tile.high,
+        wide: tile.wide,
+        tight: sink == Store && tracks[0].strides == result && tracks[0].offset == 0,
+        out: take out,
+        loads: take loads,
+        acts: take acts,
+        last: refs[0],
+        sink: sink,
+        across: tile.across,
+    )
+}
+
+fn registers(k: Kernel) -> u64 {
+    let mut n = 0u64
+    for act in k.acts {
+        let r = match act {
+            Fetch(i) => k.loads[i].reg,
+            Alone(_, _, r) | Both(_, _, _, r) => r,
+        }
+        n = std.order.max(n, r + 1)
+    }
+    n
+}

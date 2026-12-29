@@ -53,6 +53,81 @@ fn weighted(
     tensor.reduce(mut g, tensor.Sum, y, axes, false)
 }
 
+// The first twelve kinds of step are shared; two more leave results that a later step may overwrite.
+
+fn grow_chain(
+    mut g: tensor.Graph,
+    x: tensor.Value,
+    kinds: u64,
+    most: u64,
+    mut rng: std.rand.Pcg,
+) -> Result[tensor.Value, String] {
+    let mut y = x
+    let shape = clone(tensor.nodes(g)[y.id].shape.dims)
+    let r = list.len(shape)
+    let choice = std.rand.below(mut rng, kinds)
+    let a = if r == 0 {
+        0u64
+    } else {
+        std.rand.below(mut rng, r)
+    }
+    if choice == 12 && r > 0 && shape[a] > 0 {
+        // The reverse program does not read a negation, so its buffer is free to be replaced.
+        let t = tensor.unary(mut g, tensor.Neg, y)?
+        let head = tensor.slice(mut g, t, a, 0, 1, 1)?
+        y = tensor.binary(mut g, tensor.Sub, t, head)?
+    } else if choice == 13 && r > 0 && shape[a] > 0 {
+        let mean = tensor.reduce(mut g, tensor.Mean, y, [a], true)?
+        let c = tensor.scalar(mut g, 0.375f32)
+        let centred = tensor.binary(mut g, tensor.Sub, y, mean)?
+        let scaled = tensor.binary(mut g, tensor.Mul, centred, c)?
+        y = tensor.binary(mut g, tensor.Add, scaled, c)?
+    } else if choice == 0 {
+        y = tensor.unary(mut g, tensor.Neg, y)?
+    } else if choice == 1 {
+        y = tensor.unary(mut g, tensor.Tanh, y)?
+    } else if choice == 2 {
+        let t = tensor.unary(mut g, tensor.Tanh, y)?
+        y = tensor.unary(mut g, tensor.Exp, t)?
+    } else if choice == 3 {
+        let sq = tensor.binary(mut g, tensor.Mul, y, y)?
+        let one = tensor.scalar(mut g, 1.0f32)
+        let z = tensor.binary(mut g, tensor.Add, one, sq)?
+        y = tensor.unary(mut g, tensor.Ln, z)?
+    } else if choice == 4 {
+        let t = tensor.unary(mut g, tensor.Tanh, y)?
+        y = tensor.binary(mut g, tensor.Sub, y, t)?
+    } else if choice == 5 {
+        let t = tensor.unary(mut g, tensor.Tanh, y)?
+        let two = tensor.scalar(mut g, 2.0f32)
+        let z = tensor.binary(mut g, tensor.Add, two, t)?
+        y = tensor.binary(mut g, tensor.Div, y, z)?
+    } else if choice == 6 && r > 1 {
+        let mut order: List[u64] = []
+        for j in 0u64 .. r {
+            list.insert(mut order, std.rand.below(mut rng, j + 1), j)
+        }
+        y = tensor.permute(mut g, y, order)?
+    } else if choice == 7 && r > 0 && shape[a] > 0 {
+        let index = std.rand.below(mut rng, shape[a])
+        y = tensor.select(mut g, y, a, index)?
+    } else if choice == 8 && r > 0 && shape[a] > 0 {
+        let keep = std.rand.below(mut rng, 2) == 1
+        y = tensor.reduce(mut g, tensor.Mean, y, [a], keep)?
+    } else if choice == 9 && r > 0 {
+        let lo = std.rand.below(mut rng, shape[a] + 1)
+        y = tensor.slice(mut g, y, a, lo, shape[a], 1 + std.rand.below(mut rng, 3))?
+    } else if choice == 10 && r < 8 && length(shape) < most {
+        let mut larger = clone(shape)
+        list.insert(mut larger, 0, 2)
+        y = tensor.expand(mut g, y, larger)?
+    } else {
+        let c = tensor.scalar(mut g, 0.375f32)
+        y = tensor.binary(mut g, tensor.Mul, c, y)?
+    }
+    Ok(y)
+}
+
 pub fn random_chain(
     mut rng: std.rand.Pcg,
     rank: u64,
@@ -75,60 +150,47 @@ pub fn random_chain(
     let mut y = x
     let depth = 4 + std.rand.below(mut rng, 6)
     for _ in 0u64 .. depth {
-        let shape = clone(tensor.nodes(g)[y.id].shape.dims)
-        let r = list.len(shape)
-        let choice = std.rand.below(mut rng, 12)
-        let a = if r == 0 {
-            0u64
-        } else {
-            std.rand.below(mut rng, r)
-        }
-        if choice == 0 {
-            y = tensor.unary(mut g, tensor.Neg, y)?
-        } else if choice == 1 {
-            y = tensor.unary(mut g, tensor.Tanh, y)?
-        } else if choice == 2 {
-            let t = tensor.unary(mut g, tensor.Tanh, y)?
-            y = tensor.unary(mut g, tensor.Exp, t)?
-        } else if choice == 3 {
-            let sq = tensor.binary(mut g, tensor.Mul, y, y)?
-            let one = tensor.scalar(mut g, 1.0f32)
-            let z = tensor.binary(mut g, tensor.Add, one, sq)?
-            y = tensor.unary(mut g, tensor.Ln, z)?
-        } else if choice == 4 {
-            let t = tensor.unary(mut g, tensor.Tanh, y)?
-            y = tensor.binary(mut g, tensor.Sub, y, t)?
-        } else if choice == 5 {
-            let t = tensor.unary(mut g, tensor.Tanh, y)?
-            let two = tensor.scalar(mut g, 2.0f32)
-            let z = tensor.binary(mut g, tensor.Add, two, t)?
-            y = tensor.binary(mut g, tensor.Div, y, z)?
-        } else if choice == 6 && r > 1 {
-            let mut order: List[u64] = []
-            for j in 0u64 .. r {
-                list.insert(mut order, std.rand.below(mut rng, j + 1), j)
-            }
-            y = tensor.permute(mut g, y, order)?
-        } else if choice == 7 && r > 0 && shape[a] > 0 {
-            let index = std.rand.below(mut rng, shape[a])
-            y = tensor.select(mut g, y, a, index)?
-        } else if choice == 8 && r > 0 && shape[a] > 0 {
-            let keep = std.rand.below(mut rng, 2) == 1
-            y = tensor.reduce(mut g, tensor.Mean, y, [a], keep)?
-        } else if choice == 9 && r > 0 {
-            let lo = std.rand.below(mut rng, shape[a] + 1)
-            y = tensor.slice(mut g, y, a, lo, shape[a], 1 + std.rand.below(mut rng, 3))?
-        } else if choice == 10 && r < 8 && length(shape) < 16 {
-            let mut larger = clone(shape)
-            list.insert(mut larger, 0, 2)
-            y = tensor.expand(mut g, y, larger)?
-        } else {
-            let c = tensor.scalar(mut g, 0.375f32)
-            y = tensor.binary(mut g, tensor.Mul, c, y)?
-        }
+        y = grow_chain(mut g, y, 12, 16, mut rng)?
     }
     let loss = weighted(mut g, y, mut rng)?
     record(take g, loss, [Feed(name: "x", data: draw(mut rng, length(dims)))], mut programs)
+}
+
+// Sizes that cross blocks and leave odd rests, without the cost of central differences.
+pub fn large_chain(
+    mut rng: std.rand.Pcg,
+    rank: u64,
+    mut programs: List[Case],
+) -> Result[(), String] {
+    let mut g = tensor.new()
+    let mut dims: List[u64] = []
+    for i in 0u64 .. rank {
+        let most = if i + 1 == rank {
+            700 / rank
+        } else {
+            20 / rank
+        }
+        list.insert(mut dims, std.rand.below(mut rng, i + 1), 2 + std.rand.below(mut rng, most))
+    }
+    let x = tensor.input(mut g, "x", dims)?
+    let side = tensor.input(mut g, "side", [dims[rank - 1]])?
+    let t = tensor.unary(mut g, tensor.Tanh, x)?
+    let mut y = tensor.binary(mut g, tensor.Mul, t, side)?
+    let depth = 5 + std.rand.below(mut rng, 5)
+    for _ in 0u64 .. depth {
+        y = grow_chain(mut g, y, 14, 2000, mut rng)?
+    }
+    let shared = tensor.binary(mut g, tensor.Add, t, side)?
+    let a = weighted(mut g, y, mut rng)?
+    let b = weighted(mut g, shared, mut rng)?
+    let loss = tensor.binary(mut g, tensor.Add, a, b)?
+    let feeds: List[
+        Feed,
+    ] = [
+        Feed(name: "x", data: draw(mut rng, length(dims))),
+        Feed(name: "side", data: draw(mut rng, dims[rank - 1])),
+    ]
+    record(take g, loss, take feeds, mut programs)
 }
 
 pub fn random_regions(mut rng: std.rand.Pcg, mut programs: List[Case]) -> Result[(), String] {
