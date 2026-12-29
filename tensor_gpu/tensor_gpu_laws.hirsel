@@ -152,7 +152,7 @@ pub fn tiles_tail_and_carry(
         }
     }
     let mut g = tensor.new()
-    let n = MAX_LOOP + 3
+    let n = 2 * MAX_LOOP
     let x = tensor.input(mut g, "x", [n, 1])?
     let sum = tensor.reduce(mut g, tensor.Sum, x, [0], false)?
     let row = tensor.transpose(mut g, x, 0, 1)?
@@ -161,13 +161,60 @@ pub fn tiles_tail_and_carry(
     let mut q = checked_plan(f, out, g, [sum, dot], cfg)?
     let mut values = list.filled(n, 0.0f32)
     values[0] = 16777216.0f32
-    values[MAX_LOOP] = 1.0f32
-    values[MAX_LOOP + 1] = -16777216.0f32
-    values[MAX_LOOP + 2] = 3.0f32
+    values[MAX_LOOP - 1] = 2.0f32
+    values[MAX_LOOP] = -16777216.0f32
+    values[MAX_LOOP + 1] = 3.0f32
     feed(mut q, "x", values)?
     run(mut q, clock)?
     for i in 0u64 .. 2 {
-        assert(float.eq(output(mut q, clock, i)?[0], 3.0f32))
+        assert(float.eq(output(mut q, clock, i)?[0], 5.0f32))
+    }
+    let mut h = tensor.new()
+    let rows = tensor.input(mut h, "rows", [65, 19])?
+    let row_sum = tensor.reduce(mut h, tensor.Sum, rows, [1], false)?
+    let offset = tensor.input(mut h, "offset", [24])?
+    let offset4 = tensor.slice(mut h, offset, 0, 4, 20, 1)?
+    let offset2 = tensor.slice(mut h, offset, 0, 2, 18, 1)?
+    let one = tensor.scalar(mut h, 1.0f32)
+    let aligned = tensor.binary(mut h, tensor.Add, offset4, one)?
+    let unaligned = tensor.binary(mut h, tensor.Add, offset2, one)?
+    let broadcast_source = tensor.input(mut h, "broadcast", [1, 16])?
+    let broadcast = tensor.expand(mut h, broadcast_source, [65, 16])?
+    let broadcasted = tensor.binary(mut h, tensor.Add, broadcast, one)?
+    let tail_source = tensor.input(mut h, "tail", [67])?
+    let tail = tensor.binary(mut h, tensor.Mul, tail_source, one)?
+    let mut outputs: List[tensor.Value] = []
+    for value in [row_sum, aligned, unaligned, broadcasted, tail] {
+        list.push(mut outputs, value)
+    }
+    let output_count = list.len(outputs)
+    let gpu_graph = clone(h)
+    let mut cpu = tensor.plan(h, clone(outputs))?
+    let mut exact = checked_plan(f, out, gpu_graph, outputs, cfg)?
+    let row_data = list.filled(65 * 19, 1.0f32)
+    let mut offset_data = list.filled(24, 0.0f32)
+    for i in 0u64 .. 24 {
+        offset_data[i] = float.from_int(i)
+    }
+    let broadcast_data = list.filled(16, 2.0f32)
+    let tail_data = list.filled(67, 3.0f32)
+    tensor.feed(mut cpu, "rows", row_data)?
+    tensor.feed(mut cpu, "offset", offset_data)?
+    tensor.feed(mut cpu, "broadcast", broadcast_data)?
+    tensor.feed(mut cpu, "tail", tail_data)?
+    feed(mut exact, "rows", row_data)?
+    feed(mut exact, "offset", offset_data)?
+    feed(mut exact, "broadcast", broadcast_data)?
+    feed(mut exact, "tail", tail_data)?
+    tensor.run(mut cpu)?
+    run(mut exact, clock)?
+    for j in 0u64 .. output_count {
+        let expected = tensor.output(cpu, j)?
+        let actual = output(mut exact, clock, j)?
+        assert(list.len(actual) == list.len(expected))
+        for k in 0u64 .. list.len(actual) {
+            assert(float.to_bits32(actual[k]) == float.to_bits32(expected[k]))
+        }
     }
     Ok(())
 }

@@ -176,13 +176,14 @@ fn point(
             | tensor.Reshape(..)
             | tensor.Expand(..) => {
             let mut cache_ids: List[u64] = []
-            let mut cache: List[shader.Local] = []
+            let mut cache: List[V] = []
             expression(
                 g,
                 index,
                 inline_nodes,
                 c,
                 linear,
+                1,
                 node.shape,
                 mut reads,
                 mut cache_ids,

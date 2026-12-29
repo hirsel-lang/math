@@ -399,6 +399,81 @@ fn aligned_rows(s: tensor.Shape, outer: List[u64]) -> bool {
     true
 }
 
+fn direct_reduction4(
+    src: V,
+    s: tensor.Shape,
+    outer: List[u64],
+    kind: tensor.Reduction,
+    rows: u64,
+    begin: u64,
+    n: u64,
+    dest: V,
+    mut p: P,
+) -> (u64, u64) {
+    let row = add(grid(mut p), mul(shader.push(0, mut p), u(64, mut p), mut p), mut p)
+    let masked = rows % 64 != 0
+    shader.begin_if(lt(row, u(rows, mut p), mut p), mut p)
+    let c = coordinates(outer, row, mut p)
+    let base = address(s, c, mut p)
+    let sum = shader.local(zero(mut p), mut p)
+    if begin != 0 {
+        shader.set(sum, real(shader.load(dest, row, mut p), mut p), mut p)
+    }
+    let begin4 = begin / 4
+    let end4 = n / 4
+    if begin4 < end4 {
+        let count4 = end4 - begin4
+        let width = if count4 >= 16 && count4 % 16 == 0 {
+            16u64
+        } else if count4 % 4 == 0 {
+            4u64
+        } else {
+            1u64
+        }
+        let start = shader.local(u(begin4, mut p), mut p)
+        shader.begin_loop(mut p)
+        let q = shader.get(start, mut p)
+        for h in 0u64 .. width {
+            let v4 = shader.bits(
+                shader.Float,
+                shader.load4(
+                    src,
+                    add(
+                        shader.binary(Shr, base, u(2, mut p), mut p),
+                        add(q, u(h, mut p), mut p),
+                        mut p,
+                    ),
+                    mut p,
+                ),
+                mut p,
+            )
+            for lane_i in 0u32 .. 4u32 {
+                shader.set(
+                    sum,
+                    add(shader.get(sum, mut p), shader.lane(v4, lane_i, mut p), mut p),
+                    mut p,
+                )
+            }
+        }
+        advance(start, q, width, u(end4, mut p), mut p)
+    }
+    let tail_start = end4 * 4
+    for j in tail_start .. n {
+        let word = shader.load(src, add(base, u(j, mut p), mut p), mut p)
+        shader.set(sum, add(shader.get(sum, mut p), real(word, mut p), mut p), mut p)
+    }
+    let value = match kind {
+        tensor.Mean => bits(
+            divv(shader.get(sum, mut p), shader.real(float.from_int(n), mut p), mut p),
+            mut p,
+        ),
+        tensor.Sum | tensor.Max => bits(shader.get(sum, mut p), mut p),
+    }
+    shader.store(dest, row, value, mut p)
+    shader.end(mut p)
+    ((rows + 63) / 64, std.order.min(rows, 64u64) * (1 + n - begin))
+}
+
 fn tiled_reduction4(
     src: V,
     s: tensor.Shape,
@@ -566,7 +641,10 @@ fn reduction(
         && row_stride(s, inner) == Some(1)
         && aligned_rows(s, outer) {
         let src = source(g, x, mut reads, mut p)
-        return tiled_reduction4(src, s, outer, kind, rows, begin, n_clamped, dest, mut p)
+        if n_clamped - begin >= 512 {
+            return tiled_reduction4(src, s, outer, kind, rows, begin, n_clamped, dest, mut p)
+        }
+        return direct_reduction4(src, s, outer, kind, rows, begin, n_clamped, dest, mut p)
     }
     let row = add(grid(mut p), mul(shader.push(0, mut p), u(64, mut p), mut p), mut p)
     shader.begin_if(lt(row, u(rows, mut p), mut p), mut p)

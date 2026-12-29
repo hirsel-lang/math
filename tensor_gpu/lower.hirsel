@@ -187,7 +187,8 @@ fn kernel(
         return Ok(("first-max", groups, work))
     }
     let (kind, work) = point_work(g, i)?
-    if element(node.op) && node.shape.count >= 4 && can_vec4(g, i, inline_nodes, node.shape) {
+    let vec4_kind = expression_vec4_kind(g, i, inline_nodes, node.shape)
+    if element(node.op) && node.shape.count >= 4 && vec4_kind != NoVec4 {
         let quads = node.shape.count / 4
         let tail = node.shape.count % 4
         let q = add(grid(mut p), mul(shader.push(0, mut p), u(64, mut p), mut p), mut p)
@@ -195,19 +196,20 @@ fn kernel(
         if !exact {
             shader.begin_if(lt(q, u(quads, mut p), mut p), mut p)
         }
-        let c: List[V] = if needs_coords4(g, i, inline_nodes, node.shape) {
+        let c: List[V] = if vec4_coords(vec4_kind) {
             coordinates(node.shape.dims, shader.binary(Shl, q, u(2, mut p), mut p), mut p)
         } else {
             []
         }
         let mut cache_ids: List[u64] = []
         let mut cache: List[V] = []
-        let value4 = expression4(
+        let value4 = expression(
             g,
             i,
             inline_nodes,
             c,
             q,
+            4,
             node.shape,
             mut reads,
             mut cache_ids,
