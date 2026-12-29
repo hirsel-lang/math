@@ -80,16 +80,35 @@ fn mirror(mut xs: List[f64], n: u64, first: u64, last: u64, j: u64, cols: u64) {
     }
 }
 
-// Factors cols rows and columns from j on, a row at a time, and mirrors them.
+// Writes four rows of four as columns, to rows of xs that lie `stride` apart from `to` on.
+fn store_columns(
+    mut xs: List[f64],
+    to: u64,
+    stride: u64,
+    r0: Simd[f64, 4],
+    r1: Simd[f64, 4],
+    r2: Simd[f64, 4],
+    r3: Simd[f64, 4],
+) {
+    let even_top = simd.shuffle(r0, r1, [0, 4, 2, 6])
+    let odd_top = simd.shuffle(r0, r1, [1, 5, 3, 7])
+    let even_bottom = simd.shuffle(r2, r3, [0, 4, 2, 6])
+    let odd_bottom = simd.shuffle(r2, r3, [1, 5, 3, 7])
+    list.set_lanes(mut xs, to, simd.shuffle(even_top, even_bottom, [0, 1, 4, 5]))
+    list.set_lanes(mut xs, to + stride, simd.shuffle(odd_top, odd_bottom, [0, 1, 4, 5]))
+    list.set_lanes(mut xs, to + 2 * stride, simd.shuffle(even_top, even_bottom, [2, 3, 6, 7]))
+    list.set_lanes(mut xs, to + 3 * stride, simd.shuffle(odd_top, odd_bottom, [2, 3, 6, 7]))
+}
+
+// Factors cols rows and columns from j on, and mirrors them. Four rows at a time leave those after.
 fn factor_few(mut xs: List[f64], n: u64, j: u64, cols: u64) -> Result[(), Error] {
-    let mut factors: Inline[f64, 32] = [0.0; 32]
     let top = j * n + j
     for i in 0u64 .. cols {
         let at = top + i * n + i
-        for p in 0u64 .. i {
-            factors[p] = xs[top + p * n + i]
+        for p in i / 4 * 4 .. i {
+            let from = top + p * n + i
+            subtract_row(mut xs, at, from, xs[from], cols - i)
         }
-        subtract_rows(mut xs, at, top + i, n, cols - i, factors, i)
         let d = xs[at]
         if !float.gt(d, 0.0) || !std.float.is_finite(d) {
             return Error(NotPositiveDefinite(j + i))
@@ -97,6 +116,23 @@ fn factor_few(mut xs: List[f64], n: u64, j: u64, cols: u64) -> Result[(), Error]
         let root = float.sqrt(d)
         xs[at] = root
         divide_row(mut xs, at + 1, cols - i - 1, root)
+        if i % 4 == 3 {
+            let first = top + (i - 3) * n
+            for r in i + 1 .. cols {
+                let from = first + r
+                subtract_four_rows(
+                    mut xs,
+                    top + r * n + r,
+                    from,
+                    n,
+                    cols - r,
+                    xs[from],
+                    xs[from + n],
+                    xs[from + 2 * n],
+                    xs[from + 3 * n],
+                )
+            }
+        }
     }
     mirror_block(mut xs, n, j, cols)
     Ok(())
@@ -142,9 +178,9 @@ fn solve_column(mut b: List[f64], a: List[f64], n: u64) {
         let r2 = list.slice(a, (k + 2) * n + k, (k + 2) * n + n)
         let r3 = list.slice(a, (k + 3) * n + k, (k + 3) * n + n)
         let x0 = b[k] / r0[0]
-        let x1 = (b[k + 1] - r0[1] * x0) / r1[1]
-        let x2 = ((b[k + 2] - r0[2] * x0) - r1[2] * x1) / r2[2]
-        let x3 = (((b[k + 3] - r0[3] * x0) - r1[3] * x1) - r2[3] * x2) / r3[3]
+        let x1 = fused(-r0[1], x0, b[k + 1]) / r1[1]
+        let x2 = fused(-r1[2], x1, fused(-r0[2], x0, b[k + 2])) / r2[2]
+        let x3 = fused(-r2[3], x2, fused(-r1[3], x1, fused(-r0[3], x0, b[k + 3]))) / r3[3]
         b[k] = x0
         b[k + 1] = x1
         b[k + 2] = x2
@@ -155,7 +191,7 @@ fn solve_column(mut b: List[f64], a: List[f64], n: u64) {
         let x = b[k] / a[k * n + k]
         b[k] = x
         for i in k + 1 .. n {
-            b[i] = b[i] - a[k * n + i] * x
+            b[i] = fused(-a[k * n + i], x, b[i])
         }
     }
     let mut k = n
@@ -172,9 +208,9 @@ fn solve_column(mut b: List[f64], a: List[f64], n: u64) {
         let r2 = list.slice(a, (k + 2) * n, (k + 2) * n + k + 4)
         let r3 = list.slice(a, (k + 3) * n, (k + 3) * n + k + 4)
         let x3 = b[k + 3] / r3[k + 3]
-        let x2 = (b[k + 2] - r3[k + 2] * x3) / r2[k + 2]
-        let x1 = ((b[k + 1] - r3[k + 1] * x3) - r2[k + 1] * x2) / r1[k + 1]
-        let x0 = (((b[k] - r3[k] * x3) - r2[k] * x2) - r1[k] * x1) / r0[k]
+        let x2 = fused(-r3[k + 2], x3, b[k + 2]) / r2[k + 2]
+        let x1 = fused(-r2[k + 1], x2, fused(-r3[k + 1], x3, b[k + 1])) / r1[k + 1]
+        let x0 = fused(-r1[k], x1, fused(-r2[k], x2, fused(-r3[k], x3, b[k]))) / r0[k]
         b[k] = x0
         b[k + 1] = x1
         b[k + 2] = x2
@@ -198,22 +234,24 @@ fn subtract_four(
     r3: List[f64],
     x3: f64,
 ) {
-    let s0: Simd[f64, 4] = simd.splat(x0)
-    let s1: Simd[f64, 4] = simd.splat(x1)
-    let s2: Simd[f64, 4] = simd.splat(x2)
-    let s3: Simd[f64, 4] = simd.splat(x3)
+    let s0: Simd[f64, 4] = simd.splat(-x0)
+    let s1: Simd[f64, 4] = simd.splat(-x1)
+    let s2: Simd[f64, 4] = simd.splat(-x2)
+    let s3: Simd[f64, 4] = simd.splat(-x3)
     let mut i = first
     while last - i >= 4 {
         let mut cells: Simd[f64, 4] = list.lanes(y, at + i)
-        cells = simd.sub(cells, simd.mul(s0, list.lanes(r0, i)))
-        cells = simd.sub(cells, simd.mul(s1, list.lanes(r1, i)))
-        cells = simd.sub(cells, simd.mul(s2, list.lanes(r2, i)))
-        cells = simd.sub(cells, simd.mul(s3, list.lanes(r3, i)))
+        cells = simd.mul_add(s0, list.lanes(r0, i), cells)
+        cells = simd.mul_add(s1, list.lanes(r1, i), cells)
+        cells = simd.mul_add(s2, list.lanes(r2, i), cells)
+        cells = simd.mul_add(s3, list.lanes(r3, i), cells)
         list.set_lanes(mut y, at + i, cells)
         i += 4
     }
     while i < last {
-        y[at + i] = (((y[at + i] - r0[i] * x0) - r1[i] * x1) - r2[i] * x2) - r3[i] * x3
+        y[
+            at + i
+        ] = fused(-r3[i], x3, fused(-r2[i], x2, fused(-r1[i], x1, fused(-r0[i], x0, y[at + i]))))
         i += 1
     }
 }
@@ -241,13 +279,13 @@ fn factor_diagonal(mut xs: List[f64], n: u64, j: u64, cols: u64) -> Result[(), E
         let mut at = top
         for r in i + 1 .. 8 {
             at += n
-            let f: Simd[f64, 4] = simd.splat(xs[top + r])
+            let f: Simd[f64, 4] = simd.splat(-xs[top + r])
             if r < 4 {
                 let row: Simd[f64, 4] = list.lanes(xs, at)
-                list.set_lanes(mut xs, at, simd.sub(row, simd.mul(f, low)))
+                list.set_lanes(mut xs, at, simd.mul_add(f, low, row))
             }
             let row: Simd[f64, 4] = list.lanes(xs, at + 4)
-            list.set_lanes(mut xs, at + 4, simd.sub(row, simd.mul(f, high)))
+            list.set_lanes(mut xs, at + 4, simd.mul_add(f, high, row))
         }
         xs[top + i] = root
     }

@@ -15,8 +15,7 @@ fn textbook_mul(a: Matrix, b: Matrix) -> Matrix {
     for i in 0u64 .. a.rows {
         for k in 0u64 .. a.cols {
             for j in 0u64 .. b.cols {
-                let old = get(c, i, j)
-                set(mut c, i, j, old + get(a, i, k) * get(b, k, j))
+                set(mut c, i, j, float.mul_add(get(a, i, k), get(b, k, j), get(c, i, j)))
             }
         }
     }
@@ -118,53 +117,62 @@ pub fn dot_follows_the_contract_order() -> Result[(), String] {
         -16.0,
         0.5,
     ]
-    let mut x: List[f64] = list.with_capacity(19)
-    let mut y: List[f64] = list.with_capacity(19)
-    for i in 0u64 .. 19 {
-        list.push(mut x, source[i])
-        list.push(mut y, 1.0)
+    let mut x: List[f64] = list.with_capacity(48)
+    let mut y: List[f64] = list.with_capacity(48)
+    for i in 0u64 .. 48 {
+        list.push(mut x, source[i % 19])
+        list.push(mut y, float.from_int(1 + i % 8 / 2))
     }
-    for n in 0u64 .. 20 {
+    for n in 0u64 .. 49 {
+        let mut sums: Inline[f64, 16] = [0.0; 16]
+        let wide = n - n % 16
+        for i in 0u64 .. wide {
+            sums[i % 16] += x[i] * y[i]
+        }
         let mut lanes: Inline[f64, 8] = [0.0; 8]
+        for i in 0u64 .. 8 {
+            lanes[i] = sums[i] + sums[i + 8]
+        }
         let bulk = n - n % 8
-        for i in 0u64 .. bulk {
-            lanes[i % 8] += source[i]
+        for i in wide .. bulk {
+            lanes[i % 8] += x[i] * y[i]
         }
         let mut expected = ((lanes[0] + lanes[1]) + (lanes[2] + lanes[3]))
             + ((lanes[4] + lanes[5]) + (lanes[6] + lanes[7]))
         for i in bulk .. n {
-            expected += source[i]
+            expected += x[i] * y[i]
         }
         if float.to_bits64(dot(list.slice(x, 0, n), list.slice(y, 0, n)))
             != float.to_bits64(expected) {
             return Error("dot order")
         }
     }
-    for stride in [17u64, 19u64, 23u64] {
-        let mut a = fixture(4, stride, 23)
+    for stride in [9u64, 17u64, 19u64, 23u64] {
+        let mut a = fixture(11, stride, 23)
         let mut backing: List[f64] = list.with_capacity(stride + 1)
         list.push(mut backing, 99.0)
         for k in 0u64 .. stride {
-            list.push(mut backing, 1.0)
+            list.push(mut backing, float.from_int(1 + k % 5))
             a.data[k] = source[k % 19]
+            a.data[9 * stride + k] = source[k % 19]
         }
         a.data[stride + 4] = float.from_bits64(0x8000000000000000)
         a.data[2 * stride + 8] = float.from_bits64(0x7ff0000000000000)
-        a.data[3 * stride + 16] = float.from_bits64(0x7ff8000000000001)
+        a.data[3 * stride + 7] = float.from_bits64(0x7ff8000000000001)
         let v = list.slice(backing, 1, stride + 1)
-        let mut got: List[f64] = list.with_capacity(4)
-        list.fill(mut got, 4, 0.0)
+        let mut got: List[f64] = list.with_capacity(11)
+        list.fill(mut got, 11, 0.0)
         mul_vec_into(mut got, a, v)
         let bulk = stride - stride % 8
-        for r in 0u64 .. 4 {
+        for r in 0u64 .. 11 {
             let mut residues: Inline[f64, 8] = [0.0; 8]
             for k in 0u64 .. bulk {
-                residues[k % 8] += a.data[r * stride + k] * v[k]
+                residues[k % 8] = float.mul_add(a.data[r * stride + k], v[k], residues[k % 8])
             }
             let mut expected = ((residues[0] + residues[1]) + (residues[2] + residues[3]))
                 + ((residues[4] + residues[5]) + (residues[6] + residues[7]))
             for k in bulk .. stride {
-                expected += a.data[r * stride + k] * v[k]
+                expected = float.mul_add(a.data[r * stride + k], v[k], expected)
             }
             if float.to_bits64(got[r]) != float.to_bits64(expected) {
                 return Error("odd-stride GEMV differs from the ordered scalar reference")
@@ -200,7 +208,7 @@ fn textbook_lu(mut a: Matrix) -> List[u64] {
             let multiplier = get(a, i, k) / get(a, k, k)
             set(mut a, i, k, multiplier)
             for j in k + 1 .. n {
-                set(mut a, i, j, get(a, i, j) - multiplier * get(a, k, j))
+                set(mut a, i, j, float.mul_add(-multiplier, get(a, k, j), get(a, i, j)))
             }
         }
     }
@@ -216,7 +224,7 @@ fn textbook_cholesky(mut a: Matrix) {
         }
         for i in k + 1 .. a.rows {
             for j in i .. a.rows {
-                set(mut a, i, j, get(a, i, j) - get(a, k, i) * get(a, k, j))
+                set(mut a, i, j, float.mul_add(-get(a, k, i), get(a, k, j), get(a, i, j)))
             }
         }
         for j in 0u64 .. k {
@@ -233,7 +241,7 @@ fn textbook_back(a: Matrix, mut b: Matrix) {
         for j in 0u64 .. b.cols {
             set(mut b, k, j, get(b, k, j) / get(a, k, k))
             for i in 0u64 .. k {
-                set(mut b, i, j, get(b, i, j) - get(a, i, k) * get(b, k, j))
+                set(mut b, i, j, float.mul_add(-get(a, i, k), get(b, k, j), get(b, i, j)))
             }
         }
     }
@@ -243,12 +251,11 @@ fn textbook_reflect(a: Matrix, k: u64, tau: f64, mut b: Matrix) {
     for j in 0u64 .. b.cols {
         let mut weight = get(b, k, j)
         for i in k + 1 .. a.rows {
-            weight += get(a, i, k) * get(b, i, j)
+            weight = float.mul_add(get(a, i, k), get(b, i, j), weight)
         }
-        weight *= tau
-        set(mut b, k, j, get(b, k, j) - weight)
+        set(mut b, k, j, float.mul_add(-tau, weight, get(b, k, j)))
         for i in k + 1 .. a.rows {
-            set(mut b, i, j, get(b, i, j) - get(a, i, k) * weight)
+            set(mut b, i, j, float.mul_add(-tau * get(a, i, k), weight, get(b, i, j)))
         }
     }
 }
@@ -278,7 +285,7 @@ pub fn factors_and_solves_equal_textbook_loops_bitwise() -> Result[(), String] {
         130u64,
     ] {
         let a = fixture(n, n, 100 + n)
-        for width in [1u64, 2u64, 7u64, 8u64, 13u64] {
+        for width in [1u64, 2u64, 7u64, 8u64, 27u64] {
             let b = fixture(n, width, 7)
             let mut packed = aligned_copy(a)
             let pivots = textbook_lu(mut packed)
@@ -295,7 +302,12 @@ pub fn factors_and_solves_equal_textbook_loops_bitwise() -> Result[(), String] {
             for i in 0u64 .. n {
                 for j in 0u64 .. width {
                     for k in 0u64 .. i {
-                        set(mut want, i, j, get(want, i, j) - get(packed, i, k) * get(want, k, j))
+                        set(
+                            mut want,
+                            i,
+                            j,
+                            float.mul_add(-get(packed, i, k), get(want, k, j), get(want, i, j)),
+                        )
                     }
                 }
             }
@@ -324,7 +336,12 @@ pub fn factors_and_solves_equal_textbook_loops_bitwise() -> Result[(), String] {
             for i in 0u64 .. n {
                 for j in 0u64 .. width {
                     for k in 0u64 .. i {
-                        set(mut want, i, j, get(want, i, j) - get(upper, k, i) * get(want, k, j))
+                        set(
+                            mut want,
+                            i,
+                            j,
+                            float.mul_add(-get(upper, k, i), get(want, k, j), get(want, i, j)),
+                        )
                     }
                     set(mut want, i, j, get(want, i, j) / get(upper, i, i))
                 }
@@ -742,7 +759,7 @@ pub fn in_place_operations_admit_nothing() -> Result[(), String] {
 }
 
 /// bug: Geometric capacity growth exceeds the stated workspace.
-/// oracle: One exact matrix allocation, one pivot array, and two QR work rows.
+/// oracle: One exact matrix allocation, one pivot array, and a QR work row and work column.
 @test
 pub fn allocating_operations_fit_their_stated_bytes() -> Result[(), String] {
     let a = fixture(5, 5, 47)
@@ -759,7 +776,7 @@ pub fn allocating_operations_fit_their_stated_bytes() -> Result[(), String] {
         return Error("LU pivot allocation exceeded")
     }
     let b = fixture(9, 5, 83)
-    let alloc_qr = bound bytes 80 {
+    let alloc_qr = bound bytes 112 {
         qr(take b)
     }
     let Ok(take q) = alloc_qr else {

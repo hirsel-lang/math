@@ -13,12 +13,37 @@ pub fn qr(take a: Matrix) -> Qr {
         return qr_blocked(take a)
     }
     let mut strengths: List[f64] = list.with_capacity(a.cols)
-    let mut work: List[f64] = list.with_capacity_aligned(a.cols, 64)
-    list.fill(mut work, a.cols, 0.0)
-    for k in 0u64 .. a.cols {
-        let diagonal = k * a.cols + k
-        let alpha = a.data[diagonal]
-        let magnitude = column_norm(a.data, diagonal, a.cols)
+    let mut v: List[f64] = list.with_capacity(a.rows)
+    list.fill(mut v, a.rows, 0.0)
+    let cols = a.cols
+    if cols > 0 {
+        factor_reflectors(mut a.data, cols, 0, cols, mut strengths, mut v)
+    }
+    Qr(packed: take a, strengths: take strengths)
+}
+
+// Factors the first cols of the columns of xs, whose rows lie `width` cells apart from `at` on. Its
+// other columns take part in the reflections. The diagonal starts at row `first`. `v` has room for a
+// column.
+fn factor_reflectors(
+    mut xs: List[f64],
+    width: u64,
+    first: u64,
+    cols: u64,
+    mut strengths: List[f64],
+    mut v: List[f64],
+) {
+    let rows = list.len(xs) / width
+    for q in 0u64 .. cols {
+        let top = (first + q) * width
+        let below = rows - first - q - 1
+        let mut at = top + q
+        let alpha = xs[at]
+        for i in 0u64 .. below {
+            at += width
+            v[i] = xs[at]
+        }
+        let magnitude = norm(alpha, v, below)
         if float.eq(magnitude, 0.0) {
             list.push(mut strengths, 0.0)
             continue
@@ -29,99 +54,145 @@ pub fn qr(take a: Matrix) -> Qr {
             magnitude
         }
         let tau = 1.0 - alpha / beta
-        a.data[diagonal] = beta
-        scale_tail(mut a.data, diagonal + a.cols, a.cols, alpha, beta)
-        let width = a.cols - k - 1
-        let mut from = 0u64
-        while width - from >= 4 {
-            let mut weight: Simd[f64, 4] = list.lanes(a.data, diagonal + 1 + from)
-            for i in k + 1 .. a.rows {
-                let at = i * a.cols + k
-                let row: Simd[f64, 4] = list.lanes(a.data, at + 1 + from)
-                weight = simd.add(weight, simd.mul(simd.splat(a.data[at]), row))
-            }
-            list.set_lanes(mut work, k + 1 + from, weight)
-            from += 4
-        }
-        for j in k + 1 + from .. a.cols {
-            let mut weight = a.data[k * a.cols + j]
-            for i in k + 1 .. a.rows {
-                weight += a.data[i * a.cols + k] * a.data[i * a.cols + j]
-            }
-            work[j] = weight
-        }
-        axpy_at(mut a.data, diagonal + 1, -tau, work, k + 1, width)
-        for i in k + 1 .. a.rows {
-            let at = i * a.cols + k
-            axpy_at(mut a.data, at + 1, -tau * a.data[at], work, k + 1, width)
-        }
         list.push(mut strengths, tau)
+        scale_tail(mut v, below, alpha, beta)
+        at = top + q
+        xs[at] = beta
+        for i in 0u64 .. below {
+            at += width
+            xs[at] = v[i]
+        }
+        reflect_columns(mut xs, top, width, q + 1, list.slice(v, 0, below), tau)
     }
-    Qr(packed: take a, strengths: take strengths)
 }
 
-// The norm of the cells of xs `stride` apart from `at` on.
-fn column_norm(xs: List[f64], at: u64, stride: u64) -> f64 {
-    let mut even: f64 = 0.0
-    let mut odd: f64 = 0.0
-    let mut i = at
-    while i + stride < list.len(xs) {
-        even += xs[i] * xs[i]
-        odd += xs[i + stride] * xs[i + stride]
-        i += 2 * stride
-    }
-    if i < list.len(xs) {
-        even += xs[i] * xs[i]
-    }
-    let sum = even + odd
+// The norm of alpha and the first count cells of xs.
+fn norm(alpha: f64, xs: List[f64], count: u64) -> f64 {
+    let sum = fused(alpha, alpha, dot_at(xs, 0, xs, 0, count))
     // In this range no square overflowed, and those that underflowed do not count.
     if float.gt(sum, 1e-280) && float.lt(sum, 1e300) {
         return float.sqrt(sum)
     }
-    scaled_norm(xs, at, stride)
-}
-
-// A scaled sum of squares neither overflows nor underflows.
-fn scaled_norm(xs: List[f64], at: u64, stride: u64) -> f64 {
-    let mut largest: f64 = 0.0
+    // A scaled sum of squares neither overflows nor underflows.
+    let mut largest = float.abs(alpha)
+    if !std.float.is_finite(largest) {
+        return largest
+    }
     let mut ssq: f64 = 1.0
-    let mut i = at
-    while i < list.len(xs) {
+    for i in 0u64 .. count {
         let x = float.abs(xs[i])
         if !std.float.is_finite(x) {
             return x
         }
         if float.gt(x, largest) {
             let ratio = largest / x
-            ssq = 1.0 + ssq * ratio * ratio
+            ssq = fused(ssq * ratio, ratio, 1.0)
             largest = x
         } else if float.gt(x, 0.0) {
             let ratio = x / largest
-            ssq += ratio * ratio
+            ssq = fused(ratio, ratio, ssq)
         }
-        i += stride
     }
     largest * float.sqrt(ssq)
 }
 
-// Divides the cells of xs `stride` apart from `at` on by alpha - beta.
-fn scale_tail(mut xs: List[f64], at: u64, stride: u64, alpha: f64, beta: f64) {
+// Divides the first count cells of xs by alpha - beta.
+fn scale_tail(mut xs: List[f64], count: u64, alpha: f64, beta: f64) {
     let size = float.abs(beta)
     // In this range the reciprocal of the difference is finite and not subnormal.
-    let safe = float.gt(size, 1e-290) && float.lt(size, 1e290)
-    let scale = if safe {
-        1.0 / (alpha - beta)
-    } else {
-        alpha / beta - 1.0
-    }
-    let mut i = at
-    while i < list.len(xs) {
-        xs[i] = if safe {
-            xs[i] * scale
-        } else {
-            xs[i] / beta / scale
+    if float.gt(size, 1e-290) && float.lt(size, 1e290) {
+        let scale = 1.0 / (alpha - beta)
+        let mut i = 0u64
+        while count - i >= 4 {
+            let cells: Simd[f64, 4] = list.lanes(xs, i)
+            list.set_lanes(mut xs, i, simd.mul(cells, simd.splat(scale)))
+            i += 4
         }
-        i += stride
+        while i < count {
+            xs[i] = xs[i] * scale
+            i += 1
+        }
+        return
+    }
+    let scale = alpha / beta - 1.0
+    for i in 0u64 .. count {
+        xs[i] = xs[i] / beta / scale
+    }
+}
+
+// Applies I - tau v v^T to columns first to `width` of the row at `top` and those after it. v is a one
+// and then the cells of `tail`.
+fn reflect_columns(mut xs: List[f64], top: u64, width: u64, first: u64, tail: List[f64], tau: f64) {
+    let scale: Simd[f64, 4] = simd.splat(-tau)
+    let mut j = first
+    while width >= 8 && j < width {
+        // The last strip takes columns before it along, which stay as they are.
+        let from = std.order.min(j, width - 8)
+        let skip: Simd[f64, 4] = simd.splat(float.from_int(j - from))
+        let own_low = simd.ge(simd.from([0.0, 1.0, 2.0, 3.0]), skip)
+        let own_high = simd.ge(simd.from([4.0, 5.0, 6.0, 7.0]), skip)
+        let top_low: Simd[f64, 4] = list.lanes(xs, top + from)
+        let top_high: Simd[f64, 4] = list.lanes(xs, top + from + 4)
+        let mut low = top_low
+        let mut high = top_high
+        let mut row = top + from
+        for f in tail {
+            row += width
+            let x: Simd[f64, 4] = simd.splat(f)
+            low = simd.mul_add(x, list.lanes(xs, row), low)
+            high = simd.mul_add(x, list.lanes(xs, row + 4), high)
+        }
+        let left_low = simd.mul_add(low, scale, top_low)
+        let left_high = simd.mul_add(high, scale, top_high)
+        list.set_lanes(mut xs, top + from, simd.select(own_low, left_low, top_low))
+        list.set_lanes(mut xs, top + from + 4, simd.select(own_high, left_high, top_high))
+        row = top + from
+        for f in tail {
+            row += width
+            let x = simd.mul(scale, simd.splat(f))
+            let cells_low: Simd[f64, 4] = list.lanes(xs, row)
+            let cells_high: Simd[f64, 4] = list.lanes(xs, row + 4)
+            let next_low = simd.mul_add(x, low, cells_low)
+            let next_high = simd.mul_add(x, high, cells_high)
+            list.set_lanes(mut xs, row, simd.select(own_low, next_low, cells_low))
+            list.set_lanes(mut xs, row + 4, simd.select(own_high, next_high, cells_high))
+        }
+        j = from + 8
+    }
+    while width - j >= 4 {
+        let above: Simd[f64, 4] = list.lanes(xs, top + j)
+        let mut weight = above
+        let mut row = top + j
+        for f in tail {
+            row += width
+            weight = simd.mul_add(simd.splat(f), list.lanes(xs, row), weight)
+        }
+        list.set_lanes(mut xs, top + j, simd.mul_add(weight, scale, above))
+        row = top + j
+        for f in tail {
+            row += width
+            let cells: Simd[f64, 4] = list.lanes(xs, row)
+            list.set_lanes(mut xs, row, simd.mul_add(simd.mul(scale, simd.splat(f)), weight, cells))
+        }
+        j += 4
+    }
+    let narrow: Simd[f64, 2] = simd.splat(-tau)
+    while j < width {
+        let mut weight: Simd[f64, 2] = simd.splat(xs[top + j])
+        let mut row = top + j
+        for f in tail {
+            row += width
+            let x: Simd[f64, 2] = simd.splat(f)
+            weight = simd.mul_add(x, simd.splat(xs[row]), weight)
+        }
+        xs[top + j] = fused(simd.extract(weight, 0), -tau, xs[top + j])
+        row = top + j
+        for f in tail {
+            row += width
+            let x = simd.mul(narrow, simd.splat(f))
+            xs[row] = simd.extract(simd.mul_add(x, weight, simd.splat(xs[row])), 0)
+        }
+        j += 1
     }
 }
 
@@ -135,23 +206,25 @@ const WIDTH: u64 = 8
 const REFLECTORS: u64 = 32
 
 // Works on blocks of 32 columns. Eight columns at a time apply the block's earlier reflectors
-// together and then factor. The workspace is 72 cells for each row, and 1280 more. Rows of zeros
+// together and then factor. The workspace is 73 cells for each row, and 1280 more. Rows of zeros
 // round it up to whole tiles of the kernel.
 fn qr_blocked(take a: Matrix) -> Qr {
     let n = a.cols
     let mut strengths: List[f64] = list.with_capacity(n)
     let room = (a.rows + 3) / 4 * 4
     // V by rows and by columns, with its zeros and ones, and eight columns of the matrix.
-    let mut v: List[f64] = list.with_capacity_aligned(REFLECTORS * room, 64)
+    let mut v: List[f64] = list.with_capacity(REFLECTORS * room)
     list.fill(mut v, REFLECTORS * room, 0.0)
-    let mut columns: List[f64] = list.with_capacity_aligned(REFLECTORS * room, 64)
+    let mut columns: List[f64] = list.with_capacity(REFLECTORS * room)
     list.fill(mut columns, REFLECTORS * room, 0.0)
-    let mut strip: List[f64] = list.with_capacity_aligned(WIDTH * room, 64)
+    let mut strip: List[f64] = list.with_capacity(WIDTH * room)
     list.fill(mut strip, WIDTH * room, 0.0)
+    let mut column: List[f64] = list.with_capacity(room)
+    list.fill(mut column, room, 0.0)
     // V^T times a strip, and the transpose of -T.
-    let mut w: List[f64] = list.with_capacity_aligned(WIDTH * REFLECTORS, 64)
+    let mut w: List[f64] = list.with_capacity(WIDTH * REFLECTORS)
     list.fill(mut w, WIDTH * REFLECTORS, 0.0)
-    let mut t: List[f64] = list.with_capacity_aligned(REFLECTORS * REFLECTORS, 64)
+    let mut t: List[f64] = list.with_capacity(REFLECTORS * REFLECTORS)
     list.fill(mut t, REFLECTORS * REFLECTORS, 0.0)
     let mut base = 0u64
     while base < n {
@@ -168,7 +241,7 @@ fn qr_blocked(take a: Matrix) -> Qr {
                 reflect(mut strip, v, t, mut w, rows, done)
             }
             if j < end {
-                factor_strip(mut strip, done, cols, mut strengths)
+                factor_reflectors(mut strip, WIDTH, done, cols, mut strengths, mut column)
             }
             store_strip(mut a.data, base * n + j, n, cols, strip, a.rows - base)
             if j < end && j + cols < n {
@@ -195,11 +268,7 @@ fn qr_blocked(take a: Matrix) -> Qr {
                         while i <= q {
                             let row: Simd[f64, 4] = list.lanes(t, REFLECTORS * q + i)
                             let sum: Simd[f64, 4] = list.lanes(t, REFLECTORS * k + i)
-                            list.set_lanes(
-                                mut t,
-                                REFLECTORS * k + i,
-                                simd.add(sum, simd.mul(f, row)),
-                            )
+                            list.set_lanes(mut t, REFLECTORS * k + i, simd.mul_add(f, row, sum))
                             i += 4
                         }
                     }
@@ -255,39 +324,10 @@ fn store_strip(mut xs: List[f64], at: u64, stride: u64, cols: u64, strip: List[f
     }
 }
 
-// Writes four rows of four as columns, to rows of xs that lie `stride` apart from `to` on.
-fn store_columns(
-    mut xs: List[f64],
-    to: u64,
-    stride: u64,
-    r0: Simd[f64, 4],
-    r1: Simd[f64, 4],
-    r2: Simd[f64, 4],
-    r3: Simd[f64, 4],
-) {
-    let even_top = simd.shuffle(r0, r1, [0, 4, 2, 6])
-    let odd_top = simd.shuffle(r0, r1, [1, 5, 3, 7])
-    let even_bottom = simd.shuffle(r2, r3, [0, 4, 2, 6])
-    let odd_bottom = simd.shuffle(r2, r3, [1, 5, 3, 7])
-    list.set_lanes(mut xs, to, simd.shuffle(even_top, even_bottom, [0, 1, 4, 5]))
-    list.set_lanes(mut xs, to + stride, simd.shuffle(odd_top, odd_bottom, [0, 1, 4, 5]))
-    list.set_lanes(mut xs, to + 2 * stride, simd.shuffle(even_top, even_bottom, [2, 3, 6, 7]))
-    list.set_lanes(mut xs, to + 3 * stride, simd.shuffle(odd_top, odd_bottom, [2, 3, 6, 7]))
-}
-
 // Writes the eight columns of a strip as rows of xs, `rows` cells each, from `at` on.
 fn store_turned(mut xs: List[f64], at: u64, rows: u64, strip: List[f64]) {
-    for tile in 0u64 .. rows / 4 {
-        let i = 4 * tile
-        for half in 0u64 .. 2 {
-            let from = WIDTH * i + 4 * half
-            let r0: Simd[f64, 4] = list.lanes(strip, from)
-            let r1: Simd[f64, 4] = list.lanes(strip, from + WIDTH)
-            let r2: Simd[f64, 4] = list.lanes(strip, from + 2 * WIDTH)
-            let r3: Simd[f64, 4] = list.lanes(strip, from + 3 * WIDTH)
-            store_columns(mut xs, at + 4 * half * rows + i, rows, r0, r1, r2, r3)
-        }
-    }
+    turn(mut xs, at, rows, 4, strip, 0, WIDTH, 4 * WIDTH, rows / 4)
+    turn(mut xs, at + 4 * rows, rows, 4, strip, 4, WIDTH, 4 * WIDTH, rows / 4)
 }
 
 // Sets w to V^T times a strip, for the first count columns of V, a multiple of four.
@@ -334,94 +374,33 @@ fn reflect(
     }
 }
 
-// Factors the first cols columns of a strip from row `first` on.
-fn factor_strip(mut strip: List[f64], first: u64, cols: u64, mut strengths: List[f64]) {
-    for q in 0u64 .. cols {
-        let top = WIDTH * (first + q)
-        let alpha = strip[top + q]
-        let magnitude = column_norm(strip, top + q, WIDTH)
-        if float.eq(magnitude, 0.0) {
-            list.push(mut strengths, 0.0)
-            continue
-        }
-        let beta = if float.ge(alpha, 0.0) {
-            -magnitude
-        } else {
-            magnitude
-        }
-        let tau = 1.0 - alpha / beta
-        list.push(mut strengths, tau)
-        // Columns up to q take no part.
-        let mut keep: Inline[f64, 8] = [0.0; 8]
-        for p in q + 1 .. WIDTH {
-            keep[p] = tau
-        }
-        let mut low: Simd[f64, 4] = list.lanes(strip, top)
-        let mut high: Simd[f64, 4] = list.lanes(strip, top + 4)
-        let mut at = top + WIDTH
-        scale_tail(mut strip, at + q, WIDTH, alpha, beta)
-        while at < list.len(strip) {
-            let x: Simd[f64, 4] = simd.splat(strip[at + q])
-            low = simd.add(low, simd.mul(x, list.lanes(strip, at)))
-            high = simd.add(high, simd.mul(x, list.lanes(strip, at + 4)))
-            at += WIDTH
-        }
-        low = simd.mul(low, simd.from([keep[0], keep[1], keep[2], keep[3]]))
-        high = simd.mul(high, simd.from([keep[4], keep[5], keep[6], keep[7]]))
-        let top_low: Simd[f64, 4] = list.lanes(strip, top)
-        let top_high: Simd[f64, 4] = list.lanes(strip, top + 4)
-        list.set_lanes(mut strip, top, simd.sub(top_low, low))
-        list.set_lanes(mut strip, top + 4, simd.sub(top_high, high))
-        strip[top + q] = beta
-        at = top + WIDTH
-        while at < list.len(strip) {
-            let x: Simd[f64, 4] = simd.splat(strip[at + q])
-            let row_low: Simd[f64, 4] = list.lanes(strip, at)
-            let row_high: Simd[f64, 4] = list.lanes(strip, at + 4)
-            list.set_lanes(mut strip, at, simd.sub(row_low, simd.mul(x, low)))
-            list.set_lanes(mut strip, at + 4, simd.sub(row_high, simd.mul(x, high)))
-            at += WIDTH
-        }
-    }
-}
-
-fn apply_reflector(f: Qr, k: u64, mut b: Matrix) {
-    let tau = f.strengths[k]
-    if float.eq(tau, 0.0) {
-        return
-    }
+// Applies the reflectors to b, the last first if `backward`.
+fn apply_reflectors(f: Qr, mut b: Matrix, backward: bool) {
     let a = view f.packed
-    let width = b.cols
-    let mut from = 0u64
-    while width - from >= 4 {
-        let first = k * width + from
-        let top: Simd[f64, 4] = list.lanes(b.data, first)
-        let mut weight = top
-        for i in k + 1 .. a.rows {
-            let row: Simd[f64, 4] = list.lanes(b.data, i * width + from)
-            weight = simd.add(weight, simd.mul(simd.splat(a.data[i * a.cols + k]), row))
+    let n = a.cols
+    let mut columns: List[f64] = list.with_capacity(4 * a.rows)
+    list.fill(mut columns, 4 * a.rows, 0.0)
+    let blocks = (n + 3) / 4
+    for count in 0u64 .. blocks {
+        let j = if backward {
+            4 * (blocks - 1 - count)
+        } else {
+            4 * count
         }
-        weight = simd.mul(weight, simd.splat(tau))
-        list.set_lanes(mut b.data, first, simd.sub(top, weight))
-        for i in k + 1 .. a.rows {
-            let at = i * width + from
-            let row: Simd[f64, 4] = list.lanes(b.data, at)
-            let change = simd.mul(weight, simd.splat(a.data[i * a.cols + k]))
-            list.set_lanes(mut b.data, at, simd.sub(row, change))
-        }
-        from += 4
-    }
-    for j in from .. width {
-        let first = k * width + j
-        let mut weight = b.data[first]
-        for i in k + 1 .. a.rows {
-            weight += a.data[i * a.cols + k] * b.data[i * width + j]
-        }
-        weight *= tau
-        b.data[first] = b.data[first] - weight
-        for i in k + 1 .. a.rows {
-            let at = i * width + j
-            b.data[at] = b.data[at] - a.data[i * a.cols + k] * weight
+        let cols = std.order.min(n - j, 4)
+        turn_columns(mut columns, a.rows, a.data, j * n + j, n, a.rows - j, cols)
+        for own in 0u64 .. cols {
+            let p = if backward {
+                cols - 1 - own
+            } else {
+                own
+            }
+            let k = j + p
+            let tau = f.strengths[k]
+            if !float.eq(tau, 0.0) {
+                let v = list.slice(columns, p * a.rows + p + 1, p * a.rows + a.rows - j)
+                reflect_columns(mut b.data, k * b.cols, b.cols, 0, v, tau)
+            }
         }
     }
 }
@@ -448,9 +427,7 @@ pub fn qr_solve(f: Qr, mut b: Matrix) -> Result[(), Error] {
             return Error(RankDeficient(i))
         }
     }
-    for i in 0u64 .. a.cols {
-        apply_reflector(f, i, mut b)
-    }
+    apply_reflectors(f, mut b, false)
     let width = b.cols
     back_substitute(a.data, a.cols, mut b.data, width)
     list.truncate(mut b.data, a.cols * width)
@@ -473,12 +450,10 @@ pub fn qr_r(f: Qr) -> Matrix {
 pub fn qr_q(f: Qr) -> Matrix {
     let a = view f.packed
     let mut q = result.unwrap(zeros(a.rows, a.cols))
-    let mut k = a.cols
-    while k > 0 {
-        k -= 1
+    for k in 0u64 .. a.cols {
         q.data[k * a.cols + k] = 1.0
-        apply_reflector(f, k, mut q)
     }
+    apply_reflectors(f, mut q, true)
     take q
 }
 

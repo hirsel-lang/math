@@ -97,8 +97,27 @@ pub fn mul_vec_into(mut y: List[f64], a: Matrix, x: List[f64]) {
     if list.len(y) != a.rows || list.len(x) != a.cols {
         fail("matrix vector shape mismatch")
     }
-    for i in 0u64 .. a.rows {
-        y[i] = dot_at(a.data, i * a.cols, x, 0, a.cols)
+    let mut i = 0u64
+    while i < a.rows {
+        let rows = order.min(a.rows - i, 4)
+        if rows < 4 && a.cols < 16 {
+            y[i] = dot_at(a.data, i * a.cols, x, 0, a.cols)
+            i += 1
+            continue
+        }
+        let sums = dot_fours(a.data, i * a.cols, rows, x)
+        if rows == 4 {
+            list.set_lanes(mut y, i, sums)
+        } else {
+            y[i] = simd.extract(sums, 0)
+            if rows > 1 {
+                y[i + 1] = simd.extract(sums, 1)
+            }
+            if rows > 2 {
+                y[i + 2] = simd.extract(sums, 2)
+            }
+        }
+        i += rows
     }
 }
 
@@ -111,6 +130,10 @@ pub fn mul_into(mut c: Matrix, a: Matrix, b: Matrix) {
         return
     }
     let n = c.cols
+    if n < 8 && c.rows * a.cols >= 64 {
+        narrow_product(mut c, a, b)
+        return
+    }
     if c.rows < 4 || n < 8 || a.cols < 4 {
         list.fill_slice(mut c.data, 0, list.len(c.data), 0.0)
         for r in 0u64 .. c.rows {
@@ -146,6 +169,79 @@ fn product_strip(mut c: Matrix, a: Matrix, b: Matrix, j: u64) {
             store_tile(mut c.data, at, n, rows, 0, t)
         }
         i += rows
+    }
+}
+
+// Fewer than eight columns take zeros along.
+fn narrow_product(mut c: Matrix, a: Matrix, b: Matrix) {
+    let n = c.cols
+    let mut packed: Inline[f64, 512] = [0.0; 512]
+    let mut from = 0u64
+    loop {
+        let count = order.min(a.cols - from, 64)
+        for k in 0u64 .. count {
+            for p in 0u64 .. n {
+                packed[8 * k + p] = b.data[(from + k) * n + p]
+            }
+        }
+        let strip = inline.as_list(packed)
+        let mut i = 0u64
+        while i < c.rows {
+            let rows = order.min(c.rows - i, 4)
+            let left = i * a.cols + from
+            let mut cells: Inline[f64, 32] = [0.0; 32]
+            if from != 0 {
+                for r in 0u64 .. rows {
+                    for p in 0u64 .. n {
+                        cells[8 * r + p] = c.data[(i + r) * n + p]
+                    }
+                }
+            }
+            if count >= 4 {
+                let t = add_fours(
+                    inline.as_list(cells),
+                    0,
+                    8,
+                    a.data,
+                    left,
+                    a.cols,
+                    rows,
+                    strip,
+                    count,
+                )
+                for v in 0u64 .. 8 {
+                    inline.set_lanes(mut cells, 4 * v, t[v])
+                }
+            }
+            if count % 4 != 0 {
+                let t = add_rest(
+                    inline.as_list(cells),
+                    0,
+                    8,
+                    a.data,
+                    left,
+                    a.cols,
+                    rows,
+                    strip,
+                    0,
+                    8,
+                    count,
+                )
+                for v in 0u64 .. 8 {
+                    inline.set_lanes(mut cells, 4 * v, t[v])
+                }
+            }
+            for r in 0u64 .. rows {
+                for p in 0u64 .. n {
+                    c.data[(i + r) * n + p] = cells[8 * r + p]
+                }
+            }
+            i += rows
+        }
+        from += count
+        if from >= a.cols {
+            return
+        }
     }
 }
 
