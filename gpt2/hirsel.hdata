@@ -3,7 +3,9 @@ pkg_v1.Package(
     version: "1.0.0",
     min_hirsel: "0.6.0",
     description: Some("GPT-2 FP32 training, bit-equal to llm.c at every worker count."),
+    license: Some("MIT"),
     charge: ChargeV1,
+    assets: Some(["NOTICES.md"]),
     sources: [
         ("gpt2.hirsel", "model"),
         ("gpt2_pass.hirsel", "model"),

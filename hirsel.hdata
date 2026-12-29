@@ -3,12 +3,14 @@ pkg_v1.Workspace(
     root_package: Some(Package(
         name: "hirsel.ai/math",
         version: "1.0.3",
-        min_hirsel: "0.5.0",
+        min_hirsel: "0.6.0",
         description: Some(
             "Double-precision geometry, SIMD linear algebra, FFT, statistics and distributions.",
         ),
         topics: Some(["math", "linalg", "fft", "statistics", "geometry"]),
+        license: Some("MIT AND LicenseRef-SunPro"),
         charge: ChargeV1,
+        assets: Some(["NOTICES.md"]),
         sources: [
             ("math.hirsel", "math"),
             ("vec2.hirsel", "vec2"),

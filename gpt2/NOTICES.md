@@ -3,7 +3,7 @@
 ## llm.c
 
 `gpt2.hirsel`, `gpt2_pass.hirsel` and `gpt2_grads.hirsel` port the layers, checkpoint
-layout and evaluation order of `train_gpt2.c` from [llm.c at f1e2ace](https://github.com/karpathy/llm.c/blob/f1e2ace/train_gpt2.c),
+layout and evaluation order of `train_gpt2.c` from [llm.c at f1e2ace651495b74ae22d45d1723443fd00ecd3a](https://github.com/karpathy/llm.c/blob/f1e2ace651495b74ae22d45d1723443fd00ecd3a/train_gpt2.c),
 available under the MIT license.
 
 Copyright (c) 2024 Andrej Karpathy
