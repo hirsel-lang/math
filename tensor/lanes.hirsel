@@ -146,6 +146,14 @@ fn move_across(mut out: List[f32], d: Region, x: List[f32], at: u64, col: u64, n
     }
 }
 
+// Writes eight elements two apart and keeps those between them.
+fn put_even(mut out: List[f32], to: u64, v: Simd[f32, 8]) {
+    let a: Simd[f32, 8] = list.lanes(out, to)
+    let b: Simd[f32, 8] = list.lanes(out, to + 7)
+    list.set_lanes(mut out, to, simd.shuffle(v, a, [0, 9, 1, 11, 2, 13, 3, 15]))
+    list.set_lanes(mut out, to + 7, simd.shuffle(v, b, [8, 4, 10, 5, 12, 6, 14, 7]))
+}
+
 fn move_region(mut out: List[f32], d: Region, x: List[f32], s: Region, rows: u64, cols: u64) {
     if rows == 0 || cols == 0 {
         return
@@ -168,48 +176,103 @@ fn move_region(mut out: List[f32], d: Region, x: List[f32], s: Region, rows: u64
         } else if d.col == 1 && s.col == 2 && cols >= 4 {
             move_even(mut out, to, x, at, cols)
         } else {
-            for j in 0u64 .. cols {
-                out[to + j * d.col] = x[at + j * s.col]
+            let mut j = 0u64
+            if d.col == 2 && s.col == 1 {
+                while j + 8 <= cols {
+                    put_even(mut out, to + 2 * j, list.lanes(x, at + j))
+                    j += 8
+                }
+            } else if d.col == 2 && s.col == 0 {
+                let v: Simd[f32, 8] = simd.splat(x[at])
+                while j + 8 <= cols {
+                    put_even(mut out, to + 2 * j, v)
+                    j += 8
+                }
+            }
+            let mut p = to + j * d.col
+            let mut q = at + j * s.col
+            for _ in j .. cols {
+                out[p] = x[q]
+                p += d.col
+                q += s.col
             }
         }
     }
 }
 
-// Adds x[at], x[at + step], ... to v in that order. Unrolling moves NaN normalization out of
+// Adds a region to v row after row. Unrolling moves NaN normalization out of
 // the dependency chain, so the latency of one addition is what remains.
-fn serial(v: f32, x: List[f32], at: u64, step: u64, n: u64) -> f32 {
+fn serial(v: f32, x: List[f32], s: Region, rows: u64, n: u64) -> f32 {
     let mut acc = v
-    let wide = n / 8
-    if step == 1 {
-        for q in 0u64 .. wide {
-            let r = list.slice(x, at + q * 8, at + q * 8 + 8)
-            acc = acc + r[0] + r[1] + r[2] + r[3] + r[4] + r[5] + r[6] + r[7]
+    let step = s.col
+    for i in 0u64 .. rows {
+        let run = list.slice(x, s.at + i * s.row, s.at + i * s.row + (n - 1) * step + 1)
+        let mut p = 0u64
+        if step == 1 {
+            for q in 0u64 .. n / 16 {
+                let r = list.slice(run, q * 16, q * 16 + 16)
+                let a = acc + r[0] + r[1] + r[2] + r[3] + r[4] + r[5] + r[6] + r[7]
+                acc = a + r[8] + r[9] + r[10] + r[11] + r[12] + r[13] + r[14] + r[15]
+            }
+            p = n / 16 * 16
+        } else {
+            for _ in 0u64 .. n / 16 {
+                let r = list.slice(run, p, p + 15 * step + 1)
+                let a = acc + r[0] + r[step] + r[2 * step] + r[3 * step]
+                let b = a + r[4 * step] + r[5 * step] + r[6 * step] + r[7 * step]
+                let c = b + r[8 * step] + r[9 * step] + r[10 * step] + r[11 * step]
+                acc = c + r[12 * step] + r[13 * step] + r[14 * step] + r[15 * step]
+                p += 16 * step
+            }
         }
-    } else {
-        for q in 0u64 .. wide {
-            let r = list.slice(x, at + q * 8 * step, at + (q * 8 + 7) * step + 1)
-            let half = acc + r[0] + r[step] + r[2 * step] + r[3 * step]
-            acc = half + r[4 * step] + r[5 * step] + r[6 * step] + r[7 * step]
+        if n & 8 != 0 {
+            let r = list.slice(run, p, p + 7 * step + 1)
+            let a = acc + r[0] + r[step] + r[2 * step] + r[3 * step]
+            acc = a + r[4 * step] + r[5 * step] + r[6 * step] + r[7 * step]
+            p += 8 * step
         }
-    }
-    for i in wide * 8 .. n {
-        acc += x[at + i * step]
+        if n & 4 != 0 {
+            let r = list.slice(run, p, p + 3 * step + 1)
+            acc = acc + r[0] + r[step] + r[2 * step] + r[3 * step]
+            p += 4 * step
+        }
+        if n & 2 != 0 {
+            acc = acc + run[p] + run[p + step]
+            p += 2 * step
+        }
+        if n & 1 != 0 {
+            acc += run[p]
+        }
     }
     acc
 }
 
-// Eight sums at once, each over its own run of n neighbours, runs `row` apart.
-fn eight_runs(start: Simd[f32, 8], x: List[f32], at: u64, row: u64, n: u64) -> Simd[f32, 8] {
-    let x0 = list.slice(x, at, at + n)
-    let x1 = list.slice(x, at + row, at + row + n)
-    let x2 = list.slice(x, at + 2 * row, at + 2 * row + n)
-    let x3 = list.slice(x, at + 3 * row, at + 3 * row + n)
-    let x4 = list.slice(x, at + 4 * row, at + 4 * row + n)
-    let x5 = list.slice(x, at + 5 * row, at + 5 * row + n)
-    let x6 = list.slice(x, at + 6 * row, at + 6 * row + n)
-    let x7 = list.slice(x, at + 7 * row, at + 7 * row + n)
+// Eight sums at once, each over its own run of n elements `step` apart, runs `row` apart.
+fn eight_runs(
+    start: Simd[f32, 8],
+    x: List[f32],
+    at: u64,
+    row: u64,
+    step: u64,
+    n: u64,
+) -> Simd[f32, 8] {
+    let len = (n - 1) * step + 1
+    let x0 = list.slice(x, at, at + len)
+    let x1 = list.slice(x, at + row, at + row + len)
+    let x2 = list.slice(x, at + 2 * row, at + 2 * row + len)
+    let x3 = list.slice(x, at + 3 * row, at + 3 * row + len)
+    let x4 = list.slice(x, at + 4 * row, at + 4 * row + len)
+    let x5 = list.slice(x, at + 5 * row, at + 5 * row + len)
+    let x6 = list.slice(x, at + 6 * row, at + 6 * row + len)
+    let x7 = list.slice(x, at + 7 * row, at + 7 * row + len)
     let mut acc = start
-    for q in 0u64 .. n / 8 {
+    // Of runs with step two the even columns count.
+    let wide = if step == 1 || step == 2 {
+        len / 8
+    } else {
+        0
+    }
+    for q in 0u64 .. wide {
         let j = q * 8
         let r0: Simd[f32, 8] = list.lanes(x0, j)
         let r1: Simd[f32, 8] = list.lanes(x1, j)
@@ -236,17 +299,32 @@ fn eight_runs(start: Simd[f32, 8], x: List[f32], at: u64, row: u64, n: u64) -> S
         let b6 = simd.shuffle(a5, a7, [0, 1, 8, 9, 4, 5, 12, 13])
         let b7 = simd.shuffle(a5, a7, [2, 3, 10, 11, 6, 7, 14, 15])
         let c0 = simd.add(acc, simd.shuffle(b0, b4, [0, 1, 2, 3, 8, 9, 10, 11]))
-        let c1 = simd.add(c0, simd.shuffle(b1, b5, [0, 1, 2, 3, 8, 9, 10, 11]))
-        let c2 = simd.add(c1, simd.shuffle(b2, b6, [0, 1, 2, 3, 8, 9, 10, 11]))
-        let c3 = simd.add(c2, simd.shuffle(b3, b7, [0, 1, 2, 3, 8, 9, 10, 11]))
-        let c4 = simd.add(c3, simd.shuffle(b0, b4, [4, 5, 6, 7, 12, 13, 14, 15]))
-        let c5 = simd.add(c4, simd.shuffle(b1, b5, [4, 5, 6, 7, 12, 13, 14, 15]))
-        let c6 = simd.add(c5, simd.shuffle(b2, b6, [4, 5, 6, 7, 12, 13, 14, 15]))
-        acc = simd.add(c6, simd.shuffle(b3, b7, [4, 5, 6, 7, 12, 13, 14, 15]))
+        if step == 2 {
+            let c2 = simd.add(c0, simd.shuffle(b2, b6, [0, 1, 2, 3, 8, 9, 10, 11]))
+            let c4 = simd.add(c2, simd.shuffle(b0, b4, [4, 5, 6, 7, 12, 13, 14, 15]))
+            acc = simd.add(c4, simd.shuffle(b2, b6, [4, 5, 6, 7, 12, 13, 14, 15]))
+        } else {
+            let c1 = simd.add(c0, simd.shuffle(b1, b5, [0, 1, 2, 3, 8, 9, 10, 11]))
+            let c2 = simd.add(c1, simd.shuffle(b2, b6, [0, 1, 2, 3, 8, 9, 10, 11]))
+            let c3 = simd.add(c2, simd.shuffle(b3, b7, [0, 1, 2, 3, 8, 9, 10, 11]))
+            let c4 = simd.add(c3, simd.shuffle(b0, b4, [4, 5, 6, 7, 12, 13, 14, 15]))
+            let c5 = simd.add(c4, simd.shuffle(b1, b5, [4, 5, 6, 7, 12, 13, 14, 15]))
+            let c6 = simd.add(c5, simd.shuffle(b2, b6, [4, 5, 6, 7, 12, 13, 14, 15]))
+            acc = simd.add(c6, simd.shuffle(b3, b7, [4, 5, 6, 7, 12, 13, 14, 15]))
+        }
     }
-    for j in n / 8 * 8 .. n {
-        let v: Inline[f32, 8] = [x0[j], x1[j], x2[j], x3[j], x4[j], x5[j], x6[j], x7[j]]
+    let mut p = wide * 8
+    for _ in (
+        if step == 2 {
+            wide * 4
+        } else {
+            wide * 8
+        }
+    )
+        .. n {
+        let v: Inline[f32, 8] = [x0[p], x1[p], x2[p], x3[p], x4[p], x5[p], x6[p], x7[p]]
         acc = simd.add(acc, simd.from(v))
+        p += step
     }
     acc
 }
@@ -321,7 +399,40 @@ fn put_eight(mut out: List[f32], to: u64, apart: u64, v: Simd[f32, 8]) {
     out[to + 7 * apart] = simd.extract(v, 7)
 }
 
-// Continues `groups` sums, `apart` apart in out, over the columns of a region in order.
+// Eight neighbouring sums over n rows of every other element of x, `row` apart.
+fn sum_even(mut out: List[f32], to: u64, x: List[f32], at: u64, row: u64, n: u64) {
+    let mut a: Simd[f32, 4] = list.lanes(out, to)
+    let mut b: Simd[f32, 4] = list.lanes(out, to + 4)
+    for q in 0u64 .. n / 4 {
+        let i = at + q * 4 * row
+        let j = i + row
+        let k = j + row
+        let l = k + row
+        let r0 = list.slice(x, i, i + 16)
+        let r1 = list.slice(x, j, j + 16)
+        let r2 = list.slice(x, k, k + 16)
+        let r3 = list.slice(x, l, l + 16)
+        let a1 = simd.add(simd.add(a, four_even(r0, 0)), four_even(r1, 0))
+        let b1 = simd.add(simd.add(b, four_even(r0, 8)), four_even(r1, 8))
+        a = simd.add(simd.add(a1, four_even(r2, 0)), four_even(r3, 0))
+        b = simd.add(simd.add(b1, four_even(r2, 8)), four_even(r3, 8))
+    }
+    for q in n / 4 * 4 .. n {
+        let r = list.slice(x, at + q * row, at + q * row + 16)
+        a = simd.add(a, four_even(r, 0))
+        b = simd.add(b, four_even(r, 8))
+    }
+    list.set_lanes(mut out, to, a)
+    list.set_lanes(mut out, to + 4, b)
+}
+
+fn four_even(x: List[f32], at: u64) -> Simd[f32, 4] {
+    let a: Simd[f32, 4] = list.lanes(x, at)
+    simd.shuffle(a, list.lanes(x, at + 4), [0, 2, 4, 6])
+}
+
+// Continues `groups` sums, `apart` apart in out, each over the columns of its row in order.
+// With `apart` zero there is one sum, over row after row.
 fn sum_region(
     mut out: List[f32],
     to: u64,
@@ -331,6 +442,22 @@ fn sum_region(
     groups: u64,
     n: u64,
 ) {
+    if apart == 0 {
+        out[to] = serial(out[to], x, s, groups, n)
+        return
+    }
+    if s.row == 0 {
+        // Every group has read the same elements so far.
+        let v = serial(out[to], x, Region(at: s.at, row: 0, col: s.col), 1, n)
+        if apart == 1 {
+            list.fill_slice(mut out, to, groups, v)
+        } else {
+            for i in 0u64 .. groups {
+                out[to + i * apart] = v
+            }
+        }
+        return
+    }
     let mut g = 0u64
     if s.row == 1 {
         while apart == 1 && g + 32 <= groups {
@@ -345,17 +472,24 @@ fn sum_region(
             put_eight(mut out, to + g * apart, apart, acc)
             g += 8
         }
-    } else if s.col == 1 {
+    } else if s.row == 2 && apart == 1 {
+        // The lanes of the last group end one past its last element.
+        let end = s.at + (n - 1) * s.col + 16
+        while g + 8 <= groups && end + 2 * g <= list.len(x) {
+            sum_even(mut out, to + g, x, s.at + 2 * g, s.col, n)
+            g += 8
+        }
+    } else {
         while g + 8 <= groups {
             let start = eight(out, to + g * apart, apart)
-            let end = eight_runs(start, x, s.at + g * s.row, s.row, n)
+            let end = eight_runs(start, x, s.at + g * s.row, s.row, s.col, n)
             put_eight(mut out, to + g * apart, apart, end)
             g += 8
         }
     }
     for i in g .. groups {
         let k = to + i * apart
-        out[k] = serial(out[k], x, s.at + i * s.row, s.col, n)
+        out[k] = serial(out[k], x, Region(at: s.at + i * s.row, row: 0, col: s.col), 1, n)
     }
 }
 
@@ -409,12 +543,17 @@ fn max_region(
     n: u64,
 ) {
     let mut g = 0u64
-    if (s.row == 1 || s.row == 2) && groups >= 8 {
+    if apart != 0 && groups >= 8 {
         while g < groups {
             g = std.order.min(g, groups - 8)
             let mut best = eight(out, to + g * apart, apart)
             for q in 0u64 .. n {
-                let v = near_eight(x, s.at + g * s.row + q * s.col, s.row)
+                let at = s.at + g * s.row + q * s.col
+                let v = if s.row == 1 || s.row == 2 {
+                    near_eight(x, at, s.row)
+                } else {
+                    eight(x, at, s.row)
+                }
                 let next = simd.select(simd.le(v, best), best, v)
                 best = simd.select(simd.ne(best, best), best, next)
             }

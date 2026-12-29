@@ -228,8 +228,8 @@ step 10⁻⁵ and distinct maxima separated by at least 1/16. The absolute bound
 are 2 × 10⁻⁵ × (1 + |reference|) forward and 10⁻⁴ × (1 + |reference|) in reverse.
 They allow FP32 rounding through short chains, with more room for accumulated
 gradient contributions and cancellation. Hand-derived dyadic, tie and skipped
-element cases compare bits. A second differential compares elementwise results
-and sums over random permuted, stepped, offset and broadcast views with plain FP32
+element cases compare bits. A second differential compares elementwise results,
+sums and maxima over random permuted, stepped, offset and broadcast views with plain FP32
 loops in logical order, to the bit, with signed zeros, infinities and NaN.
 
 ## Training and checkpoints

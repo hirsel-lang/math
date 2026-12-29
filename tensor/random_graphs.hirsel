@@ -370,7 +370,7 @@ fn same(label: String, got: List[f32], want: List[f32]) -> Result[(), String] {
 }
 
 /// Loops over views that disagree about which axes are contiguous give the bits of plain FP32
-/// loops in logical order, element by element and summed over any axes.
+/// loops in logical order: element by element, summed over any axes, and the first greatest.
 @test
 pub fn strict_loops_over_random_views_keep_order_and_zeros() -> Result[(), String] {
     let mut rng = std.rand.new(40961, 77)
@@ -413,7 +413,9 @@ pub fn strict_loops_over_random_views_keep_order_and_zeros() -> Result[(), Strin
         }
         let pure = tensor.reduce(mut g, tensor.Sum, a.value, axes, false)?
         let fused = tensor.reduce(mut g, tensor.Sum, t, axes, false)?
+        let top = tensor.reduce(mut g, tensor.Max, a.value, axes, false)?
         let mut each: List[f32] = []
+        let mut most: List[Option[f32]] = list.filled(length(kept), None)
         let mut one = list.filled(length(kept), 0.0f32)
         let mut all = list.filled(length(kept), 0.0f32)
         for at in 0u64 .. length(dims) {
@@ -421,12 +423,26 @@ pub fn strict_loops_over_random_views_keep_order_and_zeros() -> Result[(), Strin
             list.push(mut each, v)
             let k = flat(kept, coordinate(dims, at))
             one[k] += a.values[at]
+            let w = a.values[at]
+            most[k] = match most[k] {
+                None => Some(w),
+                Some(m) => if float.eq(m, m) && (!float.eq(w, w) || w > m) {
+                    Some(w)
+                } else {
+                    Some(m)
+                },
+            }
             all[k] += v
         }
-        let mut sums = tensor.plan(g, [pure, fused])?
+        let mut sums = tensor.plan(g, [pure, fused, top])?
         tensor.run(mut sums)?
         same("sum \(round)", tensor.output(sums, 0)?, one)?
         same("fused sum \(round)", tensor.output(sums, 1)?, all)?
+        let mut greatest: List[f32] = []
+        for m in most {
+            list.push(mut greatest, option.unwrap(m))
+        }
+        same("maximum \(round)", tensor.output(sums, 2)?, greatest)?
         let mut cells = tensor.plan(g, [t])?
         tensor.run(mut cells)?
         same("cells \(round)", tensor.output(cells, 0)?, each)?

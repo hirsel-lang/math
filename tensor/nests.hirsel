@@ -543,9 +543,17 @@ fn store_tile(dims: List[u64], tracks: List[Track], pure: bool) -> Tile {
     Tile(row: row, col: rank - 1, high: high, wide: wide, across: false)
 }
 
-// Reduced axes keep their order: the last one lies in the tile and the others step outside.
-fn fold_tile(dims: List[u64], tracks: List[Track], pure: bool, near: u64) -> Tile {
+// Reduced axes keep their order: the last one lies in the tile and the others step outside. With
+// too few groups for vectors the tile holds the last two instead, row after row.
+fn fold_tile(dims: List[u64], tracks: List[Track], pure: bool, sink: Sink) -> Tile {
+    // A pure sum or maximum also reads every other element eight at a time.
+    let near = if pure && sink != Marks {
+        2u64
+    } else {
+        1
+    }
     let mut along = NONE
+    let mut prior = NONE
     let mut group = NONE
     let mut best = 0u64
     let mut i = list.len(dims)
@@ -554,6 +562,8 @@ fn fold_tile(dims: List[u64], tracks: List[Track], pure: bool, near: u64) -> Til
         if tracks[0].strides[i] == 0 {
             if along == NONE {
                 along = i
+            } else if prior == NONE {
+                prior = i
             }
         } else {
             let n = neighbours(tracks, i, near)
@@ -572,8 +582,21 @@ fn fold_tile(dims: List[u64], tracks: List[Track], pure: bool, near: u64) -> Til
     let n = extent(dims, along)
     let up = neighbours(tracks, group, near)
     let side = neighbours(tracks, along, near)
-    let across = groups >= LANES && up >= side
-    if pure && (up != 0 || side != 0 || group == NONE) {
+    let whole = pure || sink == Marks
+    if groups < LANES && prior != NONE && dims[prior] >= groups {
+        let rows = dims[prior]
+        let (high, wide) = if whole {
+            (rows, n)
+        } else if n > BLOCK {
+            (1u64, BLOCK)
+        } else {
+            (std.order.min(rows, BLOCK / n), n)
+        }
+        return Tile(row: prior, col: along, high: high, wide: wide, across: false)
+    }
+    let mut across = groups >= LANES && up >= side
+    if whole {
+        across = across && (up != 0 || tracks[1].strides[group] == 0)
         if across {
             return Tile(
                 row: along,
@@ -691,13 +714,7 @@ fn settle(take d: Draft, sink: Sink) -> Kernel {
     let tile = if sink == Store {
         store_tile(dims, tracks, pure)
     } else {
-        // A maximum also reads every other element eight at a time.
-        let near = if sink == Greatest && pure {
-            2u64
-        } else {
-            1
-        }
-        fold_tile(dims, tracks, pure || sink == Marks, near)
+        fold_tile(dims, tracks, pure, sink)
     }
     let mut outer: List[u64] = []
     let mut lens: List[u64] = []
@@ -723,17 +740,8 @@ fn settle(take d: Draft, sink: Sink) -> Kernel {
     let mut free: List[u64] = []
     let mut uses: List[u64] = []
     let mut acts: List[Act] = []
-    let direct = pure
-        && (
-            sink == Store
-                || sink == Marks
-                || tile.row == NONE
-                || tile.col == NONE
-                || loads[0].row == 1
-                || loads[0].col == 1
-        )
     // Operands have lower node ids than their readers.
-    let mut done = list.filled(list.len(d.terms), direct)
+    let mut done = list.filled(list.len(d.terms), pure)
     loop {
         let mut pick = NONE
         for i in 0u64 .. list.len(d.terms) {
@@ -778,10 +786,6 @@ fn settle(take d: Draft, sink: Sink) -> Kernel {
         for a in args {
             release(mut free, refs[a], mut uses, loads)
         }
-    }
-    if pure && !direct {
-        loads[0].reg = 0
-        list.push(mut acts, Fetch(0))
     }
     let out = path(tracks[0], tile)
     let result = dense(dims, 0).strides
