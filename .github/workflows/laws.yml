@@ -154,13 +154,37 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          path: math
+      - uses: actions/checkout@v4
+        with:
+          repository: hirsel-lang/gfx
+          ref: 5078b530bb9edee2e5f5a3ec783508ef6d03f9df
+          path: gfx
+          persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
           seed: bootstrap-ba8f7854
           sha256: 13baa262f3e148cbd36fe8e7557ecbef960a7db8c16c78ffa3288df53385bf80
       - name: Run tensor GPU laws on the hosted Metal device
         run: |
-          printf 'gpu\n' > examples/tensor_train/mode
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path('math/tensor_gpu/hirsel.hdata')
+          text = root.read_text()
+          start = text.index('    dependencies: [')
+          end = text.index('    tests: Some(Tests(', start)
+          deps = '''    dependencies: [
+              ("tensor", Path(package: "hirsel.ai/tensor", major: 1, path: "../tensor", authority: [])),
+              ("gfx", Path(package: "hirsel.ai/gfx", major: 1, path: "../../gfx", authority: [Foreign])),
+              ("shader", Path(package: "hirsel.ai/gfx/shader", major: 1, path: "../../gfx/shader", authority: [])),
+              ("std", Toolchain(package: "std", major: 1, authority: [])),
+          ],
+          '''
+          root.write_text(text[:start] + deps + text[end:])
+          PY
+          printf 'gpu\n' > math/examples/tensor_train/mode
+          cd math
+          hirsel lock .
           hirsel test tensor_gpu --all --grant Stdout --grant Clock --grant Fs \
             --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --fixture device=examples/tensor_train \
             --test-outputs .hirsel/modules \
