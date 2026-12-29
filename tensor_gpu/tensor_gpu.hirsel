@@ -392,14 +392,11 @@ fn dispatch(mut p: Plan, clock: Clock) -> Result[(), String] waits {
                 p.group_limit,
                 std.order.min(cmd.groups - base, std.order.max(1u64, remaining)),
             )
-            let mut push: Bytes = []
-            list.put_word_le(mut push, (int.narrow(base) : u32))
-            list.put_word_le(mut push, p.slots[cmd.destination])
-            for id in cmd.sources {
-                list.put_word_le(mut push, p.slots[id])
-            }
-            while list.len(push) < 128 {
-                list.put_word_le(mut push, 0u32)
+            let mut push: Bytes = list.filled(128, 0)
+            list.set_word_le(mut push, 0, (int.narrow(base) : u32))
+            list.set_word_le(mut push, 4, p.slots[cmd.destination])
+            for j in 0u64 .. list.len(cmd.sources) {
+                list.set_word_le(mut push, 8 + 4 * j, p.slots[cmd.sources[j]])
             }
             if cmd.barrier && count != 0 {
                 barrier(mut enc)
@@ -478,17 +475,23 @@ fn dispatch(mut p: Plan, clock: Clock) -> Result[(), String] waits {
     Ok(())
 }
 
+fn bias(p: Plan) -> Result[Option[(f32, f32)], String] {
+    if let Some(u) = p.updates {
+        let pair = tensor.corrections(u, p.completed)?
+        if result.is_ok(port(p, "@tensor/bc1")) {
+            return Ok(Some(pair))
+        }
+    }
+    Ok(None)
+}
+
 pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
     if p.lost {
         return Error("tensor_gpu: plan lost")
     }
-    let pending = clone(p.updates)
-    if let Some(u) = pending {
-        let (first, second) = tensor.corrections(u, p.completed)?
-        if result.is_ok(port(p, "@tensor/bc1")) {
-            feed(mut p, "@tensor/bc1", [first])?
-            feed(mut p, "@tensor/bc2", [second])?
-        }
+    if let Some((first, second)) = bias(p)? {
+        feed(mut p, "@tensor/bc1", [first])?
+        feed(mut p, "@tensor/bc2", [second])?
     }
     for q in p.inputs {
         if !q.bound {
