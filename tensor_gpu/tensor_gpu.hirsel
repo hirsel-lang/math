@@ -354,7 +354,11 @@ fn barrier(mut enc: gfx.gfx_core_cmd.Encoder) {
     gfx.gfx_core_cmd.barrier(mut enc, gfx.gfx_core_cmd.BARRIER_ALL, 0, 0, 0, 0)
 }
 
-fn submit(mut p: Plan, clock: Clock, take enc: gfx.gfx_core_cmd.Encoder) -> Result[u64, String] waits {
+fn submit(
+    mut p: Plan,
+    clock: Clock,
+    take enc: gfx.gfx_core_cmd.Encoder,
+) -> Result[u64, String] waits {
     let start = host.mono_ns(clock)
     p.lost = true
     let ticket = gfx.compute_submit(mut p.ctx, gfx.gfx_core_cmd.finish(take enc)) ?=> map_gfx
@@ -576,7 +580,14 @@ pub fn output(mut p: Plan, clock: Clock, index: u64) -> Result[List[f32], String
             p.cached = None
             let mut enc = gfx.gfx_core_cmd.new_encoder(128)
             barrier(mut enc)
-            gfx.gfx_core_cmd.copy_buffer(mut enc, src, gfx.buffer_id(p.download), 4 * at, 4 * at, 4 * words)
+            gfx.gfx_core_cmd.copy_buffer(
+                mut enc,
+                src,
+                gfx.buffer_id(p.download),
+                4 * at,
+                4 * at,
+                4 * words,
+            )
             let _ = submit(mut p, clock, take enc)?
         }
         let mut raw: Bytes = list.filled(4 * words, 0)
