@@ -102,21 +102,6 @@ type Region {
     col: u64
 }
 
-fn move_row(mut out: List[f32], to: u64, x: List[f32], at: u64, n: u64) {
-    if n >= 128 {
-        list.copy_from_slice(mut out, to, list.slice(x, at, at + n))
-        return
-    }
-    let wide = n / 8
-    for q in 0u64 .. wide {
-        let v: Simd[f32, 8] = list.lanes(x, at + q * 8)
-        list.set_lanes(mut out, to + q * 8, v)
-    }
-    for j in wide * 8 .. n {
-        out[to + j] = x[at + j]
-    }
-}
-
 fn move_even(mut out: List[f32], to: u64, x: List[f32], at: u64, n: u64) {
     let wide = n / 4
     // The last pair of lanes would read one element past the final even one.
@@ -177,7 +162,7 @@ fn move_region(mut out: List[f32], d: Region, x: List[f32], s: Region, rows: u64
         let to = d.at + i * d.row
         let at = s.at + i * s.row
         if d.col == 1 && s.col == 1 {
-            move_row(mut out, to, x, at, cols)
+            list.copy_from_slice(mut out, to, list.slice(x, at, at + cols))
         } else if d.col == 1 && s.col == 0 {
             list.fill_slice(mut out, to, cols, x[at])
         } else if d.col == 1 && s.col == 2 && cols >= 4 {
@@ -376,11 +361,12 @@ fn sum_region(
 
 // Eight elements one or two apart.
 fn near_eight(x: List[f32], at: u64, apart: u64) -> Simd[f32, 8] {
-    let a: Simd[f32, 8] = list.lanes(x, at)
     if apart == 1 {
-        return a
+        return list.lanes(x, at)
     }
-    simd.shuffle(a, list.lanes(x, at + 7), [0, 2, 4, 6, 9, 11, 13, 15])
+    let r = list.slice(x, at, at + 15)
+    let a: Simd[f32, 8] = list.lanes(r, 0)
+    simd.shuffle(a, list.lanes(r, 7), [0, 2, 4, 6, 9, 11, 13, 15])
 }
 
 // The first greatest or first NaN element of a group whose elements lie at `near`.
