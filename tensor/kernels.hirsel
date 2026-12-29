@@ -4,6 +4,36 @@ type Walk {
     j: u64
 }
 
+fn contiguous(s: Shape) -> bool {
+    let mut want = 1u64
+    let mut i = list.len(s.dims)
+    while i != 0 {
+        i -= 1
+        if s.dims[i] > 1 {
+            if s.strides[i] != want {
+                return false
+            }
+            want *= s.dims[i]
+        }
+    }
+    true
+}
+
+fn dense_strides(dims: List[u64], strides: List[u64]) -> bool {
+    let mut want = 1u64
+    let mut i = list.len(dims)
+    while i != 0 {
+        i -= 1
+        if dims[i] > 1 {
+            if strides[i] != want {
+                return false
+            }
+            want *= dims[i]
+        }
+    }
+    true
+}
+
 fn start_at(dims: List[u64], i: u64, j: u64) -> Walk {
     Walk(pos: list.filled(list.len(dims), 0u64), i: i, j: j)
 }
@@ -25,6 +55,13 @@ fn advance(mut w: Walk, dims: List[u64], a: List[u64], b: List[u64]) {
 }
 
 fn copy_to(mut out: List[f32], at: u64, strides: List[u64], s: Shape, data: List[f32]) {
+    if s.count == 0 {
+        return
+    }
+    if contiguous(s) && dense_strides(s.dims, strides) {
+        list.copy_from_slice(mut out, at, list.slice(data, s.offset, s.offset + s.count))
+        return
+    }
     let mut w = start_at(s.dims, s.offset, at)
     for _ in 0u64 .. s.count {
         out[w.j] = data[w.i]
@@ -32,7 +69,31 @@ fn copy_to(mut out: List[f32], at: u64, strides: List[u64], s: Shape, data: List
     }
 }
 
+fn map_contiguous(mut out: List[f32], op: Unary, s: Shape, data: List[f32]) {
+    match op {
+        Neg => for k in 0u64 .. s.count {
+            out[k] = -data[s.offset + k]
+        },
+        Sqrt => for k in 0u64 .. s.count {
+            out[k] = float.sqrt(data[s.offset + k])
+        },
+        Exp => for k in 0u64 .. s.count {
+            out[k] = math.elementary_f32.exp(data[s.offset + k])
+        },
+        Ln => for k in 0u64 .. s.count {
+            out[k] = math.elementary_f32.ln(data[s.offset + k])
+        },
+        Tanh => for k in 0u64 .. s.count {
+            out[k] = math.elementary_f32.tanh(data[s.offset + k])
+        },
+    }
+}
+
 fn apply_unary(mut out: List[f32], op: Unary, s: Shape, data: List[f32]) {
+    if contiguous(s) {
+        map_contiguous(mut out, op, s, data)
+        return
+    }
     let mut w = start_at(s.dims, s.offset, 0)
     for k in 0u64 .. s.count {
         let v = data[w.i]
@@ -51,6 +112,111 @@ fn wins(u: f32, v: f32) -> bool {
     !float.eq(u, u) || u >= v
 }
 
+fn binary_contiguous(
+    mut out: List[f32],
+    op: Binary,
+    s: Shape,
+    a: Shape,
+    x: List[f32],
+    b: Shape,
+    y: List[f32],
+) {
+    let a_scalar = a.count == 1
+    let b_scalar = b.count == 1
+    if a_scalar {
+        let u = x[a.offset]
+        match op {
+            Add => for k in 0u64 .. s.count {
+                out[k] = u + y[b.offset + k]
+            },
+            Sub => for k in 0u64 .. s.count {
+                out[k] = u - y[b.offset + k]
+            },
+            Mul => for k in 0u64 .. s.count {
+                out[k] = u * y[b.offset + k]
+            },
+            Div => for k in 0u64 .. s.count {
+                out[k] = u / y[b.offset + k]
+            },
+            Maximum => for k in 0u64 .. s.count {
+                out[k] = if wins(u, y[b.offset + k]) {
+                    u
+                } else {
+                    y[b.offset + k]
+                }
+            },
+            LeftWins => for k in 0u64 .. s.count {
+                out[k] = if wins(u, y[b.offset + k]) {
+                    1.0f32
+                } else {
+                    0.0f32
+                }
+            },
+        }
+        return
+    }
+    if b_scalar {
+        let v = y[b.offset]
+        match op {
+            Add => for k in 0u64 .. s.count {
+                out[k] = x[a.offset + k] + v
+            },
+            Sub => for k in 0u64 .. s.count {
+                out[k] = x[a.offset + k] - v
+            },
+            Mul => for k in 0u64 .. s.count {
+                out[k] = x[a.offset + k] * v
+            },
+            Div => for k in 0u64 .. s.count {
+                out[k] = x[a.offset + k] / v
+            },
+            Maximum => for k in 0u64 .. s.count {
+                out[k] = if wins(x[a.offset + k], v) {
+                    x[a.offset + k]
+                } else {
+                    v
+                }
+            },
+            LeftWins => for k in 0u64 .. s.count {
+                out[k] = if wins(x[a.offset + k], v) {
+                    1.0f32
+                } else {
+                    0.0f32
+                }
+            },
+        }
+        return
+    }
+    match op {
+        Add => for k in 0u64 .. s.count {
+            out[k] = x[a.offset + k] + y[b.offset + k]
+        },
+        Sub => for k in 0u64 .. s.count {
+            out[k] = x[a.offset + k] - y[b.offset + k]
+        },
+        Mul => for k in 0u64 .. s.count {
+            out[k] = x[a.offset + k] * y[b.offset + k]
+        },
+        Div => for k in 0u64 .. s.count {
+            out[k] = x[a.offset + k] / y[b.offset + k]
+        },
+        Maximum => for k in 0u64 .. s.count {
+            out[k] = if wins(x[a.offset + k], y[b.offset + k]) {
+                x[a.offset + k]
+            } else {
+                y[b.offset + k]
+            }
+        },
+        LeftWins => for k in 0u64 .. s.count {
+            out[k] = if wins(x[a.offset + k], y[b.offset + k]) {
+                1.0f32
+            } else {
+                0.0f32
+            }
+        },
+    }
+}
+
 fn apply_binary(
     mut out: List[f32],
     op: Binary,
@@ -60,6 +226,12 @@ fn apply_binary(
     b: Shape,
     y: List[f32],
 ) {
+    if (a.count == 1 && contiguous(b))
+        || (b.count == 1 && contiguous(a))
+        || (a.dims == s.dims && b.dims == s.dims && contiguous(a) && contiguous(b)) {
+        binary_contiguous(mut out, op, s, a, x, b, y)
+        return
+    }
     let sa = aligned(a, list.len(s.dims))
     let sb = aligned(b, list.len(s.dims))
     let mut w = start_at(s.dims, a.offset, b.offset)
@@ -95,6 +267,86 @@ fn groups(s: Shape, axes: List[u64]) -> Shape {
     take layout
 }
 
+fn suffix_inner(s: Shape, axes: List[u64]) -> Option[u64] {
+    let rank = list.len(s.dims)
+    if list.len(axes) > rank {
+        return None
+    }
+    let cut = rank - list.len(axes)
+    let mut inner = 1u64
+    for axis in axes {
+        if axis < cut {
+            return None
+        }
+        inner *= s.dims[axis]
+    }
+    Some(inner)
+}
+
+fn sums_suffix(mut out: List[f32], s: Shape, data: List[f32], axes: List[u64], mean: bool) -> bool {
+    let Some(inner) = suffix_inner(s, axes) else {
+        return false
+    }
+    if !contiguous(s) {
+        return false
+    }
+    if inner == 0 {
+        list.fill_slice(mut out, 0, list.len(out), 0.0f32)
+        return true
+    }
+    let groups = s.count / inner
+    for g in 0u64 .. groups {
+        let mut v = 0.0f32
+        let base = s.offset + g * inner
+        for k in 0u64 .. inner {
+            v = v + data[base + k]
+        }
+        out[g] = if mean {
+            v / float.from_int(inner)
+        } else {
+            v
+        }
+    }
+    true
+}
+
+fn maxima_suffix(
+    mut out: List[f32],
+    s: Shape,
+    data: List[f32],
+    axes: List[u64],
+    mask: bool,
+) -> bool {
+    let Some(inner) = suffix_inner(s, axes) else {
+        return false
+    }
+    if !contiguous(s) || inner == 0 {
+        return false
+    }
+    if mask {
+        list.fill_slice(mut out, 0, s.count, 0.0f32)
+    }
+    let groups = s.count / inner
+    for g in 0u64 .. groups {
+        let base = s.offset + g * inner
+        let mut winner = base
+        let mut prev = data[base]
+        for k in 1u64 .. inner {
+            let v = data[base + k]
+            if float.eq(prev, prev) && (!float.eq(v, v) || v > prev) {
+                prev = v
+                winner = base + k
+            }
+        }
+        if mask {
+            out[winner - s.offset] = 1.0f32
+        } else {
+            out[g] = prev
+        }
+    }
+    true
+}
+
 fn maxima(
     mut out: List[f32],
     s: Shape,
@@ -103,6 +355,9 @@ fn maxima(
     mask: bool,
     mut scratch: Scratch,
 ) {
+    if maxima_suffix(mut out, s, data, axes, mask) {
+        return
+    }
     let group = groups(s, axes)
     list.fill_slice(mut scratch.winners, 0, group.count, s.count)
     let mut w = start_at(s.dims, s.offset, 0)
@@ -127,6 +382,9 @@ fn maxima(
 }
 
 fn sums(mut out: List[f32], s: Shape, data: List[f32], axes: List[u64], mean: bool) {
+    if sums_suffix(mut out, s, data, axes, mean) {
+        return
+    }
     let group = groups(s, axes)
     list.fill_slice(mut out, 0, group.count, 0.0f32)
     let mut w = start_at(s.dims, s.offset, 0)
