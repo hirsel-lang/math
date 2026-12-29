@@ -1,11 +1,14 @@
+// Up to this size a factorization runs without strips.
+const DIRECT_LU: u64 = 12
+
+// Up to this many rows, eight or more columns are solved a row at a time.
+const FEW_ROWS: u64 = 16
+
 pub opaque type Lu: shareable + send {
     packed: Matrix,
     pivots: List[u64],
     odd: bool,
 }
-
-// Columns factored a cell at a time before the rest of the matrix is updated.
-const PANEL: u64 = 16
 
 pub fn lu(take a: Matrix) -> Result[Lu, Error] {
     if a.rows != a.cols {
@@ -14,84 +17,145 @@ pub fn lu(take a: Matrix) -> Result[Lu, Error] {
     let n = a.rows
     let mut pivots: List[u64] = list.with_capacity(n)
     let mut odd = false
-    // Factor a panel of columns, then subtract its rows from the rest in one pass. Every cell
-    // subtracts the same products in the same order as elimination a column at a time.
-    let panel = if n >= 384 {
-        32u64
-    } else {
-        PANEL
+    if n != 0 && n <= DIRECT_LU {
+        factor_columns(mut a.data, n, 0, n, mut pivots, mut odd)?
+        return Ok(Lu(packed: take a, pivots: take pivots, odd: odd))
     }
-    let mut start = 0u64
-    while start < n {
-        let end = std.order.min(n, start + panel)
-        for k in start .. end {
-            let mut pivot = k
-            let mut magnitude = float.abs(a.data[k * n + k])
+    let mut strip: Solved = [0.0; 512]
+    // Eight columns at a time subtract the products of the block's earlier columns, and then
+    // factor. The columns right of the block subtract those of the whole block. Every cell
+    // subtracts the same products in the same order as elimination a column at a time.
+    let mut base = 0u64
+    while base < n {
+        let end = std.order.min(n, base + BLOCK_COLS)
+        let mut j = base
+        while j < n {
+            let cols = std.order.min(n - j, 8)
+            let solved = std.order.min(j, end)
+            if j > base {
+                eliminate_strip(mut a.data, n, base, j, cols, base, n, solved, false, mut strip)
+            }
+            if j < end {
+                factor_columns(mut a.data, n, j, cols, mut pivots, mut odd)?
+            }
+            j += cols
+        }
+        base = end
+    }
+    Ok(Lu(packed: take a, pivots: take pivots, odd: odd))
+}
+
+// Factors columns j to j + cols, which hold all earlier updates, and swaps whole rows.
+fn factor_columns(
+    mut xs: List[f64],
+    n: u64,
+    j: u64,
+    cols: u64,
+    mut pivots: List[u64],
+    mut odd: bool,
+) -> Result[(), Error] {
+    let mut pivot = j
+    let mut magnitude = float.abs(xs[j * n + j])
+    for i in j + 1 .. n {
+        let candidate = float.abs(xs[i * n + j])
+        if float.gt(candidate, magnitude) {
+            pivot = i
+            magnitude = candidate
+        }
+    }
+    let places: Simd[f64, 4] = simd.from([0.0, 1.0, 2.0, 3.0])
+    for k in j .. j + cols {
+        if float.eq(magnitude, 0.0) || !std.float.is_finite(magnitude) {
+            return Error(Singular(k))
+        }
+        list.push(mut pivots, pivot)
+        if pivot != k {
+            swap_rows(mut xs, k * n, pivot * n, n)
+            odd = !odd
+        }
+        if k + 1 == n {
+            break
+        }
+        // Only the columns after k change, and of eight only those in the same half.
+        let own = k - j
+        let d = xs[k * n + k]
+        pivot = k + 1
+        magnitude = -1.0
+        if cols == 8 {
+            let half = j + own / 4 * 4
+            let lane = own % 4
+            let after = simd.gt(places, simd.splat(float.from_int(lane)))
+            let top: Simd[f64, 4] = list.lanes(xs, k * n + half)
+            // The first half ends with the products of its four rows for the second, which holds
+            // the next pivot.
+            let last = own == 3
+            if last {
+                finish_half(mut xs, n, j)
+            }
+            let mut at = k * n + half
             for i in k + 1 .. n {
-                let candidate = float.abs(a.data[i * n + k])
-                if float.gt(candidate, magnitude) {
+                at += n
+                let multiplier = xs[at + lane] / d
+                let row: Simd[f64, 4] = list.lanes(xs, at)
+                let less = simd.sub(row, simd.mul(simd.splat(multiplier), top))
+                list.set_lanes(mut xs, at, simd.select(after, less, row))
+                xs[at + lane] = multiplier
+                if last {
+                    subtract_half(mut xs, at, j * n + j + 4, n)
+                }
+                if own == 7 {
+                    continue
+                }
+                let candidate = float.abs(xs[at + lane + 1])
+                if i == k + 1 || float.gt(candidate, magnitude) {
                     pivot = i
                     magnitude = candidate
                 }
             }
-            if float.eq(magnitude, 0.0) || !std.float.is_finite(magnitude) {
-                return Error(Singular(k))
-            }
-            list.push(mut pivots, pivot)
-            if pivot != k {
-                swap_rows(mut a.data, k * n + start, pivot * n + start, end - start)
-                odd = !odd
-            }
-            let d = a.data[k * n + k]
+        } else {
             for i in k + 1 .. n {
-                let multiplier = a.data[i * n + k] / d
-                a.data[i * n + k] = multiplier
-                let mut j = end
-                while j - k > 4 {
-                    j -= 4
-                    let top: Simd[f64, 4] = list.lanes(a.data, k * n + j)
-                    let row: Simd[f64, 4] = list.lanes(a.data, i * n + j)
-                    list.set_lanes(
-                        mut a.data,
-                        i * n + j,
-                        simd.sub(row, simd.mul(simd.splat(multiplier), top)),
-                    )
+                let at = i * n + j
+                let multiplier = xs[at + own] / d
+                xs[at + own] = multiplier
+                subtract_row(mut xs, at + own + 1, k * n + k + 1, multiplier, cols - own - 1)
+                if own + 1 == cols {
+                    continue
                 }
-                while j - k > 1 {
-                    j -= 1
-                    a.data[i * n + j] = a.data[i * n + j] - multiplier * a.data[k * n + j]
+                let candidate = float.abs(xs[at + own + 1])
+                if i == k + 1 || float.gt(candidate, magnitude) {
+                    pivot = i
+                    magnitude = candidate
                 }
             }
         }
-        for k in start .. end {
-            let pivot = pivots[k]
-            if pivot != k {
-                swap_rows(mut a.data, k * n, pivot * n, start)
-                swap_rows(mut a.data, k * n + end, pivot * n + end, n - end)
-            }
-        }
-        if end < n {
-            let mut multipliers: Inline[f64, 32] = [0.0; 32]
-            for i in start + 1 .. end {
-                let count = std.order.min(i, end) - start
-                for p in 0u64 .. count {
-                    multipliers[p] = a.data[i * n + start + p]
-                }
-                subtract_rows(
-                    mut a.data,
-                    i * n + end,
-                    start * n + end,
-                    n,
-                    n - end,
-                    multipliers,
-                    count,
-                )
-            }
-            update_trailing(mut a.data, n, start, end, false)
-        }
-        start = end
     }
-    Ok(Lu(packed: take a, pivots: take pivots, odd: odd))
+    Ok(())
+}
+
+// Subtracts the products of the first four of eight columns from the last four, in the first four
+// rows.
+fn finish_half(mut xs: List[f64], n: u64, j: u64) {
+    let top = j * n + j
+    for r in 1u64 .. 4 {
+        let at = top + r * n
+        let mut row: Simd[f64, 4] = list.lanes(xs, at + 4)
+        for q in 0u64 .. r {
+            let scale: Simd[f64, 4] = simd.splat(xs[at + q])
+            row = simd.sub(row, simd.mul(scale, list.lanes(xs, top + q * n + 4)))
+        }
+        list.set_lanes(mut xs, at + 4, row)
+    }
+}
+
+// The same for the row at `at` below them, with their last four columns at `top`.
+fn subtract_half(mut xs: List[f64], at: u64, top: u64, n: u64) {
+    let f: Simd[f64, 4] = list.lanes(xs, at)
+    let mut row: Simd[f64, 4] = list.lanes(xs, at + 4)
+    row = simd.sub(row, simd.mul(simd.shuffle(f, f, [0, 0, 0, 0]), list.lanes(xs, top)))
+    row = simd.sub(row, simd.mul(simd.shuffle(f, f, [1, 1, 1, 1]), list.lanes(xs, top + n)))
+    row = simd.sub(row, simd.mul(simd.shuffle(f, f, [2, 2, 2, 2]), list.lanes(xs, top + 2 * n)))
+    row = simd.sub(row, simd.mul(simd.shuffle(f, f, [3, 3, 3, 3]), list.lanes(xs, top + 3 * n)))
+    list.set_lanes(mut xs, at + 4, row)
 }
 
 pub fn lu_solve(f: Lu, mut b: Matrix) {
@@ -107,22 +171,289 @@ pub fn lu_solve(f: Lu, mut b: Matrix) {
             swap_rows(mut b.data, i * width, p * width, width)
         }
     }
-    for i in 1u64 .. n {
-        eliminate(mut b.data, width, i, a.data, i * n, 0, i)
-    }
+    forward_substitute(a.data, n, mut b.data, width, false)
     back_substitute(a.data, n, mut b.data, width)
 }
 
-// Solves the n by n upper triangle at the start of each row of a.
+// Solves the n by n lower triangle of a. Its diagonal counts as ones unless `divide`.
+fn forward_substitute(a: List[f64], n: u64, mut b: List[f64], width: u64, divide: bool) {
+    if width >= 8 {
+        if n <= FEW_ROWS {
+            solve_few_rows(mut b, width, a, n, divide, false)
+        } else {
+            solve_rows(mut b, width, a, n, divide, false)
+        }
+        return
+    }
+    for j in 0u64 .. width {
+        solve_lower_column(mut b, j, width, a, n, divide)
+    }
+}
+
+// Solves the n by n upper triangle of a.
 fn back_substitute(a: List[f64], n: u64, mut b: List[f64], width: u64) {
+    if width >= 8 {
+        if n <= FEW_ROWS {
+            solve_few_rows(mut b, width, a, n, true, true)
+            return
+        }
+        turn_rows(mut b, n, width)
+        solve_rows(mut b, width, a, n, true, true)
+        turn_rows(mut b, n, width)
+        return
+    }
+    for j in 0u64 .. width {
+        solve_upper_column(mut b, j, width, a, n)
+    }
+}
+
+fn turn_rows(mut b: List[f64], n: u64, width: u64) {
+    for i in 0u64 .. n / 2 {
+        swap_rows(mut b, i * width, (n - 1 - i) * width, width)
+    }
+}
+
+// Solves a lower triangle for column j of b. The sums of four rows run side by side, as each waits
+// for its own last product.
+fn solve_lower_column(mut b: List[f64], j: u64, width: u64, a: List[f64], n: u64, divide: bool) {
+    let mut i = 0u64
+    while n - i >= 4 {
+        let r0 = list.slice(a, i * n, i * n + i + 4)
+        let r1 = list.slice(a, (i + 1) * n, (i + 1) * n + i + 4)
+        let r2 = list.slice(a, (i + 2) * n, (i + 2) * n + i + 4)
+        let r3 = list.slice(a, (i + 3) * n, (i + 3) * n + i + 4)
+        let to = i * width + j
+        let mut x0 = b[to]
+        let mut x1 = b[to + width]
+        let mut x2 = b[to + 2 * width]
+        let mut x3 = b[to + 3 * width]
+        let mut at = j
+        for k in 0u64 .. i {
+            let y = b[at]
+            at += width
+            x0 -= r0[k] * y
+            x1 -= r1[k] * y
+            x2 -= r2[k] * y
+            x3 -= r3[k] * y
+        }
+        if divide {
+            x0 = x0 / r0[i]
+        }
+        x1 -= r1[i] * x0
+        if divide {
+            x1 = x1 / r1[i + 1]
+        }
+        x2 -= r2[i] * x0
+        x2 -= r2[i + 1] * x1
+        if divide {
+            x2 = x2 / r2[i + 2]
+        }
+        x3 -= r3[i] * x0
+        x3 -= r3[i + 1] * x1
+        x3 -= r3[i + 2] * x2
+        if divide {
+            x3 = x3 / r3[i + 3]
+        }
+        b[to] = x0
+        b[to + width] = x1
+        b[to + 2 * width] = x2
+        b[to + 3 * width] = x3
+        i += 4
+    }
+    while i < n {
+        let mut x = b[i * width + j]
+        for k in 0u64 .. i {
+            x -= a[i * n + k] * b[k * width + j]
+        }
+        if divide {
+            x = x / a[i * n + i]
+        }
+        b[i * width + j] = x
+        i += 1
+    }
+}
+
+// The same for an upper triangle, from the last product of each row to its first.
+fn solve_upper_column(mut b: List[f64], j: u64, width: u64, a: List[f64], n: u64) {
     let mut i = n
+    while i >= 4 {
+        i -= 4
+        let r0 = list.slice(a, i * n + i, i * n + n)
+        let r1 = list.slice(a, (i + 1) * n + i, (i + 1) * n + n)
+        let r2 = list.slice(a, (i + 2) * n + i, (i + 2) * n + n)
+        let r3 = list.slice(a, (i + 3) * n + i, (i + 3) * n + n)
+        let to = i * width + j
+        let mut x0 = b[to]
+        let mut x1 = b[to + width]
+        let mut x2 = b[to + 2 * width]
+        let mut x3 = b[to + 3 * width]
+        let mut k = n - i
+        let mut at = n * width + j
+        while k > 4 {
+            k -= 1
+            at -= width
+            let y = b[at]
+            x0 -= r0[k] * y
+            x1 -= r1[k] * y
+            x2 -= r2[k] * y
+            x3 -= r3[k] * y
+        }
+        x3 = x3 / r3[3]
+        x2 -= r2[3] * x3
+        x2 = x2 / r2[2]
+        x1 -= r1[3] * x3
+        x1 -= r1[2] * x2
+        x1 = x1 / r1[1]
+        x0 -= r0[3] * x3
+        x0 -= r0[2] * x2
+        x0 -= r0[1] * x1
+        b[to] = x0 / r0[0]
+        b[to + width] = x1
+        b[to + 2 * width] = x2
+        b[to + 3 * width] = x3
+    }
     while i > 0 {
         i -= 1
-        eliminate(mut b, width, i, a, i * n + i + 1, i + 1, n)
-        if width == 1 {
-            b[i] = b[i] / a[i * n + i]
+        let mut x = b[i * width + j]
+        let mut k = n
+        while k > i + 1 {
+            k -= 1
+            x -= a[i * n + k] * b[k * width + j]
+        }
+        b[i * width + j] = x / a[i * n + i]
+    }
+}
+
+// Solves an n by n triangle of a for rows of b, a row at a time. `backward` takes the upper triangle
+// from its last row and column on.
+fn solve_few_rows(
+    mut b: List[f64],
+    width: u64,
+    a: List[f64],
+    n: u64,
+    divide: bool,
+    backward: bool,
+) {
+    let mut factors: Inline[f64, 32] = [0.0; 32]
+    for count in 0u64 .. n {
+        let i = if backward {
+            n - 1 - count
         } else {
+            count
+        }
+        for p in 0u64 .. count {
+            factors[p] = a[
+                i * n
+                    + if backward {
+                        n - 1 - p
+                    } else {
+                        p
+                    }
+            ]
+        }
+        if backward {
+            let step = int.wrapping_sub(0, width)
+            subtract_rows(mut b, i * width, (n - 1) * width, step, width, factors, count)
+        } else {
+            subtract_rows(mut b, i * width, 0, width, width, factors, count)
+        }
+        if divide {
             divide_row(mut b, i * width, width, a[i * n + i])
+        }
+    }
+}
+
+// Solves an n by n triangle of a for rows of b, eight columns at a time. `backward` takes the upper
+// triangle from its last row and column on, and so finds the rows of b in that order.
+fn solve_rows(mut b: List[f64], width: u64, a: List[f64], n: u64, divide: bool, backward: bool) {
+    let mut left: Factors = [0.0; 256]
+    let mut base = 0u64
+    while base < n {
+        let end = base + BLOCK_COLS
+        let mut i = base
+        while i < n {
+            let rows = std.order.min(n - i, 4)
+            let count = std.order.min(i, end) - base
+            pack_factors(mut left, a, n, i, rows, base, count, backward)
+            let f = inline.as_list(left)
+            let mut triangle: Inline[f64, 16] = [0.0; 16]
+            if i < end {
+                pack_triangle(mut triangle, a, n, i, rows, backward)
+            }
+            let mut j = 0u64
+            while j < width {
+                // The last strip takes finished columns along, which stay as they are.
+                let from = std.order.min(j, width - 8)
+                let at = i * width + from
+                let row = base * width + from
+                let mut t = add_fours_apart(b, at, width, f, 0, 64, rows, b, row, width, count)
+                if i < end {
+                    solve_tile(mut t, inline.as_list(triangle), 0, 4, rows, divide)
+                }
+                store_tile(mut b, at, width, rows, j - from, t)
+                j += 8
+            }
+            i += rows
+        }
+        base = end
+    }
+}
+
+// Four rows of factors, side by side.
+type Factors = Inline[f64, 256]
+
+// Copies the factors of rows i to i + rows in columns base to base + count, negated, and all counted
+// from the far corner if `backward`. x - f * y and x + -f * y round alike.
+fn pack_factors(
+    mut left: Factors,
+    a: List[f64],
+    n: u64,
+    i: u64,
+    rows: u64,
+    base: u64,
+    count: u64,
+    backward: bool,
+) {
+    let minus: Simd[f64, 4] = simd.splat(-1.0)
+    for r in 0u64 .. rows {
+        let mut to = 64 * r
+        let stop = to + count
+        let mut at = if backward {
+            (n - 1 - i - r) * n + n - base
+        } else {
+            (i + r) * n + base
+        }
+        while to < stop {
+            if backward {
+                at -= 4
+                let x: Simd[f64, 4] = list.lanes(a, at)
+                inline.set_lanes(mut left, to, simd.mul(simd.shuffle(x, x, [3, 2, 1, 0]), minus))
+            } else {
+                let x: Simd[f64, 4] = list.lanes(a, at)
+                inline.set_lanes(mut left, to, simd.mul(x, minus))
+                at += 4
+            }
+            to += 4
+        }
+    }
+}
+
+// Copies the triangle on the diagonal at i, counted the same way.
+fn pack_triangle(
+    mut triangle: Inline[f64, 16],
+    a: List[f64],
+    n: u64,
+    i: u64,
+    rows: u64,
+    backward: bool,
+) {
+    for r in 0u64 .. rows {
+        for q in 0u64 .. r + 1 {
+            triangle[4 * r + q] = if backward {
+                a[(n - 1 - i - r) * n + n - 1 - i - q]
+            } else {
+                a[(i + r) * n + i + q]
+            }
         }
     }
 }

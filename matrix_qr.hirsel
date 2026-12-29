@@ -297,21 +297,11 @@ fn project(mut w: List[f64], columns: List[f64], strip: List[f64], rows: u64, co
     while from < rows {
         // A part of the strip that stays in the L1 cache while all of V^T passes over it.
         let depth = std.order.min(rows - from, 128)
+        let part = list.slice(strip, 8 * from, 8 * (from + depth))
         let mut p = 0u64
         while p < count {
-            let tile = update_tile(
-                w,
-                8 * p,
-                8,
-                columns,
-                p * rows + from,
-                rows,
-                depth,
-                strip,
-                8 * from,
-                8,
-            )
-            store_tile(mut w, 8 * p, 8, 4, tile)
+            let tile = add_fours(w, 8 * p, 8, columns, p * rows + from, rows, 4, part, depth)
+            store_tile(mut w, 8 * p, 8, 4, 0, tile)
             p += 4
         }
         from += depth
@@ -332,24 +322,14 @@ fn reflect(
     let mut p = count
     while p > 0 {
         p -= 4
-        let tile = update_tile(
-            inline.as_list(zeros),
-            0,
-            8,
-            t,
-            REFLECTORS * p,
-            REFLECTORS,
-            p + 4,
-            w,
-            0,
-            8,
-        )
-        store_tile(mut w, 8 * p, 8, 4, tile)
+        let none = inline.as_list(zeros)
+        let tile = add_fours(none, 0, 8, t, REFLECTORS * p, REFLECTORS, 4, w, p + 4)
+        store_tile(mut w, 8 * p, 8, 4, 0, tile)
     }
     let mut i = 0u64
     while i < rows {
-        let tile = update_tile(strip, 8 * i, 8, v, REFLECTORS * i, REFLECTORS, count, w, 0, 8)
-        store_tile(mut strip, 8 * i, 8, 4, tile)
+        let tile = add_fours(strip, 8 * i, 8, v, REFLECTORS * i, REFLECTORS, 4, w, count)
+        store_tile(mut strip, 8 * i, 8, 4, 0, tile)
         i += 4
     }
 }

@@ -225,16 +225,16 @@ fn textbook_cholesky(mut a: Matrix) {
     }
 }
 
+// Takes each solved row out of all rows above it.
 fn textbook_back(a: Matrix, mut b: Matrix) {
-    let mut i = a.cols
-    while i > 0 {
-        i -= 1
+    let mut k = a.cols
+    while k > 0 {
+        k -= 1
         for j in 0u64 .. b.cols {
-            let mut x = get(b, i, j)
-            for k in i + 1 .. a.cols {
-                x -= get(a, i, k) * get(b, k, j)
+            set(mut b, k, j, get(b, k, j) / get(a, k, k))
+            for i in 0u64 .. k {
+                set(mut b, i, j, get(b, i, j) - get(a, i, k) * get(b, k, j))
             }
-            set(mut b, i, j, x / get(a, i, i))
         }
     }
 }
@@ -258,9 +258,27 @@ fn textbook_reflect(a: Matrix, k: u64, tau: f64, mut b: Matrix) {
 /// oracle: Loops that eliminate one column, and solve one cell, at a time.
 @test
 pub fn factors_and_solves_equal_textbook_loops_bitwise() -> Result[(), String] {
-    for n in [1u64, 2u64, 5u64, 8u64, 9u64, 17u64, 31u64, 32u64, 33u64, 35u64, 47u64, 70u64] {
+    for n in [
+        0u64,
+        1u64,
+        2u64,
+        5u64,
+        9u64,
+        12u64,
+        13u64,
+        17u64,
+        24u64,
+        25u64,
+        31u64,
+        33u64,
+        47u64,
+        64u64,
+        65u64,
+        70u64,
+        130u64,
+    ] {
         let a = fixture(n, n, 100 + n)
-        for width in [1u64, 2u64, 7u64, 13u64] {
+        for width in [1u64, 2u64, 7u64, 8u64, 13u64] {
             let b = fixture(n, width, 7)
             let mut packed = aligned_copy(a)
             let pivots = textbook_lu(mut packed)
@@ -294,7 +312,12 @@ pub fn factors_and_solves_equal_textbook_loops_bitwise() -> Result[(), String] {
             }
             let factor = result.unwrap(cholesky(aligned_copy(upper)))
             textbook_cholesky(mut upper)
-            if !all_bits_equal(factor.upper, upper) {
+            for i in 0u64 .. n {
+                for j in 0u64 .. i {
+                    set(mut upper, i, j, get(upper, j, i))
+                }
+            }
+            if !all_bits_equal(factor.factor, upper) {
                 return Error("Cholesky of \(n)")
             }
             let mut want = aligned_copy(b)
@@ -432,7 +455,8 @@ pub fn lu_reconstructs_and_pivots() -> Result[(), String] {
 }
 
 /// bug: Applying pivots to the matrix but not the right-hand side spoils the solution.
-/// oracle: Backward residual on a pivoted system and rational Hilbert matrices with known solution.
+/// oracle: Backward residual on pivoted, graded and nearly singular systems, and rational Hilbert
+/// matrices with known solution.
 @test
 pub fn solve_residual_is_backward_stable() -> Result[(), String] {
     let a = from_fixture(3, 3, [0.0, 1.0, 2.0, 1.0, 0.0, 3.0, 2.0, 5.0, 1.0])
@@ -465,6 +489,33 @@ pub fn solve_residual_is_backward_stable() -> Result[(), String] {
             }
         }
     }
+    // Rows that fall by powers of two, a tiny leading cell, and a column within 2^-40 of another.
+    let plain = fixture(70, 70, 83)
+    for kind in 0u64 .. 3 {
+        let mut a = aligned_copy(plain)
+        if kind == 1 {
+            set(mut a, 0, 0, power_of_two(1023 - 60))
+        }
+        for i in 0u64 .. 70 {
+            if kind == 0 {
+                for j in 0u64 .. 70 {
+                    set(mut a, i, j, get(plain, i, j) * power_of_two(1023 - i))
+                }
+            } else if kind == 2 {
+                let near = get(plain, i, 3) + get(plain, i, 41) * power_of_two(1023 - 40)
+                set(mut a, i, 41, near)
+            }
+        }
+        let b = fixture(70, 9, 84)
+        let x = result.unwrap(solve(a, b))
+        let mut residual = result.unwrap(zeros(70, 9))
+        sub_into(mut residual, textbook_mul(a, x), b)
+        // 70^2 units of rounding.
+        let bound = 5.5e-13 * (norm_inf(a) * norm_inf(x) + norm_inf(b))
+        if !float.le(norm_inf(residual), bound) {
+            return Error("backward residual of kind \(kind)")
+        }
+    }
     Ok(())
 }
 
@@ -474,12 +525,35 @@ pub fn solve_residual_is_backward_stable() -> Result[(), String] {
 pub fn cholesky_factor_and_refusal() -> Result[(), String] {
     let a = from_fixture(3, 3, [4.0, 2.0, -2.0, 99.0, 5.0, 2.0, 99.0, 99.0, 6.0])
     let f = result.unwrap(cholesky(take a))
-    let actual = textbook_mul(transpose(f.upper), f.upper)
+    let mut upper = aligned_copy(f.factor)
+    for i in 0u64 .. 3 {
+        list.fill_slice(mut upper.data, i * 3, i, 0.0)
+    }
+    let actual = textbook_mul(transpose(upper), upper)
     let expected = from_fixture(3, 3, [4.0, 2.0, -2.0, 2.0, 5.0, 2.0, -2.0, 2.0, 6.0])
     let mut delta = result.unwrap(zeros(3, 3))
     sub_into(mut delta, actual, expected)
     if !float.le(max_abs(delta), 7.105427357601002e-15) {
         return Error("upper Cholesky reconstruction")
+    }
+    // The rows above a negative cell on the diagonal factor. It lies in turn at every place of a
+    // tile, a strip and a block.
+    let half = fixture(70, 70, 31)
+    let mut whole = textbook_mul(transpose(half), half)
+    for k in 0u64 .. 70 {
+        set(mut whole, k, k, get(whole, k, k) + 1.0)
+    }
+    for k in 0u64 .. 70 {
+        let mut bad = aligned_copy(whole)
+        set(mut bad, k, k, -1.0)
+        let refused = match cholesky(take bad) {
+            Error(NotPositiveDefinite(at)) => at == k,
+            Ok(..)
+                | Error(matrix.Singular(..) | matrix.RankDeficient(..) | matrix.TooLarge) => false,
+        }
+        if !refused {
+            return Error("a negative diagonal must refuse at row \(k)")
+        }
     }
     let bad = from_fixture(2, 2, [1.0, 2.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     match cholesky(take bad) {
@@ -590,9 +664,27 @@ pub fn qr_is_orthogonal_and_solves_least_squares() -> Result[(), String] {
 }
 
 /// bug: A zero pivot must stop before a division produces infinity.
-/// oracle: A 2x2 matrix with proportional rows is singular at the second pivot.
+/// oracle: A 2x2 matrix with proportional rows is singular at the second pivot, and a random one with
+/// a column of zeros at that column.
 @test
 pub fn singular_is_an_error_not_infinity() -> Result[(), String] {
+    let plain = fixture(70, 70, 57)
+    for k in 0u64 .. 70 {
+        let mut bad = aligned_copy(plain)
+        for i in 0u64 .. 70 {
+            set(mut bad, i, k, 0.0)
+        }
+        let refused = match lu(take bad) {
+            Error(Singular(at)) => at == k,
+            Ok(..)
+                | Error(
+                    matrix.NotPositiveDefinite(..) | matrix.RankDeficient(..) | matrix.TooLarge,
+                ) => false,
+        }
+        if !refused {
+            return Error("a column of zeros must refuse at column \(k)")
+        }
+    }
     let a = from_fixture(2, 2, [2.0, 4.0, 1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     match lu(take a) {
         Error(Singular(1)) => Ok(()),

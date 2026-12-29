@@ -1,6 +1,10 @@
 pub opaque type Cholesky: shareable + send {
-    upper: Matrix
+    // R, with its transpose below the diagonal.
+    factor: Matrix
 }
+
+// Up to this size a factorization runs without strips.
+const DIRECT_CHOL: u64 = 24
 
 /// Factors the upper triangle in place as A = R^T R.
 pub fn cholesky(take a: Matrix) -> Result[Cholesky, Error] {
@@ -8,67 +12,245 @@ pub fn cholesky(take a: Matrix) -> Result[Cholesky, Error] {
         fail("Cholesky requires a square matrix")
     }
     let n = a.rows
-    let mut multipliers: Inline[f64, 32] = [0.0; 32]
-    let mut start = 0u64
-    while start < n {
-        let end = std.order.min(n, start + BLOCK)
-        for i in start .. end {
-            let at = i * n
-            let count = i - start
-            for p in 0u64 .. count {
-                multipliers[p] = a.data[(start + p) * n + i]
-            }
-            subtract_rows(mut a.data, at + i, start * n + i, n, n - i, multipliers, count)
-            let d = a.data[at + i]
-            if !float.gt(d, 0.0) || !std.float.is_finite(d) {
-                return Error(NotPositiveDefinite(i))
-            }
-            let root = float.sqrt(d)
-            a.data[at + i] = root
-            divide_row(mut a.data, at + i + 1, n - i - 1, root)
-            list.fill_slice(mut a.data, at, i, 0.0)
-        }
-        if end < n {
-            update_trailing(mut a.data, n, start, end, true)
-        }
-        start = end
+    if n <= DIRECT_CHOL {
+        factor_few(mut a.data, n, 0, n)?
+        return Ok(Cholesky(factor: take a))
     }
-    Ok(Cholesky(upper: take a))
+    let mut strip: Solved = [0.0; 512]
+    // The lower triangle takes the transpose of R, so that the factors of a row lie side by side.
+    // Eight columns at a time solve for their rows of R in the block, and then subtract the products
+    // of those rows down to the diagonal, in ascending order.
+    let mut base = 0u64
+    while base < n {
+        let end = std.order.min(n, base + BLOCK_COLS)
+        let mut j = base
+        while j < n {
+            let cols = std.order.min(n - j, 8)
+            let solved = std.order.min(j, end)
+            if j > base {
+                eliminate_strip(mut a.data, n, base, j, cols, base, solved, solved, true, mut strip)
+            }
+            mirror(mut a.data, n, base, solved, j, cols)
+            eliminate_strip(
+                mut a.data,
+                n,
+                base,
+                j,
+                cols,
+                solved,
+                j + cols,
+                solved,
+                false,
+                mut strip,
+            )
+            if j < end {
+                factor_diagonal(mut a.data, n, j, cols)?
+            }
+            j += cols
+        }
+        base = end
+    }
+    Ok(Cholesky(factor: take a))
+}
+
+// Copies columns j to j + cols of rows first to last, a multiple of four, to the other side of the
+// diagonal.
+fn mirror(mut xs: List[f64], n: u64, first: u64, last: u64, j: u64, cols: u64) {
+    let mut i = first
+    while i < last {
+        let mut p = 0u64
+        while p < cols {
+            let at = i * n + j + p
+            let to = (j + p) * n + i
+            if cols - p >= 4 {
+                let r0: Simd[f64, 4] = list.lanes(xs, at)
+                let r1: Simd[f64, 4] = list.lanes(xs, at + n)
+                let r2: Simd[f64, 4] = list.lanes(xs, at + 2 * n)
+                let r3: Simd[f64, 4] = list.lanes(xs, at + 3 * n)
+                store_columns(mut xs, to, n, r0, r1, r2, r3)
+                p += 4
+            } else {
+                for r in 0u64 .. 4 {
+                    xs[to + r] = xs[at + r * n]
+                }
+                p += 1
+            }
+        }
+        i += 4
+    }
+}
+
+// Factors cols rows and columns from j on, a row at a time, and mirrors them.
+fn factor_few(mut xs: List[f64], n: u64, j: u64, cols: u64) -> Result[(), Error] {
+    let mut factors: Inline[f64, 32] = [0.0; 32]
+    let top = j * n + j
+    for i in 0u64 .. cols {
+        let at = top + i * n + i
+        for p in 0u64 .. i {
+            factors[p] = xs[top + p * n + i]
+        }
+        subtract_rows(mut xs, at, top + i, n, cols - i, factors, i)
+        let d = xs[at]
+        if !float.gt(d, 0.0) || !std.float.is_finite(d) {
+            return Error(NotPositiveDefinite(j + i))
+        }
+        let root = float.sqrt(d)
+        xs[at] = root
+        divide_row(mut xs, at + 1, cols - i - 1, root)
+    }
+    mirror_block(mut xs, n, j, cols)
+    Ok(())
+}
+
+// Copies the upper triangle of cols rows and columns from j on to the lower.
+fn mirror_block(mut xs: List[f64], n: u64, j: u64, cols: u64) {
+    let mut i = 0u64
+    while cols - i > 4 {
+        mirror(mut xs, n, j + i, j + i + 4, j + i + 4, cols - i - 4)
+        i += 4
+    }
+    let top = j * n + j
+    for i in 1u64 .. cols {
+        for p in i / 4 * 4 .. i {
+            xs[top + i * n + p] = xs[top + p * n + i]
+        }
+    }
 }
 
 pub fn cholesky_solve(f: Cholesky, mut b: Matrix) {
-    let a = view f.upper
+    let a = view f.factor
     let n = a.rows
     if b.rows != n {
         fail("Cholesky right-hand side row mismatch")
     }
-    let width = b.cols
-    if width == 1 {
-        for i in 0u64 .. n {
-            let mut x = b.data[i]
-            for k in 0u64 .. i {
-                x -= a.data[k * n + i] * b.data[k]
-            }
-            b.data[i] = x / a.data[i * n + i]
-        }
-        back_substitute(a.data, n, mut b.data, width)
+    if b.cols == 1 {
+        solve_column(mut b.data, a.data, n)
         return
     }
-    let mut coefficients: Inline[f64, 32] = [0.0; 32]
-    let mut start = 0u64
-    while start < n {
-        let end = std.order.min(n, start + BLOCK)
-        for i in start .. n {
-            let count = std.order.min(i, end) - start
-            for p in 0u64 .. count {
-                coefficients[p] = a.data[(start + p) * n + i]
-            }
-            subtract_rows(mut b.data, i * width, start * width, width, width, coefficients, count)
-            if i < end {
-                divide_row(mut b.data, i * width, width, a.data[i * n + i])
-            }
-        }
-        start = end
+    forward_substitute(a.data, n, mut b.data, b.cols, true)
+    back_substitute(a.data, n, mut b.data, b.cols)
+}
+
+// Solves R^T and then R for one column. The factors that a solved cell scales lie side by side in a,
+// so four cells at a time leave all others.
+fn solve_column(mut b: List[f64], a: List[f64], n: u64) {
+    let whole = n - n % 4
+    for tile in 0u64 .. n / 4 {
+        let k = 4 * tile
+        let r0 = list.slice(a, k * n + k, k * n + n)
+        let r1 = list.slice(a, (k + 1) * n + k, (k + 1) * n + n)
+        let r2 = list.slice(a, (k + 2) * n + k, (k + 2) * n + n)
+        let r3 = list.slice(a, (k + 3) * n + k, (k + 3) * n + n)
+        let x0 = b[k] / r0[0]
+        let x1 = (b[k + 1] - r0[1] * x0) / r1[1]
+        let x2 = ((b[k + 2] - r0[2] * x0) - r1[2] * x1) / r2[2]
+        let x3 = (((b[k + 3] - r0[3] * x0) - r1[3] * x1) - r2[3] * x2) / r3[3]
+        b[k] = x0
+        b[k + 1] = x1
+        b[k + 2] = x2
+        b[k + 3] = x3
+        subtract_four(mut b, k, 4, n - k, r0, x0, r1, x1, r2, x2, r3, x3)
     }
-    back_substitute(a.data, n, mut b.data, width)
+    for k in whole .. n {
+        let x = b[k] / a[k * n + k]
+        b[k] = x
+        for i in k + 1 .. n {
+            b[i] = b[i] - a[k * n + i] * x
+        }
+    }
+    let mut k = n
+    while k > whole {
+        k -= 1
+        let x = b[k] / a[k * n + k]
+        b[k] = x
+        axpy_at(mut b, 0, -x, a, k * n, k)
+    }
+    while k > 0 {
+        k -= 4
+        let r0 = list.slice(a, k * n, k * n + k + 4)
+        let r1 = list.slice(a, (k + 1) * n, (k + 1) * n + k + 4)
+        let r2 = list.slice(a, (k + 2) * n, (k + 2) * n + k + 4)
+        let r3 = list.slice(a, (k + 3) * n, (k + 3) * n + k + 4)
+        let x3 = b[k + 3] / r3[k + 3]
+        let x2 = (b[k + 2] - r3[k + 2] * x3) / r2[k + 2]
+        let x1 = ((b[k + 1] - r3[k + 1] * x3) - r2[k + 1] * x2) / r1[k + 1]
+        let x0 = (((b[k] - r3[k] * x3) - r2[k] * x2) - r1[k] * x1) / r0[k]
+        b[k] = x0
+        b[k + 1] = x1
+        b[k + 2] = x2
+        b[k + 3] = x3
+        subtract_four(mut b, 0, 0, k, r3, x3, r2, x2, r1, x1, r0, x0)
+    }
+}
+
+// Subtracts four scaled rows, in this order, from cells first to last of y, counted from `at` on.
+fn subtract_four(
+    mut y: List[f64],
+    at: u64,
+    first: u64,
+    last: u64,
+    r0: List[f64],
+    x0: f64,
+    r1: List[f64],
+    x1: f64,
+    r2: List[f64],
+    x2: f64,
+    r3: List[f64],
+    x3: f64,
+) {
+    let s0: Simd[f64, 4] = simd.splat(x0)
+    let s1: Simd[f64, 4] = simd.splat(x1)
+    let s2: Simd[f64, 4] = simd.splat(x2)
+    let s3: Simd[f64, 4] = simd.splat(x3)
+    let mut i = first
+    while last - i >= 4 {
+        let mut cells: Simd[f64, 4] = list.lanes(y, at + i)
+        cells = simd.sub(cells, simd.mul(s0, list.lanes(r0, i)))
+        cells = simd.sub(cells, simd.mul(s1, list.lanes(r1, i)))
+        cells = simd.sub(cells, simd.mul(s2, list.lanes(r2, i)))
+        cells = simd.sub(cells, simd.mul(s3, list.lanes(r3, i)))
+        list.set_lanes(mut y, at + i, cells)
+        i += 4
+    }
+    while i < last {
+        y[at + i] = (((y[at + i] - r0[i] * x0) - r1[i] * x1) - r2[i] * x2) - r3[i] * x3
+        i += 1
+    }
+}
+
+// Factors the square on the diagonal at j, which holds all earlier updates, and mirrors it. Cells
+// left of the diagonal hold nothing of use until then.
+fn factor_diagonal(mut xs: List[f64], n: u64, j: u64, cols: u64) -> Result[(), Error] {
+    if cols != 8 {
+        return factor_few(mut xs, n, j, cols)
+    }
+    for i in 0u64 .. 8 {
+        let top = (j + i) * n + j
+        let d = xs[top + i]
+        if !float.gt(d, 0.0) || !std.float.is_finite(d) {
+            return Error(NotPositiveDefinite(j + i))
+        }
+        let root = float.sqrt(d)
+        let scale: Simd[f64, 4] = simd.splat(root)
+        let mut low: Simd[f64, 4] = list.lanes(xs, top)
+        let mut high: Simd[f64, 4] = list.lanes(xs, top + 4)
+        low = simd.div(low, scale)
+        high = simd.div(high, scale)
+        list.set_lanes(mut xs, top, low)
+        list.set_lanes(mut xs, top + 4, high)
+        let mut at = top
+        for r in i + 1 .. 8 {
+            at += n
+            let f: Simd[f64, 4] = simd.splat(xs[top + r])
+            if r < 4 {
+                let row: Simd[f64, 4] = list.lanes(xs, at)
+                list.set_lanes(mut xs, at, simd.sub(row, simd.mul(f, low)))
+            }
+            let row: Simd[f64, 4] = list.lanes(xs, at + 4)
+            list.set_lanes(mut xs, at + 4, simd.sub(row, simd.mul(f, high)))
+        }
+        xs[top + i] = root
+    }
+    mirror_block(mut xs, n, j, 8)
+    Ok(())
 }
