@@ -217,6 +217,107 @@ fn binary_contiguous(
     }
 }
 
+fn row_offset(source: Shape, out: Shape, rank: u64, row: u64) -> u64 {
+    let shift = rank - list.len(source.dims)
+    let mut rem = row
+    let mut at = source.offset
+    let mut axis = rank - 1
+    while axis != 0 {
+        axis -= 1
+        let coord = rem % out.dims[axis]
+        rem /= out.dims[axis]
+        if axis >= shift && source.dims[axis - shift] > 1 {
+            at += coord * source.strides[axis - shift]
+        }
+    }
+    at
+}
+
+fn binary_rows(
+    mut out: List[f32],
+    op: Binary,
+    s: Shape,
+    a: Shape,
+    x: List[f32],
+    b: Shape,
+    y: List[f32],
+) -> bool {
+    let rank = list.len(s.dims)
+    if rank == 0 || s.count == 0 {
+        return false
+    }
+    let inner = s.dims[rank - 1]
+    if inner == 0 {
+        return false
+    }
+    let astride = if list.len(a.dims) == 0 || a.dims[list.len(a.dims) - 1] == 1 {
+        0u64
+    } else {
+        a.strides[list.len(a.strides) - 1]
+    }
+    let bstride = if list.len(b.dims) == 0 || b.dims[list.len(b.dims) - 1] == 1 {
+        0u64
+    } else {
+        b.strides[list.len(b.strides) - 1]
+    }
+    let rows = s.count / inner
+    match op {
+        Add => for row in 0u64 .. rows {
+            let ai = row_offset(a, s, rank, row)
+            let bi = row_offset(b, s, rank, row)
+            for j in 0u64 .. inner {
+                out[row * inner + j] = x[ai + j * astride] + y[bi + j * bstride]
+            }
+        },
+        Sub => for row in 0u64 .. rows {
+            let ai = row_offset(a, s, rank, row)
+            let bi = row_offset(b, s, rank, row)
+            for j in 0u64 .. inner {
+                out[row * inner + j] = x[ai + j * astride] - y[bi + j * bstride]
+            }
+        },
+        Mul => for row in 0u64 .. rows {
+            let ai = row_offset(a, s, rank, row)
+            let bi = row_offset(b, s, rank, row)
+            for j in 0u64 .. inner {
+                out[row * inner + j] = x[ai + j * astride] * y[bi + j * bstride]
+            }
+        },
+        Div => for row in 0u64 .. rows {
+            let ai = row_offset(a, s, rank, row)
+            let bi = row_offset(b, s, rank, row)
+            for j in 0u64 .. inner {
+                out[row * inner + j] = x[ai + j * astride] / y[bi + j * bstride]
+            }
+        },
+        Maximum => for row in 0u64 .. rows {
+            let ai = row_offset(a, s, rank, row)
+            let bi = row_offset(b, s, rank, row)
+            for j in 0u64 .. inner {
+                let u = x[ai + j * astride]
+                let v = y[bi + j * bstride]
+                out[row * inner + j] = if wins(u, v) {
+                    u
+                } else {
+                    v
+                }
+            }
+        },
+        LeftWins => for row in 0u64 .. rows {
+            let ai = row_offset(a, s, rank, row)
+            let bi = row_offset(b, s, rank, row)
+            for j in 0u64 .. inner {
+                out[row * inner + j] = if wins(x[ai + j * astride], y[bi + j * bstride]) {
+                    1.0f32
+                } else {
+                    0.0f32
+                }
+            }
+        },
+    }
+    true
+}
+
 fn apply_binary(
     mut out: List[f32],
     op: Binary,
@@ -230,6 +331,9 @@ fn apply_binary(
         || (b.count == 1 && contiguous(a))
         || (a.dims == s.dims && b.dims == s.dims && contiguous(a) && contiguous(b)) {
         binary_contiguous(mut out, op, s, a, x, b, y)
+        return
+    }
+    if binary_rows(mut out, op, s, a, x, b, y) {
         return
     }
     let sa = aligned(a, list.len(s.dims))
