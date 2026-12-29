@@ -14,7 +14,8 @@ type Step {
     out: Source,
     aligned_a: List[u64],
     aligned_b: List[u64],
-    group: Shape
+    group: Shape,
+    batch: List[u64]
 }
 
 type Port {
@@ -129,6 +130,7 @@ pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
         let mut aligned_a: List[u64] = []
         let mut aligned_b: List[u64] = []
         let mut group = Shape(dims: [], strides: [], offset: 0, count: 0)
+        let mut batch: List[u64] = []
         if let Zip(_, _, _) = n.op {
             aligned_a = aligned(args[0].shape, rank)
             aligned_b = aligned(args[1].shape, rank)
@@ -143,6 +145,9 @@ pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
         if let FirstMax(_, axes) = n.op {
             group = groups(args[0].shape, axes)
         }
+        if let Matmul(_, _) = n.op {
+            batch = clone(list.slice(n.shape.dims, 0, rank - 2))
+        }
         list.push(
             mut p.steps,
             Step(
@@ -152,6 +157,7 @@ pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
                 aligned_a: take aligned_a,
                 aligned_b: take aligned_b,
                 group: take group,
+                batch: take batch,
             ),
         )
         list.push(mut p.buffers, list.filled(n.shape.count, 0.0f32))

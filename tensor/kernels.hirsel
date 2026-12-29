@@ -513,6 +513,7 @@ fn product(
     y: List[f32],
     sa: List[u64],
     sb: List[u64],
+    batch: List[u64],
 ) {
     list.fill_slice(mut out, 0, s.count, 0.0f32)
     let r = list.len(s.dims)
@@ -522,7 +523,6 @@ fn product(
     if s.count == 0 || k == 0 {
         return
     }
-    let batch = list.slice(s.dims, 0, r - 2)
     let mut shared_right = true
     for axis in 0u64 .. r - 2 {
         if sb[axis] != 0 {
@@ -608,6 +608,7 @@ fn execute(step: Step, buffers: List[List[f32]], mut out: List[f32], mut scratch
             buffers[step.args[1].slot],
             step.aligned_a,
             step.aligned_b,
+            step.batch,
         ),
         Concat(_, _, axis) => {
             copy_to(mut out, 0, s.strides, a, x)
