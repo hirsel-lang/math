@@ -35,19 +35,6 @@ fn all_bits_equal(a: Matrix, b: Matrix) -> bool {
     true
 }
 
-fn all_close(a: Matrix, b: Matrix, tolerance: f64) -> bool {
-    if a.rows != b.rows || a.cols != b.cols {
-        return false
-    }
-    for i in 0u64 .. list.len(a.data) {
-        let scale = 1.0 + std.float.max(float.abs(a.data[i]), float.abs(b.data[i]))
-        if !float.le(float.abs(a.data[i] - b.data[i]), tolerance * scale) {
-            return false
-        }
-    }
-    true
-}
-
 /// bug: Reordering terms, losing a remainder or applying a tile twice changes the result.
 /// oracle: An untiled i-k-j loop with independently indexed cells.
 @test
@@ -246,8 +233,7 @@ fn textbook_reflect(a: Matrix, k: u64, tau: f64, mut b: Matrix) {
 
 /// bug: Combining rows of a factor or solve in another order, or at a panel's edge skipping or
 /// repeating one, changes the result.
-/// oracle: Loops that eliminate one column, and solve one cell, at a time. Factorizations permit
-/// fused multiply-add, so their independent oracle is checked to a scaled backward-error bound.
+/// oracle: Loops that eliminate one column, and solve one cell, at a time.
 @test
 pub fn factors_and_solves_equal_textbook_loops_bitwise() -> Result[(), String] {
     for n in [1u64, 2u64, 5u64, 8u64, 9u64, 17u64, 31u64, 32u64, 33u64, 35u64, 47u64, 70u64] {
@@ -257,7 +243,7 @@ pub fn factors_and_solves_equal_textbook_loops_bitwise() -> Result[(), String] {
             let mut packed = aligned_copy(a)
             let pivots = textbook_lu(mut packed)
             let factor = result.unwrap(lu(aligned_copy(a)))
-            if factor.pivots != pivots || !all_close(factor.packed, packed, 1e-12) {
+            if factor.pivots != pivots || !all_bits_equal(factor.packed, packed) {
                 return Error("LU of \(n)")
             }
             let mut want = aligned_copy(b)
@@ -276,7 +262,7 @@ pub fn factors_and_solves_equal_textbook_loops_bitwise() -> Result[(), String] {
             textbook_back(packed, mut want)
             let mut got = aligned_copy(b)
             lu_solve(factor, mut got)
-            if !all_close(got, want, 1e-12) {
+            if !all_bits_equal(got, want) {
                 return Error("LU solve of \(n) with \(width) columns")
             }
 
@@ -286,7 +272,7 @@ pub fn factors_and_solves_equal_textbook_loops_bitwise() -> Result[(), String] {
             }
             let factor = result.unwrap(cholesky(aligned_copy(upper)))
             textbook_cholesky(mut upper)
-            if !all_close(factor.upper, upper, 1e-12) {
+            if !all_bits_equal(factor.upper, upper) {
                 return Error("Cholesky of \(n)")
             }
             let mut want = aligned_copy(b)
@@ -301,7 +287,7 @@ pub fn factors_and_solves_equal_textbook_loops_bitwise() -> Result[(), String] {
             textbook_back(upper, mut want)
             let mut got = aligned_copy(b)
             cholesky_solve(factor, mut got)
-            if !all_close(got, want, 1e-12) {
+            if !all_bits_equal(got, want) {
                 return Error("Cholesky solve of \(n) with \(width) columns")
             }
 
@@ -314,7 +300,7 @@ pub fn factors_and_solves_equal_textbook_loops_bitwise() -> Result[(), String] {
             list.truncate(mut want.data, factor.packed.cols * width)
             want.rows = factor.packed.cols
             let mut got = aligned_copy(b)
-            if result.is_ok(qr_solve(factor, mut got)) && !all_close(got, want, 1e-12) {
+            if result.is_ok(qr_solve(factor, mut got)) && !all_bits_equal(got, want) {
                 return Error("QR solve of \(n) with \(width) columns")
             }
         }

@@ -38,7 +38,7 @@ pub fn qr(take a: Matrix) -> Qr {
             for i in k + 1 .. a.rows {
                 let at = i * a.cols + k
                 let row: Simd[f64, 4] = list.lanes(a.data, at + 1 + from)
-                weight = simd.mul_add(simd.splat(a.data[at]), row, weight)
+                weight = simd.add(weight, simd.mul(simd.splat(a.data[at]), row))
             }
             list.set_lanes(mut work, k + 1 + from, weight)
             from += 4
@@ -95,15 +95,15 @@ fn apply_reflector(f: Qr, k: u64, mut b: Matrix) {
         let mut weight = top
         for i in k + 1 .. a.rows {
             let row: Simd[f64, 4] = list.lanes(b.data, i * width + from)
-            weight = simd.mul_add(simd.splat(a.data[i * a.cols + k]), row, weight)
+            weight = simd.add(weight, simd.mul(simd.splat(a.data[i * a.cols + k]), row))
         }
         weight = simd.mul(weight, simd.splat(tau))
         list.set_lanes(mut b.data, first, simd.sub(top, weight))
         for i in k + 1 .. a.rows {
             let at = i * width + from
             let row: Simd[f64, 4] = list.lanes(b.data, at)
-            let change = simd.mul(weight, simd.splat(-a.data[i * a.cols + k]))
-            list.set_lanes(mut b.data, at, simd.add(row, change))
+            let change = simd.mul(weight, simd.splat(a.data[i * a.cols + k]))
+            list.set_lanes(mut b.data, at, simd.sub(row, change))
         }
         from += 4
     }
@@ -111,13 +111,13 @@ fn apply_reflector(f: Qr, k: u64, mut b: Matrix) {
         let first = k * width + j
         let mut weight = b.data[first]
         for i in k + 1 .. a.rows {
-            weight = float.mul_add(a.data[i * a.cols + k], b.data[i * width + j], weight)
+            weight += a.data[i * a.cols + k] * b.data[i * width + j]
         }
         weight *= tau
         b.data[first] = b.data[first] - weight
         for i in k + 1 .. a.rows {
             let at = i * width + j
-            b.data[at] = float.mul_add(-a.data[i * a.cols + k], weight, b.data[at])
+            b.data[at] = b.data[at] - a.data[i * a.cols + k] * weight
         }
     }
 }

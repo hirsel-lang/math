@@ -42,9 +42,7 @@ pub fn lu(take a: Matrix) -> Result[Lu, Error] {
                 let multiplier = a.data[i * n + k] / d
                 a.data[i * n + k] = multiplier
                 for j in k + 1 .. end {
-                    a.data[
-                        i * n + j
-                    ] = float.mul_add(-multiplier, a.data[k * n + j], a.data[i * n + j])
+                    a.data[i * n + j] = a.data[i * n + j] - multiplier * a.data[k * n + j]
                 }
             }
         }
