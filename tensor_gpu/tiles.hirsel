@@ -80,7 +80,15 @@ fn product(
         c[r - 1] = col
         tile_load(tb, tile, both(valid_col, lt(w, end, mut p), mut p), right, b, c, mut p)
         c[r - 1] = other_col
-        tile_load(tb, other_tile, both(valid_other_col, lt(w, end, mut p), mut p), right, b, c, mut p)
+        tile_load(
+            tb,
+            other_tile,
+            both(valid_other_col, lt(w, end, mut p), mut p),
+            right,
+            b,
+            c,
+            mut p,
+        )
         c[r - 1] = v
         shader.group_barrier(mut p)
         for h in 0u64 .. 8 {
@@ -94,7 +102,11 @@ fn product(
             let bv = shader.shared_load_at(tb, bi, mut p)
             let other_bv = shader.shared_load_at(tb, other_bi, mut p)
             shader.set(acc, add(shader.get(acc, mut p), mul(av, bv, mut p), mut p), mut p)
-            shader.set(other_acc, add(shader.get(other_acc, mut p), mul(av, other_bv, mut p), mut p), mut p)
+            shader.set(
+                other_acc,
+                add(shader.get(other_acc, mut p), mul(av, other_bv, mut p), mut p),
+                mut p,
+            )
             if k % 8 != 0 {
                 shader.end(mut p)
             }
