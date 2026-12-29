@@ -64,8 +64,8 @@ or the source and requested dimensions, axes or index range.
 | `input(name, dims)` | `Input(name)` | Unique string name, no data until execution. Parameters and batch data use the same declaration. |
 | `constant(dims, take data)` | `Constant(data)` | Exactly `count` row-major `f32` entries. |
 | `scalar(v)` | `Constant([v])` | Rank-zero `f32`. Combine with `binary` for scalar arithmetic. |
-| `unary(kind, x)` | `Map(kind, x)` | Same dimensions. `Unary` is `Neg`, `Exp`, `Ln` (natural logarithm) or `Tanh`. |
-| `binary(kind, x, y)` | `Zip(kind, x, y)` | `Binary` is `Add`, `Sub`, `Mul` or `Div` in operand order, with trailing broadcast. |
+| `unary(kind, x)` | `Map(kind, x)` | Same dimensions. `Unary` is `Neg`, `Exp`, `Ln` (natural logarithm) `Tanh` or `Sqrt`. |
+| `binary(kind, x, y)` | `Zip(kind, x, y)` | `Binary` is `Add`, `Sub`, `Mul` `Div`, `Maximum` or `LeftWins` in operand order, with trailing broadcast. |
 | `reduce(kind, x, axes, keep)` | `Reduce(kind, x, axes, keep)` | `Reduction` is `Sum`, `Mean` or `Max`. Remove the listed distinct axes, or replace them with ones when `keep` is true. |
 | `first_max(x, axes)` | `FirstMax(x, axes)` | Same dimensions as `x`. One at the first maximum of each reduction group, zero elsewhere. |
 | `concat(x, y, a)` | `Concat(x, y, a)` | Join in order along axis `a`, adding its lengths. All other axes must match. |
@@ -91,6 +91,44 @@ the target extents for operations that change size.
 axis and `unsqueeze(x, a)` inserts one, both by reshape. `select(x, a, i)`
 takes a one-element slice and squeezes it. `stack(x, y, a)` inserts a new axis
 of length two by unsqueezing two equal shapes and concatenating.
+
+## Building layers
+
+All these builders take the same mutable graph and return a checked Value.
+The graph contains their primitive operations, so derivatives can be used in
+the next layer or differentiated again.
+
+* `Maximum` keeps the left operand at ties and propagates the first NaN.
+  `LeftWins` is its 0/1 mask with derivative zero. `relu(x)`, `abs(x)`
+  and `clamp(x, low, high)` put the constant first at a boundary, giving
+  zero slope there. `sigmoid(x)` uses a shifted two-term softmax.
+  `gelu(x)` uses the GPT-2 tanh approximation.
+* `softmax(x, axis)` and `log_softmax(x, axis)` subtract the maximum before
+  exponentiation. The log form subtracts the log of the sum directly from
+  those shifted logits. `cross_entropy(logits, targets)` averages over rows
+  of matching nonempty [batch, classes] matrices with one-hot or distribution
+  targets. `mse(prediction, target)` averages over all broadcast elements.
+* `layer_norm(x, gamma, beta, axes, epsilon)` uses population variance over
+  the given axes, positive epsilon inside the square root and broadcast affine
+  weights. `embedding(weight, ids)` gathers rows, accumulating repeated ids in
+  reverse. `linear(x, weight, bias)` multiplies by [in, out] and adds [out].
+* `conv2d(x, weight, bias, stride, padding)` is NCHW cross-correlation with
+  [out, in, kh, kw] weights and [out] bias. `max_pool2d(x, kernel, stride,
+  padding)` and `avg_pool2d` use square windows. Stride is positive. Both
+  axes use the same symmetric padding, smaller than each kernel extent.
+  Only complete windows of the padded image contribute, with floor division.
+  Convolution and average pooling include zeros in the padding. Max pooling
+  repeats edge values so a tie always selects the first real pixel, even for
+  windows filled with negative infinity.
+
+`Windows(x, spec)` materializes [batch, out_h, out_w, channels, kh, kw].
+`Window` stores height, width, kh, kw, stride, padding and a replicate flag.
+`FoldWindows(x, spec)` sums overlapping contributions in patch order back to
+the original image size and is the transpose of that map. This pair keeps
+the graph size independent of image size. Convolution projects all patches
+with one packed matrix multiplication. Pooling reduces the last two axes.
+A backend can fuse patch extraction into a matrix pack or a shader load.
+The serial implementation materializes patches and uses ordinary reductions.
 
 ## Differentiation
 

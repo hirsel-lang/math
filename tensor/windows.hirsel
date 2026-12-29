@@ -1,0 +1,184 @@
+/// Spatial geometry of a patch matrix. The adjoint needs the original size
+/// because a strided last window can leave an unused strip.
+pub type Window {
+    height: u64,
+    width: u64,
+    kh: u64,
+    kw: u64,
+    stride: u64,
+    padding: u64,
+    replicate: bool
+}
+
+fn windows(mut g: Graph, x: Value, w: Window) -> Result[Value, String] {
+    let a = clone(g.nodes[x.id].shape.dims)
+    let b: List[u64] = [w.kh, w.kw, w.stride, w.padding]
+    if w.stride == 0
+        || w.padding >= w.kh
+        || w.padding >= w.kw
+        || w.height == 0
+        || w.width == 0
+        || w.kh > MAX_ELEMENTS
+        || w.kw > MAX_ELEMENTS
+        || w.height + 2 * w.padding < w.kh
+        || w.width + 2 * w.padding < w.kw {
+        return Error(issue("windows", a, b, "empty input or invalid kernel, stride or padding"))
+    }
+    let h = (w.height + 2 * w.padding - w.kh) / w.stride + 1
+    let width = (w.width + 2 * w.padding - w.kw) / w.stride + 1
+    materialize(mut g, [a[0], h, width, a[1], w.kh, w.kw], Windows(x, w), "windows", a, b)
+}
+
+fn fold_windows(mut g: Graph, x: Value, w: Window) -> Result[Value, String] {
+    let a = clone(g.nodes[x.id].shape.dims)
+    let target: List[u64] = [a[0], a[3], w.height, w.width]
+    materialize(mut g, target, FoldWindows(x, w), "fold_windows", a, target)
+}
+
+pub fn conv2d(
+    mut g: Graph,
+    x: Value,
+    weight: Value,
+    bias: Value,
+    stride: u64,
+    padding: u64,
+) -> Result[Value, String] {
+    checked(g, x, "conv2d")?
+    checked(g, weight, "conv2d")?
+    checked(g, bias, "conv2d")?
+    let a = clone(g.nodes[x.id].shape.dims)
+    let b = clone(g.nodes[weight.id].shape.dims)
+    if list.len(a) != 4
+        || list.len(b) != 4
+        || a[1] != b[1]
+        || g.nodes[bias.id].shape.dims != [b[0]] {
+        return Error(issue("conv2d", a, b, "expected NCHW, OIHW and a bias per filter"))
+    }
+    let w = Window(height: a[2], width: a[3], kh: b[2], kw: b[3], stride, padding, replicate: false)
+    let patches = windows(mut g, x, w)?
+    let shape = g.nodes[patches.id].shape.dims
+    let h = shape[1]
+    let width = shape[2]
+    let k = b[1] * b[2] * b[3]
+    let matrix = reshape(mut g, patches, [a[0] * h * width, k])?
+    let filters = reshape(mut g, weight, [b[0], k])?
+    let trans = transpose(mut g, filters, 0, 1)?
+    let product = linear(mut g, matrix, trans, bias)?
+    let image = reshape(mut g, product, [a[0], h, width, b[0]])?
+    permute(mut g, image, [0, 3, 1, 2])
+}
+
+fn pool2d(
+    mut g: Graph,
+    x: Value,
+    kernel: u64,
+    stride: u64,
+    padding: u64,
+    kind: Reduction,
+) -> Result[Value, String] {
+    checked(g, x, "pool2d")?
+    let a = g.nodes[x.id].shape.dims
+    if list.len(a) != 4 {
+        return Error(issue("pool2d", a, [kernel, stride, padding], "expected NCHW"))
+    }
+    // Clamping out-of-bounds lanes to the edge repeats the first valid
+    // candidate. Even when all lanes are -Inf the winner belongs to the image.
+    let w = Window(
+        height: a[2],
+        width: a[3],
+        kh: kernel,
+        kw: kernel,
+        stride,
+        padding,
+        replicate: kind == Max,
+    )
+    let patches = windows(mut g, x, w)?
+    let y = reduce(mut g, kind, patches, [4, 5], false)?
+    permute(mut g, y, [0, 3, 1, 2])
+}
+
+pub fn max_pool2d(
+    mut g: Graph,
+    x: Value,
+    kernel: u64,
+    stride: u64,
+    padding: u64,
+) -> Result[Value, String] {
+    pool2d(mut g, x, kernel, stride, padding, Max)
+}
+
+pub fn avg_pool2d(
+    mut g: Graph,
+    x: Value,
+    kernel: u64,
+    stride: u64,
+    padding: u64,
+) -> Result[Value, String] {
+    pool2d(mut g, x, kernel, stride, padding, Mean)
+}
+
+fn move_windows(
+    mut out: List[f32],
+    s: Shape,
+    data: List[f32],
+    dims: List[u64],
+    spec: Window,
+    fold: bool,
+) {
+    list.fill_slice(mut out, 0, list.len(out), 0.0f32)
+    if s.count == 0 {
+        return
+    }
+    let pad = spec.padding
+    let mut i = 0u64
+    for n in 0u64 .. dims[0] {
+        for r in 0u64 .. dims[1] {
+            for t in 0u64 .. dims[2] {
+                for channel in 0u64 .. dims[3] {
+                    for dy in 0u64 .. spec.kh {
+                        let row = r * spec.stride + dy
+                        for dx in 0u64 .. spec.kw {
+                            let col = t * spec.stride + dx
+                            if spec.replicate
+                                || (
+                                    row >= pad
+                                        && col >= pad
+                                        && row < spec.height + pad
+                                        && col < spec.width + pad
+                                ) {
+                                let y = std.order.min(
+                                    std.order.max(row, pad) - pad,
+                                    spec.height - 1,
+                                )
+                                let x = std.order.min(std.order.max(col, pad) - pad, spec.width - 1)
+                                let a: View[List[u64]] = s.strides
+                                if fold {
+                                    let j = ((n * dims[3] + channel) * spec.height + y) * spec.width
+                                        + x
+                                    out[
+                                        j
+                                    ] += data[
+                                        s.offset
+                                            + n * a[0]
+                                            + r * a[1]
+                                            + t * a[2]
+                                            + channel * a[3]
+                                            + dy * a[4]
+                                            + dx * a[5]
+                                    ]
+                                } else {
+                                    out[
+                                        i
+                                    ] = data[
+                                        s.offset + n * a[0] + channel * a[1] + y * a[2] + x * a[3]
+                                    ]
+                                }
+                            }
+                            i += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

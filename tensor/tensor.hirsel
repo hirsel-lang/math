@@ -15,9 +15,9 @@ pub type Shape {
     count: u64
 }
 
-pub type Unary: key = Neg | Exp | Ln | Tanh
+pub type Unary: key = Neg | Exp | Ln | Tanh | Sqrt
 
-pub type Binary: key = Add | Sub | Mul | Div
+pub type Binary: key = Add | Sub | Mul | Div | Maximum | LeftWins
 
 pub type Reduction: key = Sum | Mean | Max
 
@@ -38,6 +38,8 @@ pub type Op =
     | Reshape(Value)
     | Copy(Value)
     | Expand(Value)
+    | Windows(Value, Window)
+    | FoldWindows(Value, Window)
 
 pub type Node {
     shape: Shape,
@@ -197,7 +199,9 @@ pub fn binary(mut g: Graph, op: Binary, x: Value, y: Value) -> Result[Value, Str
         Add => "add",
         Sub => "sub",
         Mul => "mul",
-        Div => "div"
+        Div => "div",
+        Maximum => "maximum",
+        LeftWins => "left_wins"
     }
     checked(g, x, name)?
     checked(g, y, name)?

@@ -154,6 +154,7 @@ fn evaluate(n: tensor.Node, xs: List[Array64], feeds: List[tensor.Feed]) -> Arra
             for i in 0u64 .. list.len(y.values) {
                 let x = y.values[i]
                 y.values[i] = match kind {
+                    tensor.Sqrt => float.sqrt(x),
                     tensor.Neg => -x,
                     tensor.Exp => std.float.exp(x),
                     tensor.Ln => std.float.ln(x),
@@ -174,11 +175,23 @@ fn evaluate(n: tensor.Node, xs: List[Array64], feeds: List[tensor.Feed]) -> Arra
                     tensor.Add => x + z,
                     tensor.Sub => x - z,
                     tensor.Mul => x * z,
+                    tensor.Maximum => if z > x {
+                        z
+                    } else {
+                        x
+                    },
+                    tensor.LeftWins => if z > x {
+                        0.0
+                    } else {
+                        1.0
+                    },
                     tensor.Div => x / z,
                 }
             }
             take y
         },
+        tensor.Windows(x, w) => ref_windows(xs[x.id], w, false),
+        tensor.FoldWindows(x, w) => ref_windows(xs[x.id], w, true),
         tensor.Reduce(kind, x, axes, keep) => ref_reduce(xs[x.id], axes, keep, kind, false),
         tensor.FirstMax(x, axes) => ref_reduce(xs[x.id], axes, false, tensor.Max, true),
         tensor.Matmul(a, b) => ref_product(xs[a.id], xs[b.id]),
@@ -288,4 +301,56 @@ fn interpret(
         list.push(mut arrays, take y)
     }
     take arrays
+}
+
+fn ref_windows(a: Array64, w: tensor.Window, fold: bool) -> Array64 {
+    let h = 1 + (w.height + w.padding * 2 - w.kh) / w.stride
+    let l = 1 + (w.width + w.padding * 2 - w.kw) / w.stride
+    let channels = if fold {
+        a.dims[3]
+    } else {
+        a.dims[1]
+    }
+    let image: List[u64] = [a.dims[0], channels, w.height, w.width]
+    let patches: List[u64] = [a.dims[0], h, l, channels, w.kh, w.kw]
+    let mut out = if fold {
+        blank(image)
+    } else {
+        blank(patches)
+    }
+    for i in 0u64 .. length(patches) {
+        let c = coordinate(patches, i)
+        let mut y = c[1] * w.stride + c[4]
+        let mut x = c[2] * w.stride + c[5]
+        if !w.replicate
+            && (
+                y < w.padding
+                    || x < w.padding
+                    || y >= w.height + w.padding
+                    || x >= w.width + w.padding
+            ) {
+            continue
+        }
+        if y < w.padding {
+            y = w.padding
+        }
+        if x < w.padding {
+            x = w.padding
+        }
+        y -= w.padding
+        x -= w.padding
+        if y >= w.height {
+            y = w.height - 1
+        }
+        if x >= w.width {
+            x = w.width - 1
+        }
+        let j = flat(image, [c[0], c[3], y, x])
+        if fold {
+            out.values[j] += a.values[i]
+        } else {
+            out.values[i] = a.values[j]
+        }
+    }
+    take out
 }

@@ -1,0 +1,61 @@
+@test
+pub fn subgradients_and_extreme_logits() -> Result[(), String] {
+    let mut g = new()
+    let x = constant(mut g, [5], [-2.0f32, -1.0f32, 0.0f32, 1.0f32, 2.0f32])?
+    let a = abs(mut g, x)?
+    let b = clamp(mut g, x, -1.0f32, 1.0f32)?
+    let c = relu(mut g, x)?
+    let mut outputs: List[Value] = []
+    for y in [a, b, c] {
+        let loss = reduce(mut g, Sum, y, [0], false)?
+        list.push(mut outputs, gradients(mut g, loss, [x])?[0])
+    }
+    let z = constant(
+        mut g,
+        [2, 3],
+        [1000.0f32, -1000.0f32, 0.0f32, -1000.0f32, 1000.0f32, 1000.0f32],
+    )?
+    let target = constant(mut g, [2, 3], [0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32])?
+    let loss = cross_entropy(mut g, z, target)?
+    list.push(mut outputs, loss)
+    list.push(mut outputs, gradients(mut g, loss, [z])?[0])
+    list.push(mut outputs, sigmoid(mut g, z)?)
+    let nan = float.from_bits32(0x7fc00000)
+    let right = constant(mut g, [2, 1], [nan, 2.0f32])?
+    let left = constant(mut g, [1, 4], [0.0f32, 2.0f32, 1.0f32, 3.0f32])?
+    let stepped = slice(mut g, left, 1, 0, 4, 2)?
+    list.push(mut outputs, matmul(mut g, stepped, right)?)
+    let mut p = plan(g, outputs)?
+    run(mut p, [])?
+    exact(p, 0, [-1.0f32, -1.0f32, 0.0f32, 1.0f32, 1.0f32])?
+    exact(p, 1, [0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32])?
+    exact(p, 2, [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32])?
+    exact(p, 3, [(2000.0f32 + 0.69314718056f32) / 2.0f32])?
+    exact(p, 4, [0.5f32, -0.5f32, 0.0f32, 0.0f32, 0.25f32, -0.25f32])?
+    exact(p, 5, [1.0f32, 0.0f32, 0.5f32, 0.0f32, 1.0f32, 1.0f32])?
+    exact(p, 6, [nan])
+}
+
+@test
+pub fn padded_windows_and_first_real_winners() -> Result[(), String] {
+    let mut g = new()
+    let x = constant(mut g, [1, 1, 2, 3], [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32])?
+    let w = constant(mut g, [1, 1, 2, 2], [1.0f32, 2.0f32, 3.0f32, 4.0f32])?
+    let bias = constant(mut g, [1], [1.0f32])?
+    let y = conv2d(mut g, x, w, bias, 2, 1)?
+    let avg = avg_pool2d(mut g, x, 2, 2, 1)?
+    let inf = float.from_bits32(0xff800000)
+    let tied = constant(mut g, [1, 1, 2, 2], [inf, inf, inf, inf])?
+    let max = max_pool2d(mut g, tied, 2, 1, 1)?
+    let loss = reduce(mut g, Sum, max, [0, 1, 2, 3], false)?
+    let dx = gradients(mut g, loss, [tied])?
+    let mut p = plan(g, [y, avg, max, dx[0]])?
+    run(mut p, [])?
+    exact(p, 0, [5.0f32, 19.0f32, 9.0f32, 18.0f32])?
+    exact(p, 1, [0.25f32, 1.25f32, 1.0f32, 2.75f32])?
+    exact(p, 2, list.filled(9, inf))?
+    exact(p, 3, [4.0f32, 2.0f32, 2.0f32, 1.0f32])?
+    assert(result.is_err(max_pool2d(mut g, x, 2, 0, 1)))
+    assert(result.is_err(conv2d(mut g, x, w, bias, 1, int.U64_MAX)))
+    Ok(())
+}

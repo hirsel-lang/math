@@ -1,0 +1,136 @@
+pub fn gelu(mut g: Graph, x: Value) -> Result[Value, String] {
+    let x2 = binary(mut g, Mul, x, x)?
+    let x3 = binary(mut g, Mul, x2, x)?
+    let c = scalar(mut g, 0.044715f32)
+    let scaled = binary(mut g, Mul, c, x3)?
+    let inner = binary(mut g, Add, x, scaled)?
+    let scale = scalar(mut g, 0.7978845608028654f32)
+    let scaled_inner = binary(mut g, Mul, scale, inner)?
+    let t = unary(mut g, Tanh, scaled_inner)?
+    let one = scalar(mut g, 1.0f32)
+    let half = scalar(mut g, 0.5f32)
+    let half_x = binary(mut g, Mul, half, x)?
+    let one_plus_t = binary(mut g, Add, one, t)?
+    binary(mut g, Mul, half_x, one_plus_t)
+}
+
+pub fn softmax(mut g: Graph, x: Value, axis: u64) -> Result[Value, String] {
+    let peak = reduce(mut g, Max, x, [axis], true)?
+    let shifted = binary(mut g, Sub, x, peak)?
+    let e = unary(mut g, Exp, shifted)?
+    let total = reduce(mut g, Sum, e, [axis], true)?
+    binary(mut g, Div, e, total)
+}
+
+/// Stable log-softmax. Subtracting the reduction maximum before exp keeps
+/// logits such as `[-1000, 1000]` finite without an exp-then-log composition.
+pub fn log_softmax(mut g: Graph, x: Value, axis: u64) -> Result[Value, String] {
+    let peak = reduce(mut g, Max, x, [axis], true)?
+    let shifted = binary(mut g, Sub, x, peak)?
+    let e = unary(mut g, Exp, shifted)?
+    let total = reduce(mut g, Sum, e, [axis], true)?
+    let ltotal = unary(mut g, Ln, total)?
+    binary(mut g, Sub, shifted, ltotal)
+}
+
+/// Cross entropy from logits and a same-shaped one-hot target tensor.
+pub fn cross_entropy(mut g: Graph, logits: Value, target: Value) -> Result[Value, String] {
+    checked(g, logits, "cross_entropy")?
+    checked(g, target, "cross_entropy")?
+    let dims = clone(nodes(g)[logits.id].shape.dims)
+    let target_dims = clone(nodes(g)[target.id].shape.dims)
+    if list.len(dims) != 2 || dims[0] == 0 || target_dims != dims {
+        return Error(issue("cross_entropy", dims, target_dims, "target shape"))
+    }
+    let logp = log_softmax(mut g, logits, list.len(dims) - 1)?
+    let negative = unary(mut g, Neg, logp)?
+    let weighted = binary(mut g, Mul, target, negative)?
+    let axes: List[u64] = [0, 1]
+    let total = reduce(mut g, Sum, weighted, axes, false)?
+    let batch = scalar(mut g, float.from_int(dims[0]))
+    binary(mut g, Div, total, batch)
+}
+
+pub fn relu(mut g: Graph, x: Value) -> Result[Value, String] {
+    let zero = scalar(mut g, 0.0f32)
+    binary(mut g, Maximum, zero, x)
+}
+
+pub fn abs(mut g: Graph, x: Value) -> Result[Value, String] {
+    let negative = unary(mut g, Neg, x)?
+    let a = relu(mut g, x)?
+    let b = relu(mut g, negative)?
+    binary(mut g, Add, a, b)
+}
+
+pub fn clamp(mut g: Graph, x: Value, low: f32, high: f32) -> Result[Value, String] {
+    if !(low <= high) {
+        return Error("clamp: invalid interval")
+    }
+    let lower = scalar(mut g, low)
+    let upper = scalar(mut g, -high)
+    let a = binary(mut g, Maximum, lower, x)?
+    let b = unary(mut g, Neg, a)?
+    let c = binary(mut g, Maximum, upper, b)?
+    unary(mut g, Neg, c)
+}
+
+/// Two-term softmax over (x, 0). Both exponent arguments are nonpositive.
+pub fn sigmoid(mut g: Graph, x: Value) -> Result[Value, String] {
+    let peak = relu(mut g, x)?
+    let a = binary(mut g, Sub, x, peak)?
+    let b = unary(mut g, Neg, peak)?
+    let numerator = unary(mut g, Exp, a)?
+    let other = unary(mut g, Exp, b)?
+    let denominator = binary(mut g, Add, numerator, other)?
+    binary(mut g, Div, numerator, denominator)
+}
+
+pub fn mse(mut g: Graph, prediction: Value, target: Value) -> Result[Value, String] {
+    let error = binary(mut g, Sub, prediction, target)?
+    let square = binary(mut g, Mul, error, error)?
+    let axes = indices(list.len(g.nodes[square.id].shape.dims))
+    reduce(mut g, Mean, square, axes, false)
+}
+
+pub fn layer_norm(
+    mut g: Graph,
+    x: Value,
+    gamma: Value,
+    beta: Value,
+    axes: List[u64],
+    epsilon: f32,
+) -> Result[Value, String] {
+    if !(epsilon > 0.0f32 && float.eq(epsilon - epsilon, 0.0f32)) || list.len(axes) == 0 {
+        return Error("layer_norm: expected axes and positive finite epsilon")
+    }
+    let mean = reduce(mut g, Mean, x, axes, true)?
+    let dims = clone(g.nodes[x.id].shape.dims)
+    let centered = binary(mut g, Sub, x, mean)?
+    let square = binary(mut g, Mul, centered, centered)?
+    let variance = reduce(mut g, Mean, square, axes, true)?
+    let eps = scalar(mut g, epsilon)
+    let inside = binary(mut g, Add, variance, eps)?
+    let scale = unary(mut g, Sqrt, inside)?
+    let normalized = binary(mut g, Div, centered, scale)?
+    let gg = expand(mut g, gamma, dims)?
+    let bb = expand(mut g, beta, dims)?
+    let scaled = binary(mut g, Mul, normalized, gg)?
+    binary(mut g, Add, scaled, bb)
+}
+
+pub fn embedding(mut g: Graph, weight: Value, ids: List[u64]) -> Result[Value, String] {
+    gather(mut g, weight, 0, ids)
+}
+
+pub fn linear(mut g: Graph, x: Value, weight: Value, bias: Value) -> Result[Value, String] {
+    checked(g, weight, "linear")?
+    checked(g, bias, "linear")?
+    let w = g.nodes[weight.id].shape.dims
+    let b = g.nodes[bias.id].shape.dims
+    if list.len(w) != 2 || b != [w[1]] {
+        return Error(issue("linear", w, b, "expected matrix and vector"))
+    }
+    let projected = matmul(mut g, x, weight)?
+    binary(mut g, Add, projected, bias)
+}

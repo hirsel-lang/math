@@ -48,6 +48,11 @@ fn pullback(
             let dx = match kind {
                 Neg => unary(mut g, Neg, d)?,
                 Exp => binary(mut g, Mul, d, v)?,
+                Sqrt => {
+                    let two = scalar(mut g, 2.0f32)
+                    let denominator = binary(mut g, Mul, two, v)?
+                    binary(mut g, Div, d, denominator)?
+                },
                 Ln => binary(mut g, Div, d, x)?,
                 Tanh => {
                     let one = scalar(mut g, 1.0f32)
@@ -59,19 +64,22 @@ fn pullback(
             accumulate(mut g, mut adj, x, dx)
         },
         Zip(kind, x, y) => {
-            let dx = match kind {
-                Add | Sub => d,
-                Mul => binary(mut g, Mul, d, y)?,
-                Div => binary(mut g, Div, d, y)?,
-            }
-            let dy = match kind {
-                Add => d,
-                Sub => unary(mut g, Neg, d)?,
-                Mul => binary(mut g, Mul, d, x)?,
+            let (dx, dy) = match kind {
+                Add => (d, d),
+                Sub => (d, unary(mut g, Neg, d)?),
+                Mul => (binary(mut g, Mul, d, y)?, binary(mut g, Mul, d, x)?),
                 Div => {
-                    let quotient = binary(mut g, Mul, dx, v)?
-                    unary(mut g, Neg, quotient)?
+                    let left = binary(mut g, Div, d, y)?
+                    let quotient = binary(mut g, Mul, left, v)?
+                    (left, unary(mut g, Neg, quotient)?)
                 },
+                Maximum => {
+                    let left = binary(mut g, LeftWins, x, y)?
+                    let one = scalar(mut g, 1.0f32)
+                    let right = binary(mut g, Sub, one, left)?
+                    (binary(mut g, Mul, d, left)?, binary(mut g, Mul, d, right)?)
+                },
+                LeftWins => return Ok(()),
             }
             accumulate(mut g, mut adj, x, dx)?
             accumulate(mut g, mut adj, y, dy)
@@ -101,6 +109,14 @@ fn pullback(
             let zero = scalar(mut g, 0.0f32)
             let dims = clone(g.nodes[x.id].shape.dims)
             let dx = expand(mut g, zero, dims)?
+            accumulate(mut g, mut adj, x, dx)
+        },
+        Windows(x, spec) => {
+            let dx = fold_windows(mut g, d, spec)?
+            accumulate(mut g, mut adj, x, dx)
+        },
+        FoldWindows(x, spec) => {
+            let dx = windows(mut g, d, spec)?
             accumulate(mut g, mut adj, x, dx)
         },
         Concat(x, y, a) => {

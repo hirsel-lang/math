@@ -38,12 +38,17 @@ fn apply_unary(mut out: List[f32], op: Unary, s: Shape, data: List[f32]) {
         let v = data[w.i]
         out[k] = match op {
             Neg => -v,
+            Sqrt => float.sqrt(v),
             Exp => math.elementary_f32.exp(v),
             Ln => math.elementary_f32.ln(v),
             Tanh => math.elementary_f32.tanh(v),
         }
         advance(mut w, s.dims, s.strides, s.strides)
     }
+}
+
+fn wins(u: f32, v: f32) -> bool {
+    !float.eq(u, u) || u >= v
 }
 
 fn apply_binary(
@@ -66,6 +71,16 @@ fn apply_binary(
             Sub => u - v,
             Mul => u * v,
             Div => u / v,
+            Maximum => if wins(u, v) {
+                u
+            } else {
+                v
+            },
+            LeftWins => if wins(u, v) {
+                1.0f32
+            } else {
+                0.0f32
+            },
         }
         advance(mut w, s.dims, sa, sb)
     }
@@ -182,6 +197,8 @@ fn execute(step: Step, buffers: List[List[f32]], mut out: List[f32], mut scratch
             let target = dense(a.dims, a.count)
             copy_to(mut out, 0, target.strides, a, x)
         },
+        Windows(_, spec) => move_windows(mut out, a, x, s.dims, spec, false),
+        FoldWindows(_, spec) => move_windows(mut out, a, x, a.dims, spec, true),
         Map(kind, _) => apply_unary(mut out, kind, a, x),
         Zip(
             kind,

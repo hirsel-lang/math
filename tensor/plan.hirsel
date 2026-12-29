@@ -48,6 +48,8 @@ fn parents(op: Op) -> List[Value] {
             | Permute(x, _)
             | Reshape(x)
             | Copy(x)
+            | Windows(x, _)
+            | FoldWindows(x, _)
             | Expand(x) => [x],
         Zip(_, x, y) | Concat(x, y, _) | Matmul(x, y) => [x, y],
     }
