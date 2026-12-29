@@ -4,10 +4,23 @@ pkg_v1.Package(
     min_hirsel: "0.6.0",
     description: Some("Pure-Hirsel tensors with shared views, graph execution and reverse mode."),
     charge: ChargeV1,
-    sources: [("tensor.hirsel", "tensor")],
-    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    sources: [
+        ("tensor.hirsel", "tensor"),
+        ("views.hirsel", "tensor"),
+        ("gradients.hirsel", "tensor"),
+        ("plan.hirsel", "tensor"),
+        ("kernels.hirsel", "tensor"),
+    ],
+    dependencies: [
+        ("math", Path(package: "hirsel.ai/math", major: 1, path: "..", authority: [])),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
     tests: Some(Tests(
-        sources: [("tensor_laws.hirsel", "tensor")],
+        sources: [
+            ("tensor_laws.hirsel", "tensor"),
+            ("reference.hirsel", "oracle"),
+            ("random_graphs.hirsel", "oracle"),
+        ],
         root_limit: Some(268435456),
         grants: [],
         runs: [],

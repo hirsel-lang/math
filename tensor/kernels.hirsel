@@ -1,0 +1,253 @@
+type Walk {
+    pos: List[u64],
+    i: u64,
+    j: u64
+}
+
+fn start_at(dims: List[u64], i: u64, j: u64) -> Walk {
+    Walk(pos: list.filled(list.len(dims), 0u64), i: i, j: j)
+}
+
+fn advance(mut w: Walk, dims: List[u64], a: List[u64], b: List[u64]) {
+    let mut k = list.len(dims)
+    while k != 0 {
+        k -= 1
+        if w.pos[k] + 1 < dims[k] {
+            w.pos[k] += 1
+            w.i += a[k]
+            w.j += b[k]
+            return
+        }
+        w.i -= w.pos[k] * a[k]
+        w.j -= w.pos[k] * b[k]
+        w.pos[k] = 0
+    }
+}
+
+fn copy_to(mut out: List[f32], at: u64, strides: List[u64], s: Shape, data: List[f32]) {
+    let mut w = start_at(s.dims, s.offset, at)
+    for _ in 0u64 .. s.count {
+        out[w.j] = data[w.i]
+        advance(mut w, s.dims, s.strides, strides)
+    }
+}
+
+fn apply_unary(mut out: List[f32], op: Unary, s: Shape, data: List[f32]) {
+    let mut w = start_at(s.dims, s.offset, 0)
+    for k in 0u64 .. s.count {
+        let v = data[w.i]
+        out[k] = match op {
+            Neg => -v,
+            Exp => math.elementary_f32.exp(v),
+            Ln => math.elementary_f32.ln(v),
+            Tanh => math.elementary_f32.tanh(v),
+        }
+        advance(mut w, s.dims, s.strides, s.strides)
+    }
+}
+
+fn apply_binary(
+    mut out: List[f32],
+    op: Binary,
+    s: Shape,
+    a: Shape,
+    x: List[f32],
+    b: Shape,
+    y: List[f32],
+) {
+    let sa = aligned(a, list.len(s.dims))
+    let sb = aligned(b, list.len(s.dims))
+    let mut w = start_at(s.dims, a.offset, b.offset)
+    for k in 0u64 .. s.count {
+        let u = x[w.i]
+        let v = y[w.j]
+        out[k] = match op {
+            Add => u + v,
+            Sub => u - v,
+            Mul => u * v,
+            Div => u / v,
+        }
+        advance(mut w, s.dims, sa, sb)
+    }
+}
+
+fn groups(s: Shape, axes: List[u64]) -> Shape {
+    let dims = reduced(s.dims, axes, true)
+    let mut layout = dense(dims, option.unwrap(count_of(dims)))
+    for a in axes {
+        layout.strides[a] = 0
+    }
+    take layout
+}
+
+fn maxima(
+    mut out: List[f32],
+    s: Shape,
+    data: List[f32],
+    axes: List[u64],
+    mask: bool,
+    mut scratch: Scratch,
+) {
+    let group = groups(s, axes)
+    list.fill_slice(mut scratch.winners, 0, group.count, s.count)
+    let mut w = start_at(s.dims, s.offset, 0)
+    for k in 0u64 .. s.count {
+        let v = data[w.i]
+        let prev = scratch.numbers[w.j]
+        if scratch.winners[w.j] == s.count
+            || (float.eq(prev, prev) && (!float.eq(v, v) || v > prev)) {
+            scratch.numbers[w.j] = v
+            scratch.winners[w.j] = k
+        }
+        advance(mut w, s.dims, s.strides, group.strides)
+    }
+    if mask {
+        list.fill_slice(mut out, 0, s.count, 0.0f32)
+        for k in list.slice(scratch.winners, 0, group.count) {
+            out[k] = 1.0f32
+        }
+    } else {
+        list.copy_from_slice(mut out, 0, list.slice(scratch.numbers, 0, group.count))
+    }
+}
+
+fn sums(mut out: List[f32], s: Shape, data: List[f32], axes: List[u64], mean: bool) {
+    let group = groups(s, axes)
+    list.fill_slice(mut out, 0, group.count, 0.0f32)
+    let mut w = start_at(s.dims, s.offset, 0)
+    for _ in 0u64 .. s.count {
+        out[w.j] += data[w.i]
+        advance(mut w, s.dims, s.strides, group.strides)
+    }
+    if mean {
+        let size = divisor(s.dims, axes)
+        for k in 0u64 .. group.count {
+            out[k] /= size
+        }
+    }
+}
+
+fn product(
+    mut out: List[f32],
+    mut panels: List[f32],
+    s: Shape,
+    a: Shape,
+    x: List[f32],
+    b: Shape,
+    y: List[f32],
+) {
+    list.fill_slice(mut out, 0, s.count, 0.0f32)
+    let r = list.len(s.dims)
+    let m = s.dims[r - 2]
+    let n = s.dims[r - 1]
+    let k = a.dims[list.len(a.dims) - 1]
+    if s.count == 0 || k == 0 {
+        return
+    }
+    let sa = aligned(a, r)
+    let sb = aligned(b, r)
+    let batch = list.slice(s.dims, 0, r - 2)
+    let mut w = start_at(batch, a.offset, b.offset)
+    for i in 0u64 .. s.count / (m * n) {
+        math.dense_f32.pack_panels(mut panels, 0, y, w.j, sb[r - 2], sb[r - 1], k, n)
+        math.dense_f32.accumulate_panels(
+            mut out,
+            i * m * n,
+            x,
+            w.i,
+            sa[r - 2],
+            sa[r - 1],
+            panels,
+            0,
+            m,
+            n,
+            k,
+        )
+        advance(mut w, batch, sa, sb)
+    }
+}
+
+fn execute(step: Step, buffers: List[List[f32]], mut out: List[f32], mut scratch: Scratch) {
+    let s: View[Shape] = step.out.shape
+    let a = step.args[0].shape
+    let x = buffers[step.args[0].slot]
+    match step.op {
+        Input(_)
+            | Constant(_)
+            | Reshape(_)
+            | Expand(_)
+            | Permute(_, _)
+            | Slice(_, _, _, _, _) => fail("non-compute node in plan"),
+        Copy(_) => {
+            let target = dense(a.dims, a.count)
+            copy_to(mut out, 0, target.strides, a, x)
+        },
+        Map(kind, _) => apply_unary(mut out, kind, a, x),
+        Zip(
+            kind,
+            _,
+            _,
+        ) => apply_binary(mut out, kind, s, a, x, step.args[1].shape, buffers[step.args[1].slot]),
+        Reduce(kind, _, axes, _) => {
+            if kind == Max {
+                maxima(mut out, a, x, axes, false, mut scratch)
+            } else {
+                sums(mut out, a, x, axes, kind == Mean)
+            }
+        },
+        FirstMax(_, axes) => maxima(mut out, a, x, axes, true, mut scratch),
+        Matmul(
+            _,
+            _,
+        ) => product(
+            mut out,
+            mut scratch.numbers,
+            s,
+            a,
+            x,
+            step.args[1].shape,
+            buffers[step.args[1].slot],
+        ),
+        Concat(_, _, axis) => {
+            copy_to(mut out, 0, s.strides, a, x)
+            let other = step.args[1]
+            copy_to(
+                mut out,
+                a.dims[axis] * s.strides[axis],
+                s.strides,
+                other.shape,
+                buffers[other.slot],
+            )
+        },
+        Gather(_, axis, ids) => {
+            let mut strides = clone(a.strides)
+            strides[axis] = 0
+            let mut w = start_at(s.dims, a.offset, 0)
+            for k in 0u64 .. s.count {
+                out[k] = x[w.i + ids[w.pos[axis]] * a.strides[axis]]
+                advance(mut w, s.dims, strides, s.strides)
+            }
+        },
+        IndexAdd(_, axis, ids) => {
+            list.fill_slice(mut out, 0, s.count, 0.0f32)
+            let mut strides = clone(s.strides)
+            strides[axis] = 0
+            let mut w = start_at(a.dims, a.offset, 0)
+            for _ in 0u64 .. a.count {
+                let j = w.j + ids[w.pos[axis]] * s.strides[axis]
+                out[j] += x[w.i]
+                advance(mut w, a.dims, a.strides, strides)
+            }
+        },
+        Scatter(_, axis, lo, _, stride) => {
+            list.fill_slice(mut out, 0, s.count, 0.0f32)
+            if a.count != 0 {
+                let mut strides = clone(s.strides)
+                if a.dims[axis] > 1 {
+                    strides[axis] *= stride
+                }
+                copy_to(mut out, lo * s.strides[axis], strides, a, x)
+            }
+        },
+    }
+}

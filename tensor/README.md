@@ -1,49 +1,161 @@
 # `hirsel.ai/tensor`
 
-`hirsel.ai/tensor@1` is a pure-Hirsel tensor graph and serial CPU executor. A
-`Graph` owns plain-data nodes and input storage. A `Value` is a node index, so
-using a value twice keeps one parent and reverse mode accumulates both paths.
-There are no closures or tape cycles.
+Build a checked FP32 graph, differentiate a scalar loss once for all parameters,
+then run the same program for each batch. The CPU plan and other consumers read
+the same nodes, including those appended by differentiation.
 
-## Public interface
+With the package bound as `tensor`, this computes a dot product and both gradients.
 
 ```hirsel
-let mut g = tensor.new()
-let x = result.unwrap(tensor.input(mut g, [2u64, 3u64], data))
-let w = result.unwrap(tensor.input(mut g, [3u64], bias))
-let y = result.unwrap(tensor.add(mut g, x, w))       // trailing broadcast
-let loss = result.unwrap(tensor.sum(mut g, y, 1))
-let dx = result.unwrap(tensor.backward(mut g, loss, x))
-let values = tensor.logical(result.unwrap(tensor.run(g, dx)))
+fn step() -> Result[(), String] {
+    let mut g = tensor.new()
+    let x = tensor.input(mut g, "x", [2])?
+    let w = tensor.input(mut g, "w", [2])?
+    let y = tensor.binary(mut g, tensor.Mul, x, w)?
+    let loss = tensor.reduce(mut g, tensor.Sum, y, [0], false)?
+    let d = tensor.gradients(mut g, loss, [x, w])?
+    let mut p = tensor.plan(g, [loss, d[0], d[1]])?
+    tensor.run(mut p, [
+        tensor.Feed(name: "x", data: [1.0f32, 2.0f32]),
+        tensor.Feed(name: "w", data: [3.0f32, 4.0f32]),
+    ])?
+    assert(float.eq(tensor.output(p, 0)?[0], 11.0f32))
+    assert(float.eq(tensor.output(p, 1)?[0], 3.0f32))
+    tensor.run(mut p, [tensor.Feed(name: "x", data: [4.0f32, 5.0f32])])?
+    assert(float.eq(tensor.output(p, 0)?[0], 32.0f32))
+    assert(float.eq(tensor.output(p, 2)?[1], 5.0f32))
+    Ok(())
+}
 ```
 
-`new`, `input`, `scalar`, `shape`, `dimensions`, `strides`, `values`, `run`,
-`logical`, `get`, and `array_shape` are the graph and inspection functions.
-`add`, `sub`, `mul`, `div`, `neg`, `exp`, `ln`, `tanh`, `add_scalar`, and
-`mul_scalar` are elementwise operations. The four `*_broadcast` names expose
-the same checked broadcast inference explicitly.
+## Reading a graph
 
-`sum`, `mean`, and `max` reduce one axis. `sum_axes`, `mean_axes`, and `max_axes`
-accept a list of distinct axes and a `keepdim` flag. `max` uses the first
-occurrence when equal values tie. `concat`, `stack`, `gather`, and `matmul`
-provide structural operations. `matmul` accepts rank-two or batched operands
-and broadcasts leading batch dimensions.
+`new() -> Graph` returns an empty graph. Only checked builders can append.
+`nodes(g) -> View[List[Node]] in g` borrows the program in evaluation order.
+A `Value` has a graph-local `id: u64`, its zero-based index. Use it only with
+the graph that issued it. Each operand precedes its consumer. For example,
+`tensor.nodes(g)[y.id].op` above matches `tensor.Zip(tensor.Mul, a, b)` with
+`a.id == x.id` and `b.id == w.id`.
 
-`slice(g, x, axis, start, end, step)`, `select`, `transpose`, `permute`,
-`reshape`, `squeeze`, `unsqueeze`, and `expand` create shape, stride, and offset
-views over the same graph storage. `reshape` is a view for dense strides and
-creates an explicit `CopyReshape` node for a non-dense layout. `expand` uses
-zero strides. Slice steps are positive and bounds are checked. Zero-size
-shapes are valid. The rank limit is `MAX_RANK`.
+A public `Node` has `op: Op`, `shape: Shape` and `storage: Value`. A materialized
+node owns its storage (`storage.id` equals its own index). A view points directly
+to the owning node. The owner's data are flat and row-major. The address of a
+logical coordinate `c` is `offset + sum(c[i] * strides[i])` in **elements** of
+that owner's buffer. Offsets and strides already include the entire view chain.
+Never apply a parent's offset twice. Zero strides may alias many coordinates.
+Treat all inputs and views as read-only during a run.
 
-All shape, rank, axis, index, stride, offset, and element-count failures are
-ordinary `Error` values with the operation named in the message. `run` is a
-simple serial executor. Its output preserves the node's shape and strides,
-while `logical` returns values in row-major logical order. `backward` appends a
-plain `Backward` graph node. Reverse mode handles repeated parents, overlapping
-and stepped slices, zero-stride expansion, broadcasting, reductions, gather,
-concatenate, stack, and batched matmul.
+`Shape` contains `dims` and `strides` of type `List[u64]` and `offset` and
+`count` of type `u64`. Axes and indices are zero-based `u64`. Rank is at most
+`MAX_RANK = 8`. A scalar has dimensions `[]` and count one. Any zero dimension
+makes the count zero and there are no addresses to read. The product of nonzero
+extents must fit in 2^61 − 1 elements, as must a padded right matrix panel buffer.
+These are arithmetic bounds. The caller still needs memory for the chosen plan.
 
-Milestone 1 deliberately guarantees correctness and deterministic serial
-results. Worker planning, fused kernels, optimizers, checkpointing, convolution,
-and GPU execution are later milestones.
+## Builders and the closed Op enumeration
+
+Each builder below takes `mut g: Graph` first, omitted in the tables, and returns
+`Result[Value, String]` except for `scalar`, which returns a `Value` directly.
+`x` and `y` are Values. Shape errors include the operation and the operand shapes
+or the source and requested dimensions, axes or index range.
+
+| Builder | Public Op | Result |
+| --- | --- | --- |
+| `input(name, dims)` | `Input(name)` | Unique string name, no data until execution. Parameters and batch data use the same declaration. |
+| `constant(dims, take data)` | `Constant(data)` | Exactly `count` row-major `f32` entries. |
+| `scalar(v)` | `Constant([v])` | Rank-zero `f32`. Combine with `binary` for scalar arithmetic. |
+| `unary(kind, x)` | `Map(kind, x)` | Same dimensions. `Unary` is `Neg`, `Exp`, `Ln` (natural logarithm) or `Tanh`. |
+| `binary(kind, x, y)` | `Zip(kind, x, y)` | `Binary` is `Add`, `Sub`, `Mul` or `Div` in operand order, with trailing broadcast. |
+| `reduce(kind, x, axes, keep)` | `Reduce(kind, x, axes, keep)` | `Reduction` is `Sum`, `Mean` or `Max`. Remove the listed distinct axes, or replace them with ones when `keep` is true. |
+| `first_max(x, axes)` | `FirstMax(x, axes)` | Same dimensions as `x`. One at the first maximum of each reduction group, zero elsewhere. |
+| `concat(x, y, a)` | `Concat(x, y, a)` | Join in order along axis `a`, adding its lengths. All other axes must match. |
+| `gather(x, a, ids)` | `Gather(x, a, ids)` | Replace extent `a` with `len(ids)`. Position `i` reads source index `ids[i]` on that axis. |
+| `index_add(x, a, ids, size)` | `IndexAdd(x, a, ids)` | Start with zeros with extent `a` set to `size`. Add source position `i` to `ids[i]`. One in-range index per source position. |
+| `scatter(x, a, lo, hi, step, size)` | `Scatter(x, a, lo, hi, step)` | Zero-filled result with extent `a` set to `size`. Write `x` into the specified slice. Its shape must match the slice exactly. |
+| `matmul(x, y)` | `Matmul(x, y)` | `[..., m, k] × [..., k, n] → [..., m, n]`. Both ranks at least two. Broadcast the leading dimensions. A zero contraction gives zeros. |
+
+Trailing broadcast aligns axes from the right, treating missing axes as ones.
+Equal lengths survive. An extent of one adopts the other length, including zero.
+All other pairs fail. Gather and index-add allow repeats. Their `ids`, and all
+axis and dimension lists, are `List[u64]`. The result shape on the node supplies
+the target extents for operations that change size.
+
+| View builder | Public Op | Result |
+| --- | --- | --- |
+| `slice(x, a, lo, hi, step)` | `Slice(x, a, lo, hi, step)` | Select `lo, lo + step, ... < hi` along `a`. Require `lo ≤ hi ≤ extent` and positive step. |
+| `permute(x, order)` | `Permute(x, order)` | Result axis `i` is source axis `order[i]`. List each axis once. |
+| `expand(x, dims)` | `Expand(x)` | Broadcast to exactly `dims` using zero strides on repeated axes. |
+| `reshape(x, dims)` | `Reshape(x)` or `Copy(x)` | Preserve count and logical row-major order. Split or join contiguous stride groups, ignoring singleton axes. Only a reshape crossing a stride break materializes a dense `Copy`. |
+
+`transpose(x, a, b)` permutes two axes. `squeeze(x, a)` removes one singleton
+axis and `unsqueeze(x, a)` inserts one, both by reshape. `select(x, a, i)`
+takes a one-element slice and squeezes it. `stack(x, y, a)` inserts a new axis
+of length two by unsqueezing two equal shapes and concatenating.
+
+## Differentiation
+
+`gradients(mut g, loss, wrt: List[Value]) -> Result[List[Value], String]`
+requires a rank-zero loss. It seeds the loss with one and visits its ancestors
+once in descending node order. The returned list follows `wrt`, including
+duplicates. Each value has the dimensions of its corresponding argument.
+An unused value receives exact zeros. Any intermediate or constant can be a
+differentiation target.
+
+Every contribution is an ordinary node. Repeated parents and overlapping paths
+add in visit order, left operand before right within one node. Broadcast gradients
+sum to the operand shape. Slices and gathers transpose to scatter and index-add,
+and vice versa. A maximum routes its gradient through the first-winner mask.
+The mask itself has derivative zero, including at ties by convention.
+Differentiate any scalar made from the returned values again with `gradients`.
+The rules describe real derivatives evaluated in FP32, with the stated choices
+at ties. Domain errors and nonfinite arithmetic can propagate nonfinite gradients.
+
+## Planning and execution
+
+* `plan(g, outputs) -> Result[Plan, String]` follows only the requested Values
+  and their ancestors. The plan owns the schedule, live constants, reusable
+  result buffers and shared maximum and panel scratch. It can outlive the graph.
+  Each live materialized result has its own slot. Views use their owner's slot.
+* `run(mut p, take feeds: List[Feed]) -> Result[(), String]` moves flat input
+  buffers into the plan. A `Feed` contains `name: String` and `data: List[f32]`.
+  Supply every live input on the first run. Subsequent runs retain omitted
+  inputs. Unknown, duplicate, missing or wrong-length feeds fail before changing
+  state. The executor computes all requested outputs in one run.
+* `output(p, index) -> Result[List[f32], String]` returns an owned row-major
+  copy of output number `index` in the requested order after a successful run.
+* `carry(mut p, name, index) -> Result[(), String]` before the first run connects
+  a dense computed output to a same-shaped input. At the beginning of each
+  subsequent run their buffers swap, before explicit feeds override inputs.
+  Each input and output storage may participate in one such connection.
+  This lets a parameter or moment stay in the plan between steps.
+
+The current executor is serial. Per-run stride metadata, matrix microkernel
+workspace and explicit output copies can allocate. There is no fusion or worker
+scheduling yet.
+
+## Numeric contract
+
+* Strict FP32 arithmetic rounds each product and addition separately. Sums and
+  repeated index additions start at positive zero and visit logical row-major
+  input order, independent of strides or axis-list order. Matrix products use
+  `math.dense_f32` strided packing and ascending contraction index.
+  `Exp`, `Ln` and `Tanh` use `math.elementary_f32`.
+* `Mean` divides the ordered sum once by the integer group size converted to
+  FP32 once. Empty sums are positive zero. Mean, max and first-max refuse a
+  zero-length reduced axis. An empty axis list puts each element in its own
+  group. Empty unreduced dimensions yield an empty result.
+* Max propagates the first NaN. Otherwise the first largest element wins,
+  including equal infinities and signed-zero ties. An all-negative-infinity
+  group returns negative infinity. First means logical row-major order.
+* Equal input bits and graph order specify equal result bits for strict CPU
+  execution, including the sign of zero. NaN payloads are unspecified. Only
+  serial CPU execution is implemented. No fast-math or GPU equivalence is
+  implied.
+
+The differential law checks every intermediate and its gradient with an
+independent FP64 coordinate interpreter. It uses central differences with
+step 10⁻⁵ and distinct maxima separated by at least 1/16. The absolute bounds
+are 2 × 10⁻⁵ × (1 + |reference|) forward and 10⁻⁴ × (1 + |reference|) in reverse.
+They allow FP32 rounding through short chains, with more room for accumulated
+gradient contributions and cancellation. Hand-derived dyadic, tie and skipped
+element cases compare bits.

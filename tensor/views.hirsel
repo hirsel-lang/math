@@ -1,0 +1,218 @@
+fn alias(mut g: Graph, x: Value, take s: Shape, take op: Op) -> Value {
+    let v = Value(id: list.len(g.nodes))
+    let owner = g.nodes[x.id].storage
+    list.push(mut g.nodes, Node(shape: take s, storage: owner, op: take op))
+    v
+}
+
+fn region_size(
+    name: String,
+    dims: List[u64],
+    axis: u64,
+    start: u64,
+    end: u64,
+    step: u64,
+) -> Result[u64, String] {
+    if axis >= list.len(dims) || step == 0 || start > end || end > dims[axis] {
+        return Error(issue(name, dims, [axis, start, end, step], "invalid region"))
+    }
+    Ok(
+        if start == end {
+            0u64
+        } else {
+            1 + (end - start - 1) / step
+        },
+    )
+}
+
+pub fn slice(
+    mut g: Graph,
+    x: Value,
+    axis: u64,
+    start: u64,
+    end: u64,
+    step: u64,
+) -> Result[Value, String] {
+    checked(g, x, "slice")?
+    let mut s = clone(g.nodes[x.id].shape)
+    let size = region_size("slice", s.dims, axis, start, end, step)?
+    s.dims[axis] = size
+    s.count = option.unwrap(count_of(s.dims))
+    if s.count == 0 {
+        s.offset = 0
+        s.strides[axis] = 0
+    } else {
+        s.offset += s.strides[axis] * start
+        s.strides[axis] = if size < 2 {
+            0u64
+        } else {
+            s.strides[axis] * step
+        }
+    }
+    Ok(alias(mut g, x, take s, Slice(x, axis, start, end, step)))
+}
+
+pub fn scatter(
+    mut g: Graph,
+    x: Value,
+    axis: u64,
+    start: u64,
+    end: u64,
+    step: u64,
+    size: u64,
+) -> Result[Value, String] {
+    checked(g, x, "scatter")?
+    let a = clone(g.nodes[x.id].shape.dims)
+    if axis >= list.len(a) {
+        return Error(issue("scatter", a, [size], "axis"))
+    }
+    let mut dims = clone(a)
+    dims[axis] = size
+    if region_size("scatter", dims, axis, start, end, step) != Ok(a[axis]) {
+        return Error(issue("scatter", a, dims, "invalid region or source length"))
+    }
+    materialize(mut g, dims, Scatter(x, axis, start, end, step), "scatter", a, dims)
+}
+
+pub fn permute(mut g: Graph, x: Value, order: List[u64]) -> Result[Value, String] {
+    checked(g, x, "permute")?
+    let src = g.nodes[x.id].shape
+    if list.len(order) != list.len(src.dims) {
+        return Error(issue("permute", src.dims, order, "rank"))
+    }
+    check_axes("permute", src.dims, order, true)?
+    let mut s = clone(src)
+    for i in 0u64 .. list.len(order) {
+        s.dims[i] = src.dims[order[i]]
+        s.strides[i] = src.strides[order[i]]
+    }
+    Ok(alias(mut g, x, take s, Permute(x, clone(order))))
+}
+
+fn indices(rank: u64) -> List[u64] {
+    let mut out: List[u64] = []
+    for i in 0u64 .. rank {
+        list.push(mut out, i)
+    }
+    take out
+}
+
+pub fn transpose(mut g: Graph, x: Value, a: u64, b: u64) -> Result[Value, String] {
+    checked(g, x, "transpose")?
+    let dims = g.nodes[x.id].shape.dims
+    if a >= list.len(dims) || b >= list.len(dims) {
+        return Error(issue("transpose", dims, [a, b], "axis"))
+    }
+    let mut order = indices(list.len(dims))
+    list.swap(mut order, a, b)
+    permute(mut g, x, order)
+}
+
+fn regroup(s: Shape, dims: List[u64]) -> Option[Shape] {
+    if s.count == 0 {
+        return Some(dense(dims, 0))
+    }
+    let mut strides = list.filled(list.len(dims), 0u64)
+    let mut i = list.len(s.dims)
+    let mut j = list.len(dims)
+    while i != 0 {
+        i -= 1
+        if s.dims[i] == 1 {
+            continue
+        }
+        let base = s.strides[i]
+        let mut group = s.dims[i]
+        while i != 0 {
+            if s.dims[i - 1] != 1 && s.strides[i - 1] != group * base {
+                break
+            }
+            i -= 1
+            group *= s.dims[i]
+        }
+        let mut made = 1u64
+        while made < group {
+            if j == 0 {
+                return None
+            }
+            j -= 1
+            strides[j] = made * base
+            made *= dims[j]
+        }
+        if made != group {
+            return None
+        }
+    }
+    Some(Shape(dims: clone(dims), strides: take strides, offset: s.offset, count: s.count))
+}
+
+pub fn reshape(mut g: Graph, x: Value, dims: List[u64]) -> Result[Value, String] {
+    checked(g, x, "reshape")?
+    let s = g.nodes[x.id].shape
+    if count_of(dims) != Some(s.count) {
+        return Error(issue("reshape", s.dims, dims, "rank, size or element count"))
+    }
+    if let Some(take out) = regroup(s, dims) {
+        return Ok(alias(mut g, x, take out, Reshape(x)))
+    }
+    let out = dense(dims, s.count)
+    Ok(append_node(mut g, take out, Copy(x)))
+}
+
+pub fn squeeze(mut g: Graph, x: Value, axis: u64) -> Result[Value, String] {
+    checked(g, x, "squeeze")?
+    let mut dims = clone(g.nodes[x.id].shape.dims)
+    if axis >= list.len(dims) || dims[axis] != 1 {
+        return Error(issue("squeeze", dims, [axis], "expected a singleton axis"))
+    }
+    let _ = list.remove(mut dims, axis)
+    reshape(mut g, x, dims)
+}
+
+pub fn unsqueeze(mut g: Graph, x: Value, axis: u64) -> Result[Value, String] {
+    checked(g, x, "unsqueeze")?
+    let mut dims = clone(g.nodes[x.id].shape.dims)
+    if axis > list.len(dims) || list.len(dims) == MAX_RANK {
+        return Error(issue("unsqueeze", dims, [axis], "axis or rank"))
+    }
+    list.insert(mut dims, axis, 1)
+    reshape(mut g, x, dims)
+}
+
+pub fn select(mut g: Graph, x: Value, axis: u64, index: u64) -> Result[Value, String] {
+    checked(g, x, "select")?
+    let dims = g.nodes[x.id].shape.dims
+    if axis >= list.len(dims) || index >= dims[axis] {
+        return Error(issue("select", dims, [axis, index], "axis or index"))
+    }
+    let one = slice(mut g, x, axis, index, index + 1, 1)?
+    squeeze(mut g, one, axis)
+}
+
+fn aligned(s: Shape, rank: u64) -> List[u64] {
+    let mut strides = list.filled(rank, 0u64)
+    let shift = rank - list.len(s.dims)
+    for i in 0u64 .. list.len(s.dims) {
+        if s.dims[i] != 1 {
+            strides[shift + i] = s.strides[i]
+        }
+    }
+    take strides
+}
+
+pub fn expand(mut g: Graph, x: Value, dims: List[u64]) -> Result[Value, String] {
+    checked(g, x, "expand")?
+    let s = g.nodes[x.id].shape
+    let Some(n) = count_of(dims) else {
+        return Error(issue("expand", s.dims, dims, "rank or size overflow"))
+    }
+    if broadcast(s.dims, dims) != Some(clone(dims)) {
+        return Error(issue("expand", s.dims, dims, "cannot expand"))
+    }
+    let out = Shape(
+        dims: clone(dims),
+        strides: aligned(s, list.len(dims)),
+        offset: s.offset,
+        count: n,
+    )
+    Ok(alias(mut g, x, take out, Expand(x)))
+}

@@ -1,1765 +1,381 @@
-//! A pure-Hirsel N-dimensional tensor graph.
-//!
-//! `Graph` owns plain-data nodes. `Value` is a node index, so a value can be used
-//! more than once and a repeated parent remains one parent. `run` evaluates a
-//! graph with a simple serial CPU executor. Views retain the source list and only
-//! change shape, strides and offset. `backward` appends a Backward node and the
-//! executor performs reverse mode over the same graph.
+//! Checked, append-only tensor programs. Values are local to one graph.
 
 pub const MAX_RANK: u64 = 8
 
-pub type Error = Shape(String) | Bounds(String) | Axis(String) | Graph(String) | NonFinite(String)
+const MAX_ELEMENTS: u64 = 0x1fffffffffffffff
 
-pub type Shape: codec {
-    dims: List[u64],
-    strides: List[u64],
-    offset: u64,
-    storage_len: u64
-}
-
-pub type Array: codec {
-    shape: Shape,
-    data: List[f32]
-}
-
-pub type Value: codec {
+pub type Value {
     id: u64
 }
 
-type Op =
-    Input(u64)
-    | Constant(f32)
-    | Add(u64, u64)
-    | Sub(u64, u64)
-    | Mul(u64, u64)
-    | Div(u64, u64)
-    | Neg(u64)
-    | Exp(u64)
-    | Ln(u64)
-    | Tanh(u64)
-    | Sum(u64, List[u64], bool)
-    | Mean(u64, List[u64], bool)
-    | Max(u64, List[u64], bool)
-    | Concat(u64, u64, u64)
-    | Stack(u64, u64, u64)
-    | Gather(u64, u64, List[u64])
-    | Matmul(u64, u64)
-    | Slice(u64, u64, u64, u64, u64)
-    | Select(u64, u64, u64)
-    | Transpose(u64, u64, u64)
-    | Permute(u64, List[u64])
-    | Reshape(u64, List[u64])
-    | CopyReshape(u64, List[u64])
-    | Squeeze(u64, u64)
-    | Unsqueeze(u64, u64)
-    | Expand(u64, List[u64])
-    | Backward(u64, u64)
+pub type Shape {
+    dims: List[u64],
+    strides: List[u64],
+    offset: u64,
+    count: u64
+}
 
-type Node {
+pub type Unary: key = Neg | Exp | Ln | Tanh
+
+pub type Binary: key = Add | Sub | Mul | Div
+
+pub type Reduction: key = Sum | Mean | Max
+
+pub type Op =
+    Input(String)
+    | Constant(List[f32])
+    | Map(Unary, Value)
+    | Zip(Binary, Value, Value)
+    | Reduce(Reduction, Value, List[u64], bool)
+    | FirstMax(Value, List[u64])
+    | Concat(Value, Value, u64)
+    | Gather(Value, u64, List[u64])
+    | IndexAdd(Value, u64, List[u64])
+    | Matmul(Value, Value)
+    | Slice(Value, u64, u64, u64, u64)
+    | Scatter(Value, u64, u64, u64, u64)
+    | Permute(Value, List[u64])
+    | Reshape(Value)
+    | Copy(Value)
+    | Expand(Value)
+
+pub type Node {
     shape: Shape,
+    storage: Value,
     op: Op
 }
 
 pub opaque type Graph {
-    nodes: List[Node],
-    storage: List[List[f32]]
-}
-
-type Eval {
-    shape: Shape,
-    storage: u64
-}
-
-fn text_shape(s: Shape) -> String {
-    "rank \(list.len(s.dims)), elements \(elements(s))"
-}
-
-fn fail_pair(op: String, a: Shape, b: Shape) -> Error {
-    Shape("\(op) shape mismatch: \(text_shape(a)) versus \(text_shape(b))")
-}
-
-fn elements(s: Shape) -> u64 {
-    let mut n = 1u64
-    for d in s.dims {
-        let Some(next) = int.checked_mul(n, d) else {
-            fail("tensor element count overflows")
-        }
-        n = next
-    }
-    n
-}
-
-fn checked_elements(dims: List[u64]) -> Option[u64] {
-    let mut n = 1u64
-    for d in dims {
-        let Some(next) = int.checked_mul(n, d) else {
-            return None
-        }
-        n = next
-    }
-    Some(n)
-}
-
-fn contiguous_strides(dims: List[u64]) -> Option[List[u64]] {
-    if list.len(dims) > MAX_RANK {
-        return None
-    }
-    let mut out: List[u64] = list.with_capacity(list.len(dims))
-    list.fill(mut out, list.len(dims), 0u64)
-    let mut stride = 1u64
-    let mut i = list.len(dims)
-    while i != 0 {
-        i -= 1
-        list.set(mut out, i, stride)
-        let Some(next) = int.checked_mul(stride, dims[i]) else {
-            return None
-        }
-        stride = next
-    }
-    Some(take out)
-}
-
-fn make_shape(
-    take dims: List[u64],
-    take strides: List[u64],
-    offset: u64,
-    storage_len: u64,
-) -> Result[Shape, Error] {
-    if list.len(dims) > MAX_RANK || list.len(strides) != list.len(dims) {
-        return Error(Shape("shape rank or stride rank exceeds tensor limit"))
-    }
-    let Some(count) = checked_elements(dims) else {
-        return Error(Shape("tensor element count overflows"))
-    }
-    if count != 0 {
-        let mut last = offset
-        for i in 0u64 .. list.len(dims) {
-            let Some(span) = int.checked_mul(dims[i] - 1, strides[i]) else {
-                return Error(Shape("tensor view span overflows"))
-            }
-            let Some(next) = int.checked_add(last, span) else {
-                return Error(Shape("tensor view offset overflows"))
-            }
-            last = next
-        }
-        let Some(end) = int.checked_add(last, 1) else {
-            return Error(Shape("tensor view end overflows"))
-        }
-        if end > storage_len {
-            return Error(Bounds("tensor view exceeds storage"))
-        }
-    } else if offset > storage_len {
-        return Error(Bounds("tensor empty view offset exceeds storage"))
-    }
-    Ok(Shape(dims: take dims, strides: take strides, offset: offset, storage_len: storage_len))
-}
-
-fn shape_from_dims(take dims: List[u64], storage_len: u64) -> Result[Shape, Error] {
-    let Some(strides) = contiguous_strides(dims) else {
-        return Error(Shape("tensor shape rank or stride overflows"))
-    }
-    make_shape(take dims, take strides, 0, storage_len)
-}
-
-fn copy_dims(s: Shape) -> List[u64] {
-    let mut out: List[u64] = list.with_capacity(list.len(s.dims))
-    list.extend(mut out, s.dims)
-    take out
-}
-
-fn copy_strides(s: Shape) -> List[u64] {
-    let mut out: List[u64] = list.with_capacity(list.len(s.strides))
-    list.extend(mut out, s.strides)
-    take out
-}
-
-fn same_dims(a: Shape, b: Shape) -> bool {
-    if list.len(a.dims) != list.len(b.dims) {
-        return false
-    }
-    for i in 0u64 .. list.len(a.dims) {
-        if a.dims[i] != b.dims[i] {
-            return false
-        }
-    }
-    true
-}
-
-fn same_shape(a: Shape, b: Shape) -> bool {
-    same_dims(a, b)
-}
-
-fn contiguous(s: Shape) -> bool {
-    let Some(expected) = contiguous_strides(s.dims) else {
-        return false
-    }
-    if s.offset != 0 || list.len(expected) != list.len(s.strides) {
-        return false
-    }
-    for i in 0u64 .. list.len(expected) {
-        if expected[i] != s.strides[i] {
-            return false
-        }
-    }
-    true
-}
-
-fn axis(s: Shape, a: u64, op: String) -> Result[(), Error] {
-    if a >= list.len(s.dims) {
-        Error(Axis("(op) axis (a) out of range for rank (list.len(s.dims))"))
-    } else {
-        Ok(())
-    }
-}
-
-fn node_shape(g: Graph, v: Value) -> Result[Shape, Error] {
-    if v.id >= list.len(g.nodes) {
-        return Error(Graph("tensor value (v.id) is not in this graph"))
-    }
-    let n = g.nodes[v.id]
-    Ok(Shape(
-        dims: copy_dims(n.shape),
-        strides: copy_strides(n.shape),
-        offset: n.shape.offset,
-        storage_len: n.shape.storage_len,
-    ))
-}
-
-fn add_node(mut g: Graph, take shape: Shape, take op: Op) -> Value {
-    let id = list.len(g.nodes)
-    list.push(mut g.nodes, Node(shape: take shape, op: take op))
-    Value(id: id)
+    nodes: List[Node]
 }
 
 pub fn new() -> Graph {
-    Graph(nodes: list.new(), storage: list.new())
+    Graph(nodes: [])
 }
 
-/// Makes a leaf. The input list becomes graph-owned storage and is never copied.
-pub fn input(mut g: Graph, take dims: List[u64], take data: List[f32]) -> Result[Value, Error] {
-    let Some(count) = checked_elements(dims) else {
-        return Error(Shape("input element count overflows"))
-    }
-    if count != list.len(data) {
-        return Error(Shape("input shape elements (count) versus data length (list.len(data))"))
-    }
-    let storage = list.len(g.storage)
-    list.push(mut g.storage, take data)
-    let shape = shape_from_dims(take dims, count)?
-    Ok(add_node(mut g, take shape, Input(storage)))
+pub fn nodes(g: Graph) -> View[List[Node]] in g {
+    g.nodes
 }
 
-pub fn scalar(mut g: Graph, value: f32) -> Value {
-    let dims: List[u64] = list.new()
-    let shape = result.unwrap(shape_from_dims(take dims, 1))
-    add_node(mut g, take shape, Constant(value))
-}
-
-pub fn shape(g: Graph, v: Value) -> Result[Shape, Error] {
-    node_shape(g, v)
-}
-
-pub fn add(mut g: Graph, a: Value, b: Value) -> Result[Value, Error] {
-    add_broadcast(mut g, a, b)
-}
-
-pub fn sub(mut g: Graph, a: Value, b: Value) -> Result[Value, Error] {
-    sub_broadcast(mut g, a, b)
-}
-
-pub fn mul(mut g: Graph, a: Value, b: Value) -> Result[Value, Error] {
-    mul_broadcast(mut g, a, b)
-}
-
-pub fn div(mut g: Graph, a: Value, b: Value) -> Result[Value, Error] {
-    div_broadcast(mut g, a, b)
-}
-
-fn unary_shape(g: Graph, v: Value, op: String) -> Result[Shape, Error] {
-    let Ok(s) = node_shape(g, v) else {
-        return Error(Graph("\(op): invalid value"))
-    }
-    Ok(s)
-}
-
-pub fn neg(mut g: Graph, x: Value) -> Result[Value, Error] {
-    let s = unary_shape(g, x, "neg")?
-    Ok(add_node(mut g, take s, Neg(x.id)))
-}
-
-pub fn exp(mut g: Graph, x: Value) -> Result[Value, Error] {
-    let s = unary_shape(g, x, "exp")?
-    Ok(add_node(mut g, take s, Exp(x.id)))
-}
-
-pub fn ln(mut g: Graph, x: Value) -> Result[Value, Error] {
-    let s = unary_shape(g, x, "ln")?
-    Ok(add_node(mut g, take s, Ln(x.id)))
-}
-
-pub fn tanh(mut g: Graph, x: Value) -> Result[Value, Error] {
-    let s = unary_shape(g, x, "tanh")?
-    Ok(add_node(mut g, take s, Tanh(x.id)))
-}
-
-fn broadcast_dims(a: Shape, b: Shape, op: String) -> Result[List[u64], Error] {
-    let ra = list.len(a.dims)
-    let rb = list.len(b.dims)
-    let r = std.order.max(ra, rb)
-    if r > MAX_RANK {
-        return Error(Shape("(op) broadcast rank exceeds tensor limit"))
-    }
-    let mut dims: List[u64] = list.with_capacity(r)
-    list.fill(mut dims, r, 1u64)
-    for k in 0u64 .. r {
-        let da = if k < r - ra {
-            1u64
-        } else {
-            a.dims[k - (r - ra)]
+fn describe(dims: List[u64]) -> String {
+    let mut out = "["
+    for i in 0u64 .. list.len(dims) {
+        if i != 0 {
+            string.push(mut out, ", ")
         }
-        let db = if k < r - rb {
-            1u64
-        } else {
-            b.dims[k - (r - rb)]
-        }
-        if da != db && da != 1 && db != 1 {
-            return Error(Shape(
-                "(op) broadcast shapes (text_shape(a)) and (text_shape(b)) disagree at axis (k)",
-            ))
-        }
-        dims[k] = std.order.max(da, db)
+        string.push(mut out, "\(dims[i])")
     }
-    Ok(take dims)
-}
-
-fn binary_shape(g: Graph, a: Value, b: Value, op: String) -> Result[Shape, Error] {
-    let sa = node_shape(g, a)?
-    let sb = node_shape(g, b)?
-    let dims = broadcast_dims(sa, sb, op)?
-    let Some(count) = checked_elements(dims) else {
-        return Error(Shape("broadcast element count overflows"))
-    }
-    let shape = shape_from_dims(take dims, count)?
-    Ok(shape)
-}
-
-pub fn add_broadcast(mut g: Graph, a: Value, b: Value) -> Result[Value, Error] {
-    let shape = binary_shape(g, a, b, "add")?
-    Ok(add_node(mut g, take shape, Add(a.id, b.id)))
-}
-
-pub fn sub_broadcast(mut g: Graph, a: Value, b: Value) -> Result[Value, Error] {
-    let shape = binary_shape(g, a, b, "sub")?
-    Ok(add_node(mut g, take shape, Sub(a.id, b.id)))
-}
-
-pub fn mul_broadcast(mut g: Graph, a: Value, b: Value) -> Result[Value, Error] {
-    let shape = binary_shape(g, a, b, "mul")?
-    Ok(add_node(mut g, take shape, Mul(a.id, b.id)))
-}
-
-pub fn div_broadcast(mut g: Graph, a: Value, b: Value) -> Result[Value, Error] {
-    let shape = binary_shape(g, a, b, "div")?
-    Ok(add_node(mut g, take shape, Div(a.id, b.id)))
-}
-
-pub fn add_scalar(mut g: Graph, x: Value, c: f32) -> Result[Value, Error] {
-    let y = scalar(mut g, c)
-    add_broadcast(mut g, x, y)
-}
-
-pub fn mul_scalar(mut g: Graph, x: Value, c: f32) -> Result[Value, Error] {
-    let y = scalar(mut g, c)
-    mul_broadcast(mut g, x, y)
-}
-
-fn reduced_dims(s: Shape, axes: List[u64], keepdim: bool, op: String) -> Result[List[u64], Error] {
-    let rank = list.len(s.dims)
-    let mut reduced: List[bool] = list.with_capacity(rank)
-    list.fill(mut reduced, rank, false)
-    for a in axes {
-        if a >= rank {
-            return Error(Axis("(op) axis (a) out of range for rank (rank)"))
-        }
-        if reduced[a] {
-            return Error(Axis("(op) axis (a) is repeated"))
-        }
-        reduced[a] = true
-    }
-    let mut dims: List[u64] = list.with_capacity(rank)
-    for i in 0u64 .. rank {
-        if keepdim || !reduced[i] {
-            list.push(
-                mut dims,
-                if reduced[i] {
-                    1u64
-                } else {
-                    s.dims[i]
-                },
-            )
-        }
-    }
-    Ok(take dims)
-}
-
-fn reduction_node(
-    mut g: Graph,
-    x: Value,
-    take axes: List[u64],
-    keepdim: bool,
-    kind: u64,
-) -> Result[Value, Error] {
-    let s = node_shape(g, x)?
-    let dims = reduced_dims(
-        s,
-        axes,
-        keepdim,
-        if kind == 0 {
-            "sum"
-        } else if kind == 1 {
-            "mean"
-        } else {
-            "max"
-        },
-    )?
-    let Some(count) = checked_elements(dims) else {
-        return Error(Shape("reduction shape overflows"))
-    }
-    let out = shape_from_dims(take dims, count)?
-    let op = if kind == 0 {
-        Sum(x.id, axes, keepdim)
-    } else if kind == 1 {
-        Mean(x.id, axes, keepdim)
-    } else {
-        Max(x.id, axes, keepdim)
-    }
-    Ok(add_node(mut g, take out, take op))
-}
-
-pub fn sum(mut g: Graph, x: Value, axis: u64) -> Result[Value, Error] {
-    sum_axes(mut g, x, [axis], false)
-}
-
-pub fn mean(mut g: Graph, x: Value, axis: u64) -> Result[Value, Error] {
-    mean_axes(mut g, x, [axis], false)
-}
-
-pub fn max(mut g: Graph, x: Value, axis: u64) -> Result[Value, Error] {
-    max_axes(mut g, x, [axis], false)
-}
-
-pub fn sum_axes(
-    mut g: Graph,
-    x: Value,
-    take axes: List[u64],
-    keepdim: bool,
-) -> Result[Value, Error] {
-    reduction_node(mut g, x, take axes, keepdim, 0)
-}
-
-pub fn mean_axes(
-    mut g: Graph,
-    x: Value,
-    take axes: List[u64],
-    keepdim: bool,
-) -> Result[Value, Error] {
-    reduction_node(mut g, x, take axes, keepdim, 1)
-}
-
-pub fn max_axes(
-    mut g: Graph,
-    x: Value,
-    take axes: List[u64],
-    keepdim: bool,
-) -> Result[Value, Error] {
-    reduction_node(mut g, x, take axes, keepdim, 2)
-}
-
-pub fn slice(
-    mut g: Graph,
-    x: Value,
-    a: u64,
-    start: u64,
-    end: u64,
-    step: u64,
-) -> Result[Value, Error] {
-    let s = node_shape(g, x)?
-    axis(s, a, "slice")?
-    if step == 0 || start > end || end > s.dims[a] {
-        return Error(Bounds("slice requires 0 <= start <= end <= dimension and a positive step"))
-    }
-    let length = if start == end {
-        0u64
-    } else {
-        (end - start + step - 1) / step
-    }
-    let mut dims = copy_dims(s)
-    let mut strides = copy_strides(s)
-    dims[a] = length
-    let Some(offset) = int.checked_add(s.offset, start * s.strides[a]) else {
-        return Error(Bounds("slice offset overflows"))
-    }
-    let Some(stride) = int.checked_mul(s.strides[a], step) else {
-        return Error(Bounds("slice stride overflows"))
-    }
-    strides[a] = stride
-    let out = make_shape(take dims, take strides, offset, s.storage_len)?
-    Ok(add_node(mut g, take out, Slice(x.id, a, start, end, step)))
-}
-
-pub fn select(mut g: Graph, x: Value, a: u64, index: u64) -> Result[Value, Error] {
-    let s = node_shape(g, x)?
-    axis(s, a, "select")?
-    if index >= s.dims[a] {
-        return Error(Bounds("select index is outside the selected dimension"))
-    }
-    let mut dims: List[u64] = list.with_capacity(list.len(s.dims) - 1)
-    let mut strides: List[u64] = list.with_capacity(list.len(s.strides) - 1)
-    for i in 0u64 .. list.len(s.dims) {
-        if i != a {
-            list.push(mut dims, s.dims[i])
-            list.push(mut strides, s.strides[i])
-        }
-    }
-    let Some(offset) = int.checked_add(s.offset, index * s.strides[a]) else {
-        return Error(Bounds("select offset overflows"))
-    }
-    let out = make_shape(take dims, take strides, offset, s.storage_len)?
-    Ok(add_node(mut g, take out, Select(x.id, a, index)))
-}
-
-pub fn transpose(mut g: Graph, x: Value, a: u64, b: u64) -> Result[Value, Error] {
-    let s = node_shape(g, x)?
-    axis(s, a, "transpose")?
-    axis(s, b, "transpose")?
-    let mut dims = copy_dims(s)
-    let mut strides = copy_strides(s)
-    let d = dims[a]
-    dims[a] = dims[b]
-    dims[b] = d
-    let t = strides[a]
-    strides[a] = strides[b]
-    strides[b] = t
-    let out = make_shape(take dims, take strides, s.offset, s.storage_len)?
-    Ok(add_node(mut g, take out, Transpose(x.id, a, b)))
-}
-
-pub fn permute(mut g: Graph, x: Value, take order: List[u64]) -> Result[Value, Error] {
-    let s = node_shape(g, x)?
-    if list.len(order) != list.len(s.dims) {
-        return Error(Shape("permute order rank and tensor rank differ"))
-    }
-    let mut used: List[bool] = list.with_capacity(list.len(order))
-    list.fill(mut used, list.len(order), false)
-    let mut dims: List[u64] = list.with_capacity(list.len(order))
-    let mut strides: List[u64] = list.with_capacity(list.len(order))
-    for i in 0u64 .. list.len(order) {
-        let a = order[i]
-        if a >= list.len(order) || used[a] {
-            return Error(Axis("permute order is not a permutation"))
-        }
-        used[a] = true
-        list.push(mut dims, s.dims[a])
-        list.push(mut strides, s.strides[a])
-    }
-    let out = make_shape(take dims, take strides, s.offset, s.storage_len)?
-    Ok(add_node(mut g, take out, Permute(x.id, order)))
-}
-
-pub fn reshape(mut g: Graph, x: Value, take dims: List[u64]) -> Result[Value, Error] {
-    let s = node_shape(g, x)?
-    let Some(count) = checked_elements(dims) else {
-        return Error(Shape("reshape element count overflows"))
-    }
-    if count != elements(s) {
-        return Error(Shape("reshape element count differs from source"))
-    }
-    let Some(strides) = contiguous_strides(dims) else {
-        return Error(Shape("reshape rank or stride overflows"))
-    }
-    let mut op_dims: List[u64] = list.with_capacity(list.len(dims))
-    list.extend(mut op_dims, dims)
-    let view_offset = s.offset
-    let is_dense = dense(s)
-    let out = make_shape(
-        take dims,
-        take strides,
-        if is_dense {
-            view_offset
-        } else {
-            0u64
-        },
-        s.storage_len,
-    )?
-    if is_dense {
-        Ok(add_node(mut g, take out, Reshape(x.id, op_dims)))
-    } else {
-        Ok(add_node(mut g, take out, CopyReshape(x.id, op_dims)))
-    }
-}
-
-fn dense(s: Shape) -> bool {
-    let Some(expected) = contiguous_strides(s.dims) else {
-        return false
-    }
-    if list.len(expected) != list.len(s.strides) {
-        return false
-    }
-    for i in 0u64 .. list.len(expected) {
-        if expected[i] != s.strides[i] {
-            return false
-        }
-    }
-    true
-}
-
-pub fn squeeze(mut g: Graph, x: Value, a: u64) -> Result[Value, Error] {
-    let s = node_shape(g, x)?
-    axis(s, a, "squeeze")?
-    if s.dims[a] != 1 {
-        return Error(Shape("squeeze requires a dimension of one"))
-    }
-    let mut dims: List[u64] = list.with_capacity(list.len(s.dims) - 1)
-    let mut strides: List[u64] = list.with_capacity(list.len(s.strides) - 1)
-    for i in 0u64 .. list.len(s.dims) {
-        if i != a {
-            list.push(mut dims, s.dims[i])
-            list.push(mut strides, s.strides[i])
-        }
-    }
-    let out = make_shape(take dims, take strides, s.offset, s.storage_len)?
-    Ok(add_node(mut g, take out, Squeeze(x.id, a)))
-}
-
-pub fn unsqueeze(mut g: Graph, x: Value, a: u64) -> Result[Value, Error] {
-    let s = node_shape(g, x)?
-    if a > list.len(s.dims) || list.len(s.dims) == MAX_RANK {
-        return Error(Axis("unsqueeze axis exceeds rank"))
-    }
-    let mut dims: List[u64] = list.with_capacity(list.len(s.dims) + 1)
-    let mut strides: List[u64] = list.with_capacity(list.len(s.strides) + 1)
-    for i in 0u64 .. list.len(s.dims) + 1 {
-        if i == a {
-            list.push(mut dims, 1u64)
-            list.push(mut strides, 0u64)
-        } else {
-            let j = if i < a {
-                i
-            } else {
-                i - 1
-            }
-            list.push(mut dims, s.dims[j])
-            list.push(mut strides, s.strides[j])
-        }
-    }
-    let out = make_shape(take dims, take strides, s.offset, s.storage_len)?
-    Ok(add_node(mut g, take out, Unsqueeze(x.id, a)))
-}
-
-pub fn expand(mut g: Graph, x: Value, take target: List[u64]) -> Result[Value, Error] {
-    let s = node_shape(g, x)?
-    if list.len(target) < list.len(s.dims) || list.len(target) > MAX_RANK {
-        return Error(Shape("expand rank is incompatible with source"))
-    }
-    let mut strides: List[u64] = list.with_capacity(list.len(target))
-    let gap = list.len(target) - list.len(s.dims)
-    for i in 0u64 .. list.len(target) {
-        if i < gap {
-            list.push(mut strides, 0u64)
-        } else {
-            let j = i - gap
-            if s.dims[j] != target[i] && s.dims[j] != 1 {
-                return Error(Shape("expand source and target dimensions differ"))
-            }
-            list.push(
-                mut strides,
-                if s.dims[j] == 1 && target[i] != 1 {
-                    0u64
-                } else {
-                    s.strides[j]
-                },
-            )
-        }
-    }
-    let mut op_target: List[u64] = list.with_capacity(list.len(target))
-    list.extend(mut op_target, target)
-    let out = make_shape(take target, take strides, s.offset, s.storage_len)?
-    Ok(add_node(mut g, take out, Expand(x.id, op_target)))
-}
-
-pub fn concat(mut g: Graph, a: Value, b: Value, aaxis: u64) -> Result[Value, Error] {
-    let sa = node_shape(g, a)?
-    let sb = node_shape(g, b)?
-    axis(sa, aaxis, "concat")?
-    axis(sb, aaxis, "concat")?
-    if list.len(sa.dims) != list.len(sb.dims) {
-        return Error(Shape("concat ranks differ"))
-    }
-    for i in 0u64 .. list.len(sa.dims) {
-        if i != aaxis && sa.dims[i] != sb.dims[i] {
-            return Error(Shape("concat dimensions differ away from the concatenation axis"))
-        }
-    }
-    let Some(joined) = int.checked_add(sa.dims[aaxis], sb.dims[aaxis]) else {
-        return Error(Shape("concat dimension overflows"))
-    }
-    let mut dims = copy_dims(sa)
-    dims[aaxis] = joined
-    let Some(count) = checked_elements(dims) else {
-        return Error(Shape("concat element count overflows"))
-    }
-    let out = shape_from_dims(take dims, count)?
-    Ok(add_node(mut g, take out, Concat(a.id, b.id, aaxis)))
-}
-
-pub fn stack(mut g: Graph, a: Value, b: Value, aaxis: u64) -> Result[Value, Error] {
-    let sa = node_shape(g, a)?
-    let sb = node_shape(g, b)?
-    if !same_shape(sa, sb) {
-        return Error(fail_pair("stack", sa, sb))
-    }
-    if aaxis > list.len(sa.dims) || list.len(sa.dims) == MAX_RANK {
-        return Error(Axis("stack axis exceeds rank"))
-    }
-    let mut dims: List[u64] = list.with_capacity(list.len(sa.dims) + 1)
-    for i in 0u64 .. list.len(sa.dims) + 1 {
-        if i == aaxis {
-            list.push(mut dims, 2u64)
-        } else {
-            list.push(
-                mut dims,
-                sa.dims[
-                    if i < aaxis {
-                        i
-                    } else {
-                        i - 1
-                    }
-                ],
-            )
-        }
-    }
-    let Some(count) = checked_elements(dims) else {
-        return Error(Shape("stack element count overflows"))
-    }
-    let out = shape_from_dims(take dims, count)?
-    Ok(add_node(mut g, take out, Stack(a.id, b.id, aaxis)))
-}
-
-pub fn gather(mut g: Graph, x: Value, a: u64, take indices: List[u64]) -> Result[Value, Error] {
-    let s = node_shape(g, x)?
-    axis(s, a, "gather")?
-    for index in indices {
-        if index >= s.dims[a] {
-            return Error(Bounds("gather index is outside the selected dimension"))
-        }
-    }
-    let mut dims = copy_dims(s)
-    dims[a] = list.len(indices)
-    let Some(count) = checked_elements(dims) else {
-        return Error(Shape("gather element count overflows"))
-    }
-    let out = shape_from_dims(take dims, count)?
-    Ok(add_node(mut g, take out, Gather(x.id, a, indices)))
-}
-
-fn matmul_shape(sa: Shape, sb: Shape) -> Result[Shape, Error] {
-    let ra = list.len(sa.dims)
-    let rb = list.len(sb.dims)
-    if ra < 2 || rb < 2 {
-        return Error(Shape("matmul requires rank at least two for both operands"))
-    }
-    let ka = sa.dims[ra - 1]
-    let kb = sb.dims[rb - 2]
-    if ka != kb {
-        return Error(Shape("matmul inner dimensions (ka) and (kb) differ"))
-    }
-    let mut ba_dims: List[u64] = list.with_capacity(ra - 2)
-    let mut ba_strides: List[u64] = list.with_capacity(ra - 2)
-    for i in 0u64 .. ra - 2 {
-        list.push(mut ba_dims, sa.dims[i])
-        list.push(mut ba_strides, sa.strides[i])
-    }
-    let mut bb_dims: List[u64] = list.with_capacity(rb - 2)
-    let mut bb_strides: List[u64] = list.with_capacity(rb - 2)
-    for i in 0u64 .. rb - 2 {
-        list.push(mut bb_dims, sb.dims[i])
-        list.push(mut bb_strides, sb.strides[i])
-    }
-    let ba = Shape(dims: take ba_dims, strides: take ba_strides, offset: 0, storage_len: 0)
-    let bb = Shape(dims: take bb_dims, strides: take bb_strides, offset: 0, storage_len: 0)
-    let batch = broadcast_dims(ba, bb, "matmul")?
-    let mut dims: List[u64] = list.with_capacity(list.len(batch) + 2)
-    list.extend(mut dims, batch)
-    list.push(mut dims, sa.dims[ra - 2])
-    list.push(mut dims, sb.dims[rb - 1])
-    let Some(count) = checked_elements(dims) else {
-        return Error(Shape("matmul output element count overflows"))
-    }
-    shape_from_dims(take dims, count)
-}
-
-pub fn matmul(mut g: Graph, a: Value, b: Value) -> Result[Value, Error] {
-    let sa = node_shape(g, a)?
-    let sb = node_shape(g, b)?
-    let out = matmul_shape(sa, sb)?
-    Ok(add_node(mut g, take out, Matmul(a.id, b.id)))
-}
-
-pub fn backward(mut g: Graph, loss: Value, wrt: Value) -> Result[Value, Error] {
-    let sl = node_shape(g, loss)?
-    if elements(sl) != 1 {
-        return Error(Shape("backward loss must contain exactly one element"))
-    }
-    let sw = node_shape(g, wrt)?
-    let mut dims = copy_dims(sw)
-    let count = elements(sw)
-    let out = shape_from_dims(take dims, count)?
-    Ok(add_node(mut g, take out, Backward(loss.id, wrt.id)))
-}
-
-pub fn values(g: Graph) -> u64 {
-    list.len(g.nodes)
-}
-
-fn storage_index(s: Shape, flat: u64) -> u64 {
-    let mut rem = flat
-    let mut at = s.offset
-    let mut i = list.len(s.dims)
-    while i != 0 {
-        i -= 1
-        let d = s.dims[i]
-        let c = if d == 0 {
-            0u64
-        } else {
-            rem % d
-        }
-        rem = if d == 0 {
-            0u64
-        } else {
-            rem / d
-        }
-        at += c * s.strides[i]
-    }
-    at
-}
-
-fn value_at(buffers: List[List[f32]], e: Eval, flat: u64) -> f32 {
-    buffers[e.storage][storage_index(e.shape, flat)]
-}
-
-fn broadcast_storage(e: Eval, out: Shape, flat: u64) -> u64 {
-    let mut rem = flat
-    let ro = list.len(out.dims)
-    let ri = list.len(e.shape.dims)
-    let gap = ro - ri
-    let mut at = e.shape.offset
-    let mut i = ri
-    while i != 0 {
-        i -= 1
-        let oa = i + gap
-        let d = out.dims[oa]
-        let c0 = if d == 0 {
-            0u64
-        } else {
-            rem % d
-        }
-        rem = if d == 0 {
-            0u64
-        } else {
-            rem / d
-        }
-        let c = if e.shape.dims[i] == 1 {
-            0u64
-        } else {
-            c0
-        }
-        at += c * e.shape.strides[i]
-    }
-    at
-}
-
-fn broadcast_value(buffers: List[List[f32]], e: Eval, out: Shape, flat: u64) -> f32 {
-    buffers[e.storage][broadcast_storage(e, out, flat)]
-}
-
-fn zeros(n: u64) -> List[f32] {
-    let mut xs: List[f32] = list.with_capacity(n)
-    list.fill(mut xs, n, 0.0f32)
-    take xs
-}
-
-fn append_buffer(mut buffers: List[List[f32]], take xs: List[f32]) -> u64 {
-    let id = list.len(buffers)
-    list.push(mut buffers, take xs)
-    id
-}
-
-fn unary_eval(kind: u64, x: Eval, take s: Shape, mut buffers: List[List[f32]]) -> Eval {
-    let mut out = zeros(elements(s))
-    let n = elements(s)
-    for i in 0u64 .. n {
-        let v = value_at(buffers, x, i)
-        out[i] = if kind == 0 {
-            -v
-        } else if kind == 1 {
-            std.float.exp_f32(v)
-        } else if kind == 2 {
-            std.float.ln_f32(v)
-        } else {
-            std.float.tanh_f32(v)
-        }
-    }
-    let storage = append_buffer(mut buffers, take out)
-    Eval(shape: take s, storage: storage)
-}
-
-fn binary_eval(kind: u64, a: Eval, b: Eval, take s: Shape, mut buffers: List[List[f32]]) -> Eval {
-    let mut out = zeros(elements(s))
-    let n = elements(s)
-    for i in 0u64 .. n {
-        let x = broadcast_value(buffers, a, s, i)
-        let y = broadcast_value(buffers, b, s, i)
-        out[i] = if kind == 0 {
-            x + y
-        } else if kind == 1 {
-            x - y
-        } else if kind == 2 {
-            x * y
-        } else {
-            x / y
-        }
-    }
-    let storage = append_buffer(mut buffers, take out)
-    Eval(shape: take s, storage: storage)
-}
-
-fn output_coords(s: Shape, flat: u64, mut coords: List[u64]) {
-    let mut rem = flat
-    let mut i = list.len(s.dims)
-    while i != 0 {
-        i -= 1
-        let d = s.dims[i]
-        coords[i] = if d == 0 {
-            0u64
-        } else {
-            rem % d
-        }
-        rem = if d == 0 {
-            0u64
-        } else {
-            rem / d
-        }
-    }
-}
-
-fn logical_from_coords(s: Shape, coords: List[u64]) -> u64 {
-    let mut flat = 0u64
-    for i in 0u64 .. list.len(s.dims) {
-        flat = flat * s.dims[i] + coords[i]
-    }
-    flat
-}
-
-fn coords_to_storage(s: Shape, coords: List[u64]) -> u64 {
-    let mut at = s.offset
-    for i in 0u64 .. list.len(s.dims) {
-        at += coords[i] * s.strides[i]
-    }
-    at
-}
-
-fn eval_reduction(
-    kind: u64,
-    x: Eval,
-    take s: Shape,
-    axes: List[u64],
-    keepdim: bool,
-    mut buffers: List[List[f32]],
-) -> Eval {
-    let mut out = zeros(elements(s))
-    let mut reduced: List[bool] = list.with_capacity(list.len(x.shape.dims))
-    list.fill(mut reduced, list.len(x.shape.dims), false)
-    for a in axes {
-        reduced[a] = true
-    }
-    let mut groups = zeros(elements(s))
-    if kind == 2 {
-        list.fill(mut out, elements(s), -std.float.MAX_F32)
-    }
-    let n = elements(x.shape)
-    let mut coords: List[u64] = list.with_capacity(list.len(x.shape.dims))
-    list.fill(mut coords, list.len(x.shape.dims), 0u64)
-    let mut ocoords: List[u64] = list.new()
-    for i in 0u64 .. n {
-        output_coords(x.shape, i, mut coords)
-        ocoords = list.new()
-        for a in 0u64 .. list.len(coords) {
-            if keepdim || !reduced[a] {
-                list.push(
-                    mut ocoords,
-                    if reduced[a] {
-                        0u64
-                    } else {
-                        coords[a]
-                    },
-                )
-            }
-        }
-        let oi = logical_from_coords(s, ocoords)
-        let v = value_at(buffers, x, i)
-        if kind == 2 {
-            if v > out[oi] {
-                out[oi] = v
-                groups[oi] = float.from_int(i)
-            }
-        } else {
-            out[oi] += v
-            groups[oi] += 1.0f32
-        }
-    }
-    if kind == 1 {
-        for i in 0u64 .. elements(s) {
-            out[i] /= groups[i]
-        }
-    }
-    let storage = append_buffer(mut buffers, take out)
-    Eval(shape: take s, storage: storage)
-}
-
-fn view_eval(x: Eval, take s: Shape) -> Eval {
-    Eval(shape: take s, storage: x.storage)
-}
-
-fn eval_concat(a: Eval, b: Eval, take s: Shape, aaxis: u64, mut buffers: List[List[f32]]) -> Eval {
-    let mut out = zeros(elements(s))
-    let mut coords: List[u64] = list.with_capacity(list.len(s.dims))
-    list.fill(mut coords, list.len(s.dims), 0u64)
-    for i in 0u64 .. elements(s) {
-        output_coords(s, i, mut coords)
-        let source_a = coords[aaxis] < a.shape.dims[aaxis]
-        if !source_a {
-            coords[aaxis] -= a.shape.dims[aaxis]
-        }
-        let j = logical_from_coords(
-            if source_a {
-                a.shape
-            } else {
-                b.shape
-            },
-            coords,
-        )
-        out[i] = value_at(
-            buffers,
-            if source_a {
-                a
-            } else {
-                b
-            },
-            j,
-        )
-        if !source_a {
-            coords[aaxis] += a.shape.dims[aaxis]
-        }
-    }
-    let storage = append_buffer(mut buffers, take out)
-    Eval(shape: take s, storage: storage)
-}
-
-fn eval_stack(a: Eval, b: Eval, take s: Shape, aaxis: u64, mut buffers: List[List[f32]]) -> Eval {
-    let mut out = zeros(elements(s))
-    let mut coords: List[u64] = list.with_capacity(list.len(s.dims))
-    list.fill(mut coords, list.len(s.dims), 0u64)
-    for i in 0u64 .. elements(s) {
-        output_coords(s, i, mut coords)
-        let use_a = coords[aaxis] == 0
-        let mut source_coords: List[u64] = list.with_capacity(list.len(s.dims) - 1)
-        for k in 0u64 .. list.len(coords) {
-            if k != aaxis {
-                list.push(mut source_coords, coords[k])
-            }
-        }
-        let source_shape = if use_a {
-            a.shape
-        } else {
-            b.shape
-        }
-        let j = logical_from_coords(source_shape, source_coords)
-        out[i] = value_at(
-            buffers,
-            if use_a {
-                a
-            } else {
-                b
-            },
-            j,
-        )
-    }
-    let storage = append_buffer(mut buffers, take out)
-    Eval(shape: take s, storage: storage)
-}
-
-fn eval_gather(
-    x: Eval,
-    indices: List[u64],
-    take s: Shape,
-    a: u64,
-    mut buffers: List[List[f32]],
-) -> Eval {
-    let mut out = zeros(elements(s))
-    let mut coords: List[u64] = list.with_capacity(list.len(s.dims))
-    list.fill(mut coords, list.len(s.dims), 0u64)
-    for i in 0u64 .. elements(s) {
-        output_coords(s, i, mut coords)
-        coords[a] = indices[coords[a]]
-        let j = logical_from_coords(x.shape, coords)
-        out[i] = value_at(buffers, x, j)
-        output_coords(s, i, mut coords)
-    }
-    let storage = append_buffer(mut buffers, take out)
-    Eval(shape: take s, storage: storage)
-}
-
-fn eval_matmul(a: Eval, b: Eval, take s: Shape, mut buffers: List[List[f32]]) -> Eval {
-    let mut out = zeros(elements(s))
-    let ro = list.len(s.dims)
-    let ra = list.len(a.shape.dims)
-    let rb = list.len(b.shape.dims)
-    let batch = ro - 2
-    let gap_a = batch - (ra - 2)
-    let gap_b = batch - (rb - 2)
-    let m = a.shape.dims[ra - 2]
-    let kdim = a.shape.dims[ra - 1]
-    let n = b.shape.dims[rb - 1]
-    let mut oc: List[u64] = list.with_capacity(ro)
-    list.fill(mut oc, ro, 0u64)
-    let mut ac: List[u64] = list.with_capacity(ra)
-    let mut bc: List[u64] = list.with_capacity(rb)
-    list.fill(mut ac, ra, 0u64)
-    list.fill(mut bc, rb, 0u64)
-    for flat in 0u64 .. elements(s) {
-        output_coords(s, flat, mut oc)
-        for q in 0u64 .. ra - 2 {
-            let bo = q + gap_a
-            ac[q] = if a.shape.dims[q] == 1 {
-                0u64
-            } else {
-                oc[bo]
-            }
-        }
-        for q in 0u64 .. rb - 2 {
-            let bo = q + gap_b
-            bc[q] = if b.shape.dims[q] == 1 {
-                0u64
-            } else {
-                oc[bo]
-            }
-        }
-        ac[ra - 2] = oc[batch]
-        bc[rb - 2] = oc[batch]
-        ac[ra - 1] = 0
-        bc[rb - 1] = oc[batch + 1]
-        let mut total = 0.0f32
-        for p in 0u64 .. kdim {
-            ac[ra - 1] = p
-            bc[rb - 2] = p
-            total += value_at(buffers, a, logical_from_coords(a.shape, ac))
-                * value_at(buffers, b, logical_from_coords(b.shape, bc))
-        }
-        out[flat] = total
-    }
-    let storage = append_buffer(mut buffers, take out)
-    Eval(shape: take s, storage: storage)
-}
-
-fn eval_copy_reshape(x: Eval, take s: Shape, mut buffers: List[List[f32]]) -> Eval {
-    let mut out = zeros(elements(s))
-    for i in 0u64 .. elements(s) {
-        out[i] = value_at(buffers, x, i)
-    }
-    let storage = append_buffer(mut buffers, take out)
-    Eval(shape: take s, storage: storage)
-}
-
-fn eval_node(g: Graph, id: u64, vals: List[Eval], mut buffers: List[List[f32]]) -> Eval {
-    let s = result.unwrap(node_shape(g, Value(id: id)))
-    match g.nodes[id].op {
-        Input(k) => {
-            let data: List[f32] = clone(g.storage[k])
-            let storage = append_buffer(mut buffers, take data)
-            Eval(shape: take s, storage: storage)
-        },
-        Constant(value) => {
-            let mut data = zeros(1)
-            data[0] = value
-            let storage = append_buffer(mut buffers, take data)
-            Eval(shape: take s, storage: storage)
-        },
-        Add(a, b) => binary_eval(0, vals[a], vals[b], take s, mut buffers),
-        Sub(a, b) => binary_eval(1, vals[a], vals[b], take s, mut buffers),
-        Mul(a, b) => binary_eval(2, vals[a], vals[b], take s, mut buffers),
-        Div(a, b) => binary_eval(3, vals[a], vals[b], take s, mut buffers),
-        Neg(a) => unary_eval(0, vals[a], take s, mut buffers),
-        Exp(a) => unary_eval(1, vals[a], take s, mut buffers),
-        Ln(a) => unary_eval(2, vals[a], take s, mut buffers),
-        Tanh(a) => unary_eval(3, vals[a], take s, mut buffers),
-        Sum(a, axes, keepdim) => eval_reduction(0, vals[a], take s, axes, keepdim, mut buffers),
-        Mean(a, axes, keepdim) => eval_reduction(1, vals[a], take s, axes, keepdim, mut buffers),
-        Max(a, axes, keepdim) => eval_reduction(2, vals[a], take s, axes, keepdim, mut buffers),
-        Concat(a, b, axis) => eval_concat(vals[a], vals[b], take s, axis, mut buffers),
-        Stack(a, b, axis) => eval_stack(vals[a], vals[b], take s, axis, mut buffers),
-        Gather(a, axis, indices) => eval_gather(vals[a], indices, take s, axis, mut buffers),
-        Matmul(a, b) => eval_matmul(vals[a], vals[b], take s, mut buffers),
-        Slice(a, _, _, _, _) => view_eval(vals[a], take s),
-        Select(a, _, _) => view_eval(vals[a], take s),
-        Transpose(a, _, _) => view_eval(vals[a], take s),
-        Permute(a, _) => view_eval(vals[a], take s),
-        Reshape(a, _) => view_eval(vals[a], take s),
-        CopyReshape(a, _) => eval_copy_reshape(vals[a], take s, mut buffers),
-        Squeeze(a, _) => view_eval(vals[a], take s),
-        Unsqueeze(a, _) => view_eval(vals[a], take s),
-        Expand(a, _) => view_eval(vals[a], take s),
-        Backward(loss, wrt) => {
-            let data = reverse_gradient(g, loss, wrt, vals, buffers)
-            let storage = append_buffer(mut buffers, take data)
-            Eval(shape: take s, storage: storage)
-        },
-    }
-}
-
-/// Executes one value and returns its logical storage, preserving view strides.
-pub fn run(g: Graph, v: Value) -> Result[Array, Error] {
-    if v.id >= list.len(g.nodes) {
-        return Error(Graph("tensor value (v.id) is not in this graph"))
-    }
-    let mut vals: List[Eval] = list.with_capacity(list.len(g.nodes))
-    let mut buffers: List[List[f32]] = list.new()
-    for id in 0u64 .. list.len(g.nodes) {
-        let e = eval_node(g, id, vals, mut buffers)
-        list.push(mut vals, take e)
-    }
-    let e = vals[v.id]
-    let mut data = zeros(e.shape.storage_len)
-    for i in 0u64 .. elements(e.shape) {
-        let at = storage_index(e.shape, i)
-        data[at] = value_at(buffers, e, i)
-    }
-    let s = node_shape(g, v)?
-    Ok(Array(shape: take s, data: take data))
-}
-
-pub fn logical(a: Array) -> List[f32] {
-    let mut out = zeros(elements(a.shape))
-    for i in 0u64 .. elements(a.shape) {
-        out[i] = a.data[storage_index(a.shape, i)]
-    }
+    string.push(mut out, "]")
     take out
 }
 
-fn broadcast_logical(source: Shape, out: Shape, flat: u64) -> u64 {
-    let mut oc: List[u64] = list.with_capacity(list.len(out.dims))
-    list.fill(mut oc, list.len(out.dims), 0u64)
-    output_coords(out, flat, mut oc)
-    let mut sc: List[u64] = list.with_capacity(list.len(source.dims))
-    let gap = list.len(out.dims) - list.len(source.dims)
-    for i in 0u64 .. list.len(source.dims) {
-        let c = oc[i + gap]
-        list.push(
-            mut sc,
-            if source.dims[i] == 1 {
-                0u64
-            } else {
-                c
-            },
-        )
-    }
-    logical_from_coords(source, sc)
+fn issue(name: String, a: List[u64], b: List[u64], reason: String) -> String {
+    "\(name) \(describe(a)) vs \(describe(b)): \(reason)"
 }
 
-fn add_grad(mut grads: List[List[f32]], node: u64, index: u64, value: f32) {
-    grads[node][index] += value
+fn checked(g: Graph, x: Value, name: String) -> Result[(), String] {
+    if x.id >= list.len(g.nodes) {
+        return Error("\(name): unknown value \(x.id)")
+    }
+    Ok(())
 }
 
-fn propagate_binary(
-    kind: u64,
-    node: u64,
-    a: u64,
-    b: u64,
-    g: Graph,
-    vals: List[Eval],
-    mut grads: List[List[f32]],
-    buffers: List[List[f32]],
-) {
-    let out = vals[node]
-    let sa = result.unwrap(node_shape(g, Value(id: a)))
-    let sb = result.unwrap(node_shape(g, Value(id: b)))
-    for i in 0u64 .. elements(out.shape) {
-        let z = grads[node][i]
-        let av = broadcast_value(buffers, vals[a], out.shape, i)
-        let bv = broadcast_value(buffers, vals[b], out.shape, i)
-        let da = if kind == 0 || kind == 1 {
-            z
-        } else if kind == 2 {
-            z * bv
-        } else {
-            z / bv
-        }
-        let db = if kind == 0 {
-            z
-        } else if kind == 1 {
-            -z
-        } else if kind == 2 {
-            z * av
-        } else {
-            -z * av / (bv * bv)
-        }
-        add_grad(mut grads, a, broadcast_logical(sa, out.shape, i), da)
-        add_grad(mut grads, b, broadcast_logical(sb, out.shape, i), db)
+fn count_of(dims: List[u64]) -> Option[u64] {
+    if list.len(dims) > MAX_RANK {
+        return None
     }
-}
-
-fn propagate_unary(
-    kind: u64,
-    node: u64,
-    parent: u64,
-    vals: List[Eval],
-    mut grads: List[List[f32]],
-    buffers: List[List[f32]],
-) {
-    let out = vals[node]
-    for i in 0u64 .. elements(out.shape) {
-        let x = value_at(buffers, vals[parent], i)
-        let y = value_at(buffers, out, i)
-        let d = if kind == 0 {
-            -1.0f32
-        } else if kind == 1 {
-            y
-        } else if kind == 2 {
-            1.0f32 / x
-        } else {
-            1.0f32 - y * y
-        }
-        add_grad(mut grads, parent, i, grads[node][i] * d)
-    }
-}
-
-fn propagate_view(
-    kind: u64,
-    node: u64,
-    parent: u64,
-    arg0: u64,
-    arg1: u64,
-    arg2: u64,
-    order: List[u64],
-    g: Graph,
-    vals: List[Eval],
-    mut grads: List[List[f32]],
-) {
-    let out = vals[node]
-    let source = result.unwrap(node_shape(g, Value(id: parent)))
-    let mut oc: List[u64] = list.with_capacity(list.len(out.shape.dims))
-    let mut sc: List[u64] = list.with_capacity(list.len(source.dims))
-    list.fill(mut oc, list.len(out.shape.dims), 0u64)
-    list.fill(mut sc, list.len(source.dims), 0u64)
-    let gap = list.len(out.shape.dims) - list.len(source.dims)
-    for flat in 0u64 .. elements(out.shape) {
-        if kind == 4 {
-            add_grad(mut grads, parent, flat, grads[node][flat])
-        } else {
-            output_coords(out.shape, flat, mut oc)
-            if kind == 0 {
-                for i in 0u64 .. list.len(source.dims) {
-                    sc[i] = oc[i]
-                }
-                sc[arg0] = arg1 + oc[arg0] * arg2
-            } else if kind == 1 {
-                let mut j = 0u64
-                for i in 0u64 .. list.len(source.dims) {
-                    if i == arg0 {
-                        sc[i] = arg1
-                    } else {
-                        sc[i] = oc[j];
-                        j += 1
-                    }
-                }
-            } else if kind == 2 {
-                for i in 0u64 .. list.len(source.dims) {
-                    sc[i] = oc[i]
-                }
-                let t = sc[arg0];
-                sc[arg0] = sc[arg1];
-                sc[arg1] = t
-            } else if kind == 3 {
-                for i in 0u64 .. list.len(source.dims) {
-                    sc[order[i]] = oc[i]
-                }
-            } else if kind == 5 {
-                let mut j = 0u64
-                for i in 0u64 .. list.len(source.dims) {
-                    if i == arg0 {
-                        sc[i] = 0u64
-                    } else {
-                        sc[i] = oc[j];
-                        j += 1
-                    }
-                }
-            } else if kind == 7 {
-                let mut j = 0u64
-                for i in 0u64 .. list.len(out.shape.dims) {
-                    if i != arg0 {
-                        sc[j] = oc[i];
-                        j += 1
-                    }
-                }
-            } else if kind == 6 {
-                for i in 0u64 .. list.len(source.dims) {
-                    sc[i] = if source.dims[i] == 1 {
-                        0u64
-                    } else {
-                        oc[i + gap]
-                    }
-                }
-            }
-            add_grad(mut grads, parent, logical_from_coords(source, sc), grads[node][flat])
-        }
-    }
-}
-
-fn reduced_output_index(
-    source: Shape,
-    out: Shape,
-    flat: u64,
-    axes: List[u64],
-    keepdim: bool,
-) -> u64 {
-    let mut reduced: List[bool] = list.with_capacity(list.len(source.dims))
-    list.fill(mut reduced, list.len(source.dims), false)
-    for a in axes {
-        reduced[a] = true
-    }
-    let mut sc: List[u64] = list.with_capacity(list.len(source.dims))
-    list.fill(mut sc, list.len(source.dims), 0u64)
-    output_coords(source, flat, mut sc)
-    let mut oc: List[u64] = list.new()
-    for a in 0u64 .. list.len(sc) {
-        if keepdim || !reduced[a] {
-            list.push(
-                mut oc,
-                if reduced[a] {
-                    0u64
-                } else {
-                    sc[a]
-                },
-            )
-        }
-    }
-    logical_from_coords(out, oc)
-}
-
-fn reduction_size(source: Shape, axes: List[u64]) -> u64 {
     let mut n = 1u64
-    for a in axes {
-        n *= source.dims[a]
-    }
-    n
-}
-
-fn propagate_reduction(
-    kind: u64,
-    node: u64,
-    parent: u64,
-    axes: List[u64],
-    keepdim: bool,
-    vals: List[Eval],
-    mut grads: List[List[f32]],
-    g: Graph,
-    buffers: List[List[f32]],
-) {
-    let source = result.unwrap(node_shape(g, Value(id: parent)))
-    let out = vals[node]
-    let size = reduction_size(source, axes)
-    let mut chosen: List[bool] = list.with_capacity(elements(out.shape))
-    list.fill(mut chosen, elements(out.shape), false)
-    for i in 0u64 .. elements(source) {
-        let oi = reduced_output_index(source, out.shape, i, axes, keepdim)
-        let z = grads[node][oi]
-        if kind == 2 {
-            if !chosen[oi]
-                && float.eq(value_at(buffers, vals[parent], i), value_at(buffers, out, oi)) {
-                add_grad(mut grads, parent, i, z)
-                chosen[oi] = true
-            }
-        } else if kind == 1 {
-            add_grad(mut grads, parent, i, z / float.from_int(size))
+    let mut empty = false
+    for d in dims {
+        if d == 0 {
+            empty = true
         } else {
-            add_grad(mut grads, parent, i, z)
+            n = int.checked_mul(n, d)?
         }
     }
-}
-
-fn propagate_concat(
-    node: u64,
-    a: u64,
-    b: u64,
-    aaxis: u64,
-    vals: List[Eval],
-    mut grads: List[List[f32]],
-) {
-    let out = vals[node]
-    let mut coords: List[u64] = list.with_capacity(list.len(out.shape.dims))
-    list.fill(mut coords, list.len(out.shape.dims), 0u64)
-    for i in 0u64 .. elements(out.shape) {
-        output_coords(out.shape, i, mut coords)
-        let use_a = coords[aaxis] < vals[a].shape.dims[aaxis]
-        if !use_a {
-            coords[aaxis] -= vals[a].shape.dims[aaxis]
-        }
-        let j = logical_from_coords(
-            if use_a {
-                vals[a].shape
-            } else {
-                vals[b].shape
-            },
-            coords,
-        )
-        add_grad(
-            mut grads,
-            if use_a {
-                a
-            } else {
-                b
-            },
-            j,
-            grads[node][i],
-        )
-        if !use_a {
-            coords[aaxis] += vals[a].shape.dims[aaxis]
-        }
+    if n > MAX_ELEMENTS {
+        return None
     }
-}
-
-fn propagate_stack(
-    node: u64,
-    a: u64,
-    b: u64,
-    aaxis: u64,
-    vals: List[Eval],
-    mut grads: List[List[f32]],
-) {
-    let out = vals[node]
-    let mut coords: List[u64] = list.with_capacity(list.len(out.shape.dims))
-    list.fill(mut coords, list.len(out.shape.dims), 0u64)
-    for i in 0u64 .. elements(out.shape) {
-        output_coords(out.shape, i, mut coords)
-        let use_a = coords[aaxis] == 0
-        let mut sc: List[u64] = list.new()
-        for k in 0u64 .. list.len(coords) {
-            if k != aaxis {
-                list.push(mut sc, coords[k])
-            }
-        }
-        let source = if use_a {
-            vals[a].shape
+    Some(
+        if empty {
+            0
         } else {
-            vals[b].shape
-        }
-        add_grad(
-            mut grads,
-            if use_a {
-                a
-            } else {
-                b
-            },
-            logical_from_coords(source, sc),
-            grads[node][i],
-        )
-    }
-}
-
-fn propagate_gather(
-    node: u64,
-    parent: u64,
-    a: u64,
-    indices: List[u64],
-    vals: List[Eval],
-    mut grads: List[List[f32]],
-) {
-    let out = vals[node]
-    let source = vals[parent].shape
-    let mut oc: List[u64] = list.with_capacity(list.len(out.shape.dims))
-    list.fill(mut oc, list.len(out.shape.dims), 0u64)
-    for i in 0u64 .. elements(out.shape) {
-        output_coords(out.shape, i, mut oc)
-        oc[a] = indices[oc[a]]
-        add_grad(mut grads, parent, logical_from_coords(source, oc), grads[node][i])
-    }
-}
-
-fn matmul_coords(
-    a: Shape,
-    b: Shape,
-    out: Shape,
-    oc: List[u64],
-    mut ac: List[u64],
-    mut bc: List[u64],
-) {
-    let ra = list.len(a.dims)
-    let rb = list.len(b.dims)
-    let batch = list.len(out.dims) - 2
-    let ga = batch - (ra - 2)
-    let gb = batch - (rb - 2)
-    for q in 0u64 .. ra - 2 {
-        ac[q] = if a.dims[q] == 1 {
-            0u64
-        } else {
-            oc[q + ga]
-        }
-    }
-    for q in 0u64 .. rb - 2 {
-        bc[q] = if b.dims[q] == 1 {
-            0u64
-        } else {
-            oc[q + gb]
-        }
-    }
-    ac[ra - 2] = oc[batch]
-    bc[rb - 1] = oc[batch + 1]
-}
-
-fn propagate_matmul(
-    node: u64,
-    a: u64,
-    b: u64,
-    vals: List[Eval],
-    mut grads: List[List[f32]],
-    buffers: List[List[f32]],
-) {
-    let out = vals[node]
-    let aa = vals[a]
-    let bb = vals[b]
-    let ra = list.len(aa.shape.dims)
-    let rb = list.len(bb.shape.dims)
-    let mut oc: List[u64] = list.with_capacity(list.len(out.shape.dims))
-    let mut ac: List[u64] = list.with_capacity(ra)
-    let mut bc: List[u64] = list.with_capacity(rb)
-    list.fill(mut oc, list.len(out.shape.dims), 0u64)
-    list.fill(mut ac, ra, 0u64)
-    list.fill(mut bc, rb, 0u64)
-    let kdim = aa.shape.dims[ra - 1]
-    for flat in 0u64 .. elements(out.shape) {
-        output_coords(out.shape, flat, mut oc)
-        matmul_coords(aa.shape, bb.shape, out.shape, oc, mut ac, mut bc)
-        let z = grads[node][flat]
-        for p in 0u64 .. kdim {
-            ac[ra - 1] = p
-            bc[rb - 2] = p
-            let ai = logical_from_coords(aa.shape, ac)
-            let bi = logical_from_coords(bb.shape, bc)
-            add_grad(mut grads, a, ai, z * value_at(buffers, bb, bi))
-            add_grad(mut grads, b, bi, z * value_at(buffers, aa, ai))
-        }
-    }
-}
-
-fn reverse_gradient(
-    g: Graph,
-    loss: u64,
-    wrt: u64,
-    vals: List[Eval],
-    buffers: List[List[f32]],
-) -> List[f32] {
-    let mut grads: List[List[f32]] = list.with_capacity(list.len(vals))
-    for i in 0u64 .. list.len(vals) {
-        list.push(mut grads, zeros(elements(vals[i].shape)))
-    }
-    grads[loss][0] = 1.0f32
-    let mut id = loss + 1
-    while id != 0 {
-        id -= 1
-        match g.nodes[id].op {
-            Add(a, b) => propagate_binary(0, id, a, b, g, vals, mut grads, buffers),
-            Sub(a, b) => propagate_binary(1, id, a, b, g, vals, mut grads, buffers),
-            Mul(a, b) => propagate_binary(2, id, a, b, g, vals, mut grads, buffers),
-            Div(a, b) => propagate_binary(3, id, a, b, g, vals, mut grads, buffers),
-            Neg(a) => propagate_unary(0, id, a, vals, mut grads, buffers),
-            Exp(a) => propagate_unary(1, id, a, vals, mut grads, buffers),
-            Ln(a) => propagate_unary(2, id, a, vals, mut grads, buffers),
-            Tanh(a) => propagate_unary(3, id, a, vals, mut grads, buffers),
-            Sum(
-                a,
-                axes,
-                keepdim,
-            ) => propagate_reduction(0, id, a, axes, keepdim, vals, mut grads, g, buffers),
-            Mean(
-                a,
-                axes,
-                keepdim,
-            ) => propagate_reduction(1, id, a, axes, keepdim, vals, mut grads, g, buffers),
-            Max(
-                a,
-                axes,
-                keepdim,
-            ) => propagate_reduction(2, id, a, axes, keepdim, vals, mut grads, g, buffers),
-            Concat(a, b, axis) => propagate_concat(id, a, b, axis, vals, mut grads),
-            Stack(a, b, axis) => propagate_stack(id, a, b, axis, vals, mut grads),
-            Gather(a, axis, indices) => propagate_gather(id, a, axis, indices, vals, mut grads),
-            Matmul(a, b) => propagate_matmul(id, a, b, vals, mut grads, buffers),
-            Slice(
-                a,
-                axis,
-                start,
-                _,
-                step,
-            ) => propagate_view(0, id, a, axis, start, step, list.new(), g, vals, mut grads),
-            Select(
-                a,
-                axis,
-                index,
-            ) => propagate_view(1, id, a, axis, index, 0, list.new(), g, vals, mut grads),
-            Transpose(a, x, y) => propagate_view(2, id, a, x, y, 0, list.new(), g, vals, mut grads),
-            Permute(a, order) => propagate_view(3, id, a, 0, 0, 0, order, g, vals, mut grads),
-            Reshape(a, _) => propagate_view(4, id, a, 0, 0, 0, list.new(), g, vals, mut grads),
-            CopyReshape(a, _) => propagate_view(4, id, a, 0, 0, 0, list.new(), g, vals, mut grads),
-            Squeeze(
-                a,
-                axis,
-            ) => propagate_view(5, id, a, axis, 0, 0, list.new(), g, vals, mut grads),
-            Unsqueeze(
-                a,
-                axis,
-            ) => propagate_view(7, id, a, axis, 0, 0, list.new(), g, vals, mut grads),
-            Expand(a, _) => propagate_view(6, id, a, 0, 0, 0, list.new(), g, vals, mut grads),
-            Input(_) => (),
-            Constant(_) => (),
-            Backward(_, _) => (),
-        }
-    }
-    let mut out = zeros(elements(vals[wrt].shape))
-    for i in 0u64 .. list.len(out) {
-        out[i] = grads[wrt][i]
-    }
-    take out
-}
-
-pub fn dimensions(s: Shape) -> List[u64] {
-    copy_dims(s)
-}
-
-pub fn strides(s: Shape) -> List[u64] {
-    copy_strides(s)
-}
-
-pub fn array_shape(a: Array) -> Shape {
-    Shape(
-        dims: copy_dims(a.shape),
-        strides: copy_strides(a.shape),
-        offset: a.shape.offset,
-        storage_len: a.shape.storage_len,
+            n
+        },
     )
 }
 
-pub fn get(a: Array, flat: u64) -> f32 {
-    if flat >= elements(a.shape) {
-        fail("tensor array index out of range")
+fn dense(dims: List[u64], count: u64) -> Shape {
+    let mut strides = list.filled(list.len(dims), 1u64)
+    let mut n = 1u64
+    let mut i = list.len(dims)
+    while i != 0 {
+        i -= 1
+        strides[i] = n
+        n *= dims[i]
     }
-    a.data[storage_index(a.shape, flat)]
+    Shape(dims: clone(dims), strides: take strides, offset: 0, count: count)
+}
+
+fn append_node(mut g: Graph, take shape: Shape, take op: Op) -> Value {
+    let v = Value(id: list.len(g.nodes))
+    list.push(mut g.nodes, Node(shape: take shape, storage: v, op: take op))
+    v
+}
+
+fn materialize(
+    mut g: Graph,
+    dims: List[u64],
+    take op: Op,
+    name: String,
+    a: List[u64],
+    b: List[u64],
+) -> Result[Value, String] {
+    let Some(n) = count_of(dims) else {
+        return Error(issue(name, a, b, "rank or size overflow"))
+    }
+    Ok(append_node(mut g, dense(dims, n), take op))
+}
+
+pub fn input(mut g: Graph, name: String, dims: List[u64]) -> Result[Value, String] {
+    for n in g.nodes {
+        if let Input(other) = n.op {
+            if other == name {
+                return Error(issue("input", n.shape.dims, dims, "duplicate name \(name)"))
+            }
+        }
+    }
+    materialize(mut g, dims, Input(clone(name)), "input", dims, dims)
+}
+
+pub fn constant(mut g: Graph, dims: List[u64], take data: List[f32]) -> Result[Value, String] {
+    let length = list.len(data)
+    if count_of(dims) != Some(length) {
+        return Error(issue("constant", dims, [length], "bad shape or data length"))
+    }
+    Ok(append_node(mut g, dense(dims, length), Constant(take data)))
+}
+
+pub fn scalar(mut g: Graph, x: f32) -> Value {
+    append_node(mut g, dense([], 1), Constant([x]))
+}
+
+pub fn unary(mut g: Graph, op: Unary, x: Value) -> Result[Value, String] {
+    checked(g, x, "unary")?
+    let s = dense(g.nodes[x.id].shape.dims, g.nodes[x.id].shape.count)
+    Ok(append_node(mut g, take s, Map(op, x)))
+}
+
+fn broadcast(a: List[u64], b: List[u64]) -> Option[List[u64]] {
+    let n = std.order.max(list.len(a), list.len(b))
+    let mut dims = list.filled(n, 1u64)
+    for i in 0u64 .. n {
+        let x = if i < list.len(a) {
+            a[list.len(a) - 1 - i]
+        } else {
+            1u64
+        }
+        let y = if i < list.len(b) {
+            b[list.len(b) - 1 - i]
+        } else {
+            1u64
+        }
+        if x != y && x != 1 && y != 1 {
+            return None
+        }
+        dims[n - 1 - i] = if x == 1 {
+            y
+        } else {
+            x
+        }
+    }
+    Some(take dims)
+}
+
+pub fn binary(mut g: Graph, op: Binary, x: Value, y: Value) -> Result[Value, String] {
+    let name = match op {
+        Add => "add",
+        Sub => "sub",
+        Mul => "mul",
+        Div => "div"
+    }
+    checked(g, x, name)?
+    checked(g, y, name)?
+    let a = clone(g.nodes[x.id].shape.dims)
+    let b = clone(g.nodes[y.id].shape.dims)
+    let Some(dims) = broadcast(a, b) else {
+        return Error(issue(name, a, b, "cannot broadcast"))
+    }
+    materialize(mut g, dims, Zip(op, x, y), name, a, b)
+}
+
+fn reduced(dims: List[u64], axes: List[u64], keep: bool) -> List[u64] {
+    let mut out: List[u64] = []
+    for i in 0u64 .. list.len(dims) {
+        if !list.contains(axes, i) {
+            list.push(mut out, dims[i])
+        } else if keep {
+            list.push(mut out, 1)
+        }
+    }
+    take out
+}
+
+fn check_axes(
+    name: String,
+    dims: List[u64],
+    axes: List[u64],
+    allow_empty: bool,
+) -> Result[(), String] {
+    for i in 0u64 .. list.len(axes) {
+        let a = axes[i]
+        if a >= list.len(dims) || list.contains(list.slice(axes, 0, i), a) {
+            return Error(issue(name, dims, axes, "invalid or repeated axis"))
+        }
+        if !allow_empty && dims[a] == 0 {
+            return Error(issue(name, dims, axes, "empty reduction"))
+        }
+    }
+    Ok(())
+}
+
+pub fn reduce(
+    mut g: Graph,
+    op: Reduction,
+    x: Value,
+    axes: List[u64],
+    keep: bool,
+) -> Result[Value, String] {
+    let name = match op {
+        Sum => "sum",
+        Mean => "mean",
+        Max => "max"
+    }
+    checked(g, x, name)?
+    let dims = clone(g.nodes[x.id].shape.dims)
+    check_axes(name, dims, axes, op == Sum)?
+    let target = reduced(dims, axes, keep)
+    materialize(mut g, target, Reduce(op, x, clone(axes), keep), name, dims, axes)
+}
+
+pub fn first_max(mut g: Graph, x: Value, axes: List[u64]) -> Result[Value, String] {
+    checked(g, x, "first_max")?
+    let dims = clone(g.nodes[x.id].shape.dims)
+    check_axes("first_max", dims, axes, false)?
+    materialize(mut g, dims, FirstMax(x, clone(axes)), "first_max", dims, axes)
+}
+
+pub fn concat(mut g: Graph, x: Value, y: Value, axis: u64) -> Result[Value, String] {
+    checked(g, x, "concat")?
+    checked(g, y, "concat")?
+    let a = clone(g.nodes[x.id].shape.dims)
+    let b = clone(g.nodes[y.id].shape.dims)
+    if axis >= list.len(a) || list.len(a) != list.len(b) {
+        return Error(issue("concat", a, b, "axis or rank"))
+    }
+    for i in 0u64 .. list.len(a) {
+        if i != axis && a[i] != b[i] {
+            return Error(issue("concat", a, b, "non-joining dimensions differ"))
+        }
+    }
+    let mut dims = clone(a)
+    dims[axis] += b[axis]
+    materialize(mut g, dims, Concat(x, y, axis), "concat", a, b)
+}
+
+pub fn stack(mut g: Graph, x: Value, y: Value, axis: u64) -> Result[Value, String] {
+    checked(g, x, "stack")?
+    checked(g, y, "stack")?
+    let a = g.nodes[x.id].shape.dims
+    let b = g.nodes[y.id].shape.dims
+    if axis > list.len(a) || list.len(a) == MAX_RANK || a != b {
+        return Error(issue("stack", a, b, "axis, rank, shape or size"))
+    }
+    let mut target = clone(a)
+    list.insert(mut target, axis, 2)
+    if count_of(target) == None {
+        return Error(issue("stack", a, b, "size overflow"))
+    }
+    let left = unsqueeze(mut g, x, axis)?
+    let right = unsqueeze(mut g, y, axis)?
+    concat(mut g, left, right, axis)
+}
+
+fn indexed(
+    mut g: Graph,
+    x: Value,
+    axis: u64,
+    ids: List[u64],
+    size: Option[u64],
+) -> Result[Value, String] {
+    let name = if size == None {
+        "gather"
+    } else {
+        "index_add"
+    }
+    checked(g, x, name)?
+    let a = clone(g.nodes[x.id].shape.dims)
+    if axis >= list.len(a) {
+        return Error(issue(name, a, [list.len(ids)], "axis"))
+    }
+    let mut dims = clone(a)
+    let mut limit = a[axis]
+    let op = match size {
+        None => {
+            dims[axis] = list.len(ids)
+            Gather(x, axis, clone(ids))
+        },
+        Some(n) => {
+            dims[axis] = n
+            if a[axis] != list.len(ids) {
+                return Error(issue(name, a, dims, "index count"))
+            }
+            limit = n
+            IndexAdd(x, axis, clone(ids))
+        },
+    }
+    for i in ids {
+        if i >= limit {
+            return Error(issue(name, a, dims, "index \(i) out of bounds"))
+        }
+    }
+    materialize(mut g, dims, take op, name, a, dims)
+}
+
+pub fn gather(mut g: Graph, x: Value, axis: u64, ids: List[u64]) -> Result[Value, String] {
+    indexed(mut g, x, axis, ids, None)
+}
+
+pub fn index_add(
+    mut g: Graph,
+    x: Value,
+    axis: u64,
+    ids: List[u64],
+    size: u64,
+) -> Result[Value, String] {
+    indexed(mut g, x, axis, ids, Some(size))
+}
+
+pub fn matmul(mut g: Graph, x: Value, y: Value) -> Result[Value, String] {
+    checked(g, x, "matmul")?
+    checked(g, y, "matmul")?
+    let a = clone(g.nodes[x.id].shape.dims)
+    let b = clone(g.nodes[y.id].shape.dims)
+    let r = list.len(a)
+    let s = list.len(b)
+    if r < 2 || s < 2 || a[r - 1] != b[s - 2] {
+        return Error(issue("matmul", a, b, "rank or contraction"))
+    }
+    let Some(take batch) = broadcast(list.slice(a, 0, r - 2), list.slice(b, 0, s - 2)) else {
+        return Error(issue("matmul", a, b, "batch dimensions"))
+    }
+    let mut dims = take batch
+    list.push(mut dims, a[r - 2])
+    list.push(mut dims, b[s - 1])
+    let k = a[r - 1]
+    let n = b[s - 1]
+    if k != 0 && (n + 15) / 16 > MAX_ELEMENTS / 16 / k {
+        return Error(issue("matmul", a, b, "packed size overflow"))
+    }
+    materialize(mut g, dims, Matmul(x, y), "matmul", a, b)
 }

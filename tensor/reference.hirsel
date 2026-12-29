@@ -1,0 +1,291 @@
+//! Test interpreter. Every intermediate is a fresh, row-major FP64 array.
+//! Use logical coordinates only, never the graph's strides, offsets or storage ids.
+
+type Array64 {
+    dims: List[u64],
+    values: List[f64]
+}
+
+fn length(dims: List[u64]) -> u64 {
+    let mut n = 1u64
+    for d in dims {
+        n *= d
+    }
+    n
+}
+
+fn blank(dims: List[u64]) -> Array64 {
+    Array64(dims: clone(dims), values: list.filled(length(dims), 0.0))
+}
+
+fn unpack(dims: List[u64], xs: List[f32]) -> Array64 {
+    let mut values: List[f64] = []
+    for x in xs {
+        list.push(mut values, float.widen(x))
+    }
+    Array64(dims: clone(dims), values: take values)
+}
+
+fn coordinate(dims: List[u64], index: u64) -> List[u64] {
+    let mut q = index
+    let mut c = list.filled(list.len(dims), 0u64)
+    for k in 0u64 .. list.len(dims) {
+        let j = list.len(dims) - 1 - k
+        c[j] = q % dims[j]
+        q /= dims[j]
+    }
+    take c
+}
+
+fn flat(dims: List[u64], c: List[u64]) -> u64 {
+    let mut at = 0u64
+    for i in 0u64 .. list.len(dims) {
+        at *= dims[i]
+        if dims[i] != 1 {
+            at += c[list.len(c) - list.len(dims) + i]
+        }
+    }
+    at
+}
+
+fn at_coord(x: Array64, c: List[u64]) -> f64 {
+    x.values[flat(x.dims, c)]
+}
+
+fn union_shape(x: List[u64], y: List[u64]) -> List[u64] {
+    let mut result = clone(x)
+    while list.len(result) < list.len(y) {
+        list.insert(mut result, 0, 1)
+    }
+    for i in 0u64 .. list.len(y) {
+        if y[i] != 1 {
+            result[list.len(result) - list.len(y) + i] = y[i]
+        }
+    }
+    take result
+}
+
+fn ref_reduce(
+    x: Array64,
+    axes: List[u64],
+    keep: bool,
+    kind: tensor.Reduction,
+    mask: bool,
+) -> Array64 {
+    let mut dims: List[u64] = []
+    for i in 0u64 .. list.len(x.dims) {
+        if !list.contains(axes, i) {
+            list.push(mut dims, x.dims[i])
+        } else if keep {
+            list.push(mut dims, 1)
+        }
+    }
+    let mut y = blank(dims)
+    let mut hits = list.filled(list.len(y.values), 0u64)
+    let mut winner = list.filled(list.len(y.values), 0u64)
+    for i in 0u64 .. list.len(x.values) {
+        let c = coordinate(x.dims, i)
+        let mut dest: List[u64] = []
+        for j in 0u64 .. list.len(c) {
+            if !list.contains(axes, j) {
+                list.push(mut dest, c[j])
+            } else if keep {
+                list.push(mut dest, 0)
+            }
+        }
+        let k = flat(dims, dest)
+        if kind == tensor.Max {
+            if hits[k] == 0 || x.values[i] > y.values[k] {
+                y.values[k] = x.values[i]
+                winner[k] = i
+            }
+        } else {
+            y.values[k] += x.values[i]
+        }
+        hits[k] += 1
+    }
+    if mask {
+        let mut z = blank(x.dims)
+        for i in winner {
+            z.values[i] = 1.0
+        }
+        return take z
+    }
+    if kind == tensor.Mean {
+        for i in 0u64 .. list.len(y.values) {
+            y.values[i] /= float.from_int(hits[i])
+        }
+    }
+    take y
+}
+
+fn ref_product(a: Array64, b: Array64) -> Array64 {
+    let r = list.len(a.dims) - 2
+    let s = list.len(b.dims) - 2
+    let mut dims = union_shape(list.slice(a.dims, 0, r), list.slice(b.dims, 0, s))
+    list.push(mut dims, a.dims[r])
+    list.push(mut dims, b.dims[s + 1])
+    let mut y = blank(dims)
+    for i in 0u64 .. list.len(y.values) {
+        let mut left = coordinate(dims, i)
+        let mut right = clone(left)
+        for k in 0u64 .. a.dims[r + 1] {
+            left[list.len(dims) - 1] = k
+            right[list.len(dims) - 2] = k
+            y.values[i] += at_coord(a, left) * at_coord(b, right)
+        }
+    }
+    take y
+}
+
+fn evaluate(n: tensor.Node, xs: List[Array64], feeds: List[tensor.Feed]) -> Array64 {
+    match n.op {
+        tensor.Input(name) => {
+            for feed in feeds {
+                if feed.name == name {
+                    return unpack(n.shape.dims, feed.data)
+                }
+            }
+            fail("unbound reference input")
+        },
+        tensor.Constant(data) => unpack(n.shape.dims, data),
+        tensor.Map(kind, v) => {
+            let mut y = clone(xs[v.id])
+            for i in 0u64 .. list.len(y.values) {
+                let x = y.values[i]
+                y.values[i] = match kind {
+                    tensor.Neg => -x,
+                    tensor.Exp => std.float.exp(x),
+                    tensor.Ln => std.float.ln(x),
+                    tensor.Tanh => std.float.tanh(x),
+                }
+            }
+            take y
+        },
+        tensor.Zip(kind, u, v) => {
+            let a = xs[u.id]
+            let b = xs[v.id]
+            let mut y = blank(union_shape(a.dims, b.dims))
+            for i in 0u64 .. list.len(y.values) {
+                let c = coordinate(y.dims, i)
+                let x = at_coord(a, c)
+                let z = at_coord(b, c)
+                y.values[i] = match kind {
+                    tensor.Add => x + z,
+                    tensor.Sub => x - z,
+                    tensor.Mul => x * z,
+                    tensor.Div => x / z,
+                }
+            }
+            take y
+        },
+        tensor.Reduce(kind, x, axes, keep) => ref_reduce(xs[x.id], axes, keep, kind, false),
+        tensor.FirstMax(x, axes) => ref_reduce(xs[x.id], axes, false, tensor.Max, true),
+        tensor.Matmul(a, b) => ref_product(xs[a.id], xs[b.id]),
+        tensor.Reshape(v)
+            | tensor.Copy(v) => Array64(dims: clone(n.shape.dims), values: clone(xs[v.id].values)),
+        tensor.Expand(v) => {
+            let mut y = blank(n.shape.dims)
+            for i in 0u64 .. list.len(y.values) {
+                y.values[i] = at_coord(xs[v.id], coordinate(y.dims, i))
+            }
+            take y
+        },
+        tensor.Permute(v, order) => {
+            let x = xs[v.id]
+            let mut dims: List[u64] = []
+            for axis in order {
+                list.push(mut dims, x.dims[axis])
+            }
+            let mut y = blank(dims)
+            for i in 0u64 .. list.len(x.values) {
+                let c = coordinate(x.dims, i)
+                let mut dest: List[u64] = []
+                for axis in order {
+                    list.push(mut dest, c[axis])
+                }
+                y.values[flat(dims, dest)] = x.values[i]
+            }
+            take y
+        },
+        tensor.Slice(v, a, lo, hi, step) => {
+            let x = xs[v.id]
+            let mut dims = clone(x.dims)
+            dims[a] = (hi - lo + step - 1) / step
+            let mut y = blank(dims)
+            for i in 0u64 .. list.len(y.values) {
+                let mut c = coordinate(dims, i)
+                c[a] = lo + c[a] * step
+                y.values[i] = at_coord(x, c)
+            }
+            take y
+        },
+        tensor.Scatter(v, a, lo, _, step) => {
+            let x = xs[v.id]
+            let mut y = blank(n.shape.dims)
+            for i in 0u64 .. list.len(x.values) {
+                let mut c = coordinate(x.dims, i)
+                c[a] = lo + c[a] * step
+                y.values[flat(y.dims, c)] = x.values[i]
+            }
+            take y
+        },
+        tensor.Gather(v, a, ids) => {
+            let x = xs[v.id]
+            let mut dims = clone(x.dims)
+            dims[a] = list.len(ids)
+            let mut y = blank(dims)
+            for i in 0u64 .. list.len(y.values) {
+                let mut c = coordinate(dims, i)
+                c[a] = ids[c[a]]
+                y.values[i] = at_coord(x, c)
+            }
+            take y
+        },
+        tensor.IndexAdd(v, a, ids) => {
+            let x = xs[v.id]
+            let mut y = blank(n.shape.dims)
+            for i in 0u64 .. list.len(x.values) {
+                let mut c = coordinate(x.dims, i)
+                c[a] = ids[c[a]]
+                y.values[flat(y.dims, c)] += x.values[i]
+            }
+            take y
+        },
+        tensor.Concat(u, v, a) => {
+            let x = xs[u.id]
+            let z = xs[v.id]
+            let mut dims = clone(x.dims)
+            dims[a] += z.dims[a]
+            let mut y = blank(dims)
+            for i in 0u64 .. list.len(y.values) {
+                let mut c = coordinate(dims, i)
+                if c[a] < x.dims[a] {
+                    y.values[i] = at_coord(x, c)
+                } else {
+                    c[a] -= x.dims[a]
+                    y.values[i] = at_coord(z, c)
+                }
+            }
+            take y
+        },
+    }
+}
+
+fn interpret(
+    program: List[tensor.Node],
+    feeds: List[tensor.Feed],
+    changed: u64,
+    lane: u64,
+    delta: f64,
+) -> List[Array64] {
+    let mut arrays: List[Array64] = []
+    for i in 0u64 .. list.len(program) {
+        let mut y = evaluate(program[i], arrays, feeds)
+        if i == changed {
+            y.values[lane] += delta
+        }
+        list.push(mut arrays, take y)
+    }
+    take arrays
+}

@@ -1,196 +1,271 @@
-fn close(a: f32, b: f32) -> bool {
-    float.abs(a - b) < 1e-5f32
-}
-
-/// Repeated parents and a reduction have the hand-derived derivative 2*x.
-/// The expected values are dyadic and independent of the executor.
-@test
-pub fn repeated_parent_gradient_is_exact() -> Result[(), String] {
-    let mut g = new()
-    let x = result.unwrap(input(mut g, [2u64], [1.0f32, 2.0f32]))
-    let xx = result.unwrap(mul(mut g, x, x))
-    let loss = result.unwrap(sum(mut g, xx, 0))
-    let grad = result.unwrap(backward(mut g, loss, x))
-    let got = logical(result.unwrap(run(g, grad)))
-    if list.len(got) != 2 || !close(got[0], 2.0f32) || !close(got[1], 4.0f32) {
-        return Error("repeated parent gradient")
+fn exact(p: Plan, i: u64, expected: List[f32]) -> Result[(), String] {
+    let got = output(p, i)?
+    if list.len(got) != list.len(expected) {
+        return Error("output \(i) length")
     }
-    Ok(())
-}
-
-/// A stepped view and a transposed view must retain their logical values.
-@test
-pub fn views_share_logical_storage() -> Result[(), String] {
-    let mut g = new()
-    let x = result
-        .unwrap(input(mut g, [2u64, 3u64], [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32]))
-    let s = result.unwrap(slice(mut g, x, 1, 0, 3, 2))
-    let t = result.unwrap(transpose(mut g, s, 0, 1))
-    let got = logical(result.unwrap(run(g, t)))
-    let want: List[f32] = [1.0f32, 4.0f32, 3.0f32, 6.0f32]
-    for i in 0u64 .. list.len(want) {
-        if !close(got[i], want[i]) {
-            return Error("view values")
+    for k in 0u64 .. list.len(got) {
+        if float.to_bits32(got[k]) != float.to_bits32(expected[k]) {
+            return Error("output \(i) lane \(k): \(got[k]) expected \(expected[k])")
         }
     }
     Ok(())
 }
 
-/// Broadcasting sums columns and refuses incompatible dimensions.
 @test
-pub fn broadcasting_is_checked() -> Result[(), String] {
+pub fn overlapping_views_sum_all_paths() -> Result[(), String] {
     let mut g = new()
-    let x = result
-        .unwrap(input(mut g, [2u64, 3u64], [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32]))
-    let b = result.unwrap(input(mut g, [3u64], [10.0f32, 20.0f32, 30.0f32]))
-    let y = result.unwrap(add(mut g, x, b))
-    let got = logical(result.unwrap(run(g, y)))
-    let want: List[f32] = [11.0f32, 22.0f32, 33.0f32, 14.0f32, 25.0f32, 36.0f32]
-    for i in 0u64 .. list.len(want) {
-        if !close(got[i], want[i]) {
-            return Error("broadcast values")
-        }
-    }
-    let mut h = new()
-    let a = result.unwrap(input(mut h, [2u64], [1.0f32, 2.0f32]))
-    let c = result.unwrap(input(mut h, [3u64], [1.0f32, 2.0f32, 3.0f32]))
-    match add_broadcast(mut h, a, c) {
-        Error(Shape(_)) => Ok(()),
-        Error(Bounds(_) | Axis(_) | Graph(_) | NonFinite(_)) => Error("wrong broadcast refusal"),
-        Ok(_) => Error("incompatible broadcast accepted")
-    }
+    let x = input(mut g, "x", [2, 1, 6])?
+    let row = select(mut g, x, 0, 1)?
+    let flat = squeeze(mut g, row, 0)?
+    let even = slice(mut g, flat, 0, 0, 6, 2)?
+    let tail = slice(mut g, flat, 0, 2, 5, 1)?
+    let squared = binary(mut g, Mul, even, even)?
+    let joint = binary(mut g, Add, squared, tail)?
+    let loss = reduce(mut g, Sum, joint, [0], false)?
+    let unused = input(mut g, "unused", [2, 1])?
+    let ds = gradients(mut g, loss, [x, unused, even, x])?
+    let mut p = plan(g, ds)?
+    run(
+        mut p,
+        [
+            Feed(
+                name: "x",
+                data: [
+                    0.0f32,
+                    0.0f32,
+                    0.0f32,
+                    0.0f32,
+                    0.0f32,
+                    0.0f32,
+                    0.5f32,
+                    1.0f32,
+                    1.5f32,
+                    2.0f32,
+                    2.5f32,
+                    3.0f32,
+                ],
+            ),
+        ],
+    )?
+    let row_grad: List[
+        f32,
+    ] = [
+        0.0f32,
+        0.0f32,
+        0.0f32,
+        0.0f32,
+        0.0f32,
+        0.0f32,
+        1.0f32,
+        0.0f32,
+        4.0f32,
+        1.0f32,
+        6.0f32,
+        0.0f32,
+    ]
+    exact(p, 0, row_grad)?
+    exact(p, 1, [0.0f32, 0.0f32])?
+    exact(p, 2, [1.0f32, 3.0f32, 5.0f32])?
+    exact(p, 3, row_grad)
 }
 
-/// Overlapping slices accumulate into one leaf, while skipped elements stay zero.
 @test
-pub fn overlap_and_step_gradients_accumulate() -> Result[(), String] {
+pub fn derivatives_remain_differentiable() -> Result[(), String] {
     let mut g = new()
-    let x = result.unwrap(input(mut g, [6u64], [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32]))
-    let even = result.unwrap(slice(mut g, x, 0, 0, 6, 2))
-    let evensum = result.unwrap(sum(mut g, even, 0))
-    let grad_even = result.unwrap(backward(mut g, evensum, x))
-    let a = logical(result.unwrap(run(g, grad_even)))
-    let mut h = new()
-    let y = result.unwrap(input(mut h, [4u64], [1.0f32, 2.0f32, 3.0f32, 4.0f32]))
-    let left = result.unwrap(slice(mut h, y, 0, 0, 3, 1))
-    let right = result.unwrap(slice(mut h, y, 0, 1, 4, 1))
-    let sl = result.unwrap(sum(mut h, left, 0))
-    let sr = result.unwrap(sum(mut h, right, 0))
-    let l = result.unwrap(add(mut h, sl, sr))
-    let gy = result.unwrap(backward(mut h, l, y))
-    let b = logical(result.unwrap(run(h, gy)))
-    let want_a: List[f32] = [1.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 0.0f32]
-    let want_b: List[f32] = [1.0f32, 2.0f32, 2.0f32, 1.0f32]
-    for i in 0u64 .. list.len(want_a) {
-        if !close(a[i], want_a[i]) {
-            return Error("stepped gradient")
-        }
-    }
-    for i in 0u64 .. list.len(want_b) {
-        if !close(b[i], want_b[i]) {
-            return Error("overlap gradient")
-        }
-    }
-    Ok(())
+    let x = input(mut g, "x", [])?
+    let xx = binary(mut g, Mul, x, x)?
+    let cube = binary(mut g, Mul, xx, x)?
+    let d = gradients(mut g, cube, [x])?
+    let dd = gradients(mut g, d[0], [x])?
+    let mut p = plan(g, [cube, d[0], dd[0]])?
+    run(mut p, [Feed(name: "x", data: [2.0f32])])?
+    exact(p, 0, [8.0f32])?
+    exact(p, 1, [12.0f32])?
+    exact(p, 2, [12.0f32])?
+    run(mut p, [Feed(name: "x", data: [-0.5f32])])?
+    exact(p, 1, [0.75f32])?
+    exact(p, 2, [-3.0f32])
 }
 
-/// Expansion is a zero-stride view and its backward sums every expanded use.
 @test
-pub fn expanded_view_reduces_gradient() -> Result[(), String] {
+pub fn reductions_preserve_extrema_and_integer_cardinality() -> Result[(), String] {
     let mut g = new()
-    let x = result.unwrap(input(mut g, [1u64, 2u64], [2.0f32, 3.0f32]))
-    let e = result.unwrap(expand(mut g, x, [4u64, 2u64]))
-    let row = result.unwrap(sum(mut g, e, 0))
-    let l = result.unwrap(sum(mut g, row, 0))
-    let dx = result.unwrap(backward(mut g, l, x))
-    let got = logical(result.unwrap(run(g, dx)))
-    if !close(got[0], 4.0f32) || !close(got[1], 4.0f32) {
-        return Error("expanded gradient")
-    }
-    Ok(())
-}
-
-/// Batched matrix multiplication broadcasts a singleton batch and has the usual dot products.
-@test
-pub fn batched_matmul_broadcasts_batch() -> Result[(), String] {
-    let mut g = new()
-    let a = result
-        .unwrap(input(
+    let inf = float.from_bits32(0x7f800000u32)
+    let nan = float.from_bits32(0x7fc00000u32)
+    let x = constant(
         mut g,
-        [2u64, 2u64, 3u64],
+        [4, 3],
+        [-inf, -inf, -inf, 1.0f32, 2.0f32, 2.0f32, 7.0f32, nan, nan, -0.0f32, 0.0f32, -1.0f32],
+    )?
+    let m = reduce(mut g, Max, x, [1], false)?
+    let loss = reduce(mut g, Sum, m, [0], false)?
+    let d = gradients(mut g, loss, [x])?
+    let z = constant(mut g, [2, 0, 3], [])?
+    let empty = reduce(mut g, Sum, z, [1, 2], true)?
+    let one = scalar(mut g, 1.0f32)
+    let many = expand(mut g, one, [16777218])?
+    let mean = reduce(mut g, Mean, many, [0], false)?
+    let mut p = plan(g, [m, d[0], empty, mean])?
+    run(mut p, [])?
+    exact(p, 0, [-inf, 2.0f32, nan, -0.0f32])?
+    exact(
+        p,
+        1,
         [
             1.0f32,
-            2.0f32,
-            3.0f32,
-            4.0f32,
-            5.0f32,
-            6.0f32,
-            7.0f32,
-            8.0f32,
-            9.0f32,
-            10.0f32,
-            11.0f32,
-            12.0f32,
+            0.0f32,
+            0.0f32,
+            0.0f32,
+            1.0f32,
+            0.0f32,
+            0.0f32,
+            1.0f32,
+            0.0f32,
+            1.0f32,
+            0.0f32,
+            0.0f32,
         ],
-    ))
-    let b = result
-        .unwrap(input(mut g, [1u64, 3u64, 2u64], [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32]))
-    let y = result.unwrap(matmul(mut g, a, b))
-    let got = logical(result.unwrap(run(g, y)))
-    let want: List[
-        f32,
-    ] = [22.0f32, 28.0f32, 49.0f32, 64.0f32, 76.0f32, 100.0f32, 103.0f32, 136.0f32]
-    for i in 0u64 .. list.len(want) {
-        if !close(got[i], want[i]) {
-            return Error("batched matmul")
+    )?
+    exact(p, 2, [0.0f32, 0.0f32])?
+    exact(p, 3, [16777216.0f32 / 16777218.0f32])
+}
+
+@test
+pub fn plan_reuses_live_storage_and_carries_state() -> Result[(), String] {
+    let mut g = new()
+    let w = input(mut g, "w", [2])?
+    let delta = input(mut g, "delta", [])?
+    let next = binary(mut g, Add, w, delta)?
+    let dead = input(mut g, "dead", [2, 2])?
+    let _ = binary(mut g, Mul, dead, dead)?
+    let mut p = plan(g, [w, next])?
+    carry(mut p, "w", 1)?
+    run(mut p, [Feed(name: "delta", data: [1.0f32]), Feed(name: "w", data: [2.0f32, 4.0f32])])?
+    exact(p, 1, [3.0f32, 5.0f32])?
+    if let Ok(_) = run(mut p, [Feed(name: "delta", data: [])]) {
+        return Error("accepted bad feed")
+    }
+    exact(p, 0, [2.0f32, 4.0f32])?
+    run(mut p, [Feed(name: "delta", data: [-0.5f32])])?
+    exact(p, 0, [3.0f32, 5.0f32])?
+    exact(p, 1, [2.5f32, 4.5f32])?
+    run(mut p, [])?
+    exact(p, 1, [2.0f32, 4.0f32])
+}
+
+@test
+pub fn views_only_copy_across_stride_breaks() -> Result[(), String] {
+    let mut g = new()
+    let x = input(mut g, "x", [2, 6])?
+    let stepped = slice(mut g, x, 1, 1, 6, 2)?
+    let joined = reshape(mut g, stepped, [6])?
+    let trans = transpose(mut g, stepped, 1, 0)?
+    let split = reshape(mut g, trans, [1, 3, 1, 2])?
+    let copied = reshape(mut g, trans, [6])?
+    let ns = nodes(g)
+    if ns[joined.id].storage.id != x.id
+        || ns[joined.id].shape.offset != 1
+        || ns[joined.id].shape.strides != [2u64]
+        || ns[split.id].storage.id != x.id
+        || ns[copied.id].storage.id != copied.id {
+        return Error("reshape lost aliasing or skipped a required copy")
+    }
+    let Copy(_) = ns[copied.id].op else {
+        return Error("missing copy node")
+    }
+    let mut p = plan(g, [joined, copied])?
+    run(
+        mut p,
+        [
+            Feed(
+                name: "x",
+                data: [
+                    0.0f32,
+                    1.0f32,
+                    2.0f32,
+                    3.0f32,
+                    4.0f32,
+                    5.0f32,
+                    6.0f32,
+                    7.0f32,
+                    8.0f32,
+                    9.0f32,
+                    10.0f32,
+                    11.0f32,
+                ],
+            ),
+        ],
+    )?
+    exact(p, 0, [1.0f32, 3.0f32, 5.0f32, 7.0f32, 9.0f32, 11.0f32])?
+    exact(p, 1, [1.0f32, 7.0f32, 3.0f32, 9.0f32, 5.0f32, 11.0f32])
+}
+
+@test
+pub fn refusals_identify_operation_and_shapes() -> Result[(), String] {
+    let mut g = new()
+    let a = input(mut g, "a", [2, 3])?
+    let b = input(mut g, "b", [4, 2])?
+    let z = input(mut g, "z", [2, 0])?
+    let max = 18446744073709551615u64
+    let cases: List[
+        (String, Result[Value, String]),
+    ] = [
+        ("reshape [2, 3] vs [7]", reshape(mut g, a, [7])),
+        ("expand [2, 3] vs [2, 4]", expand(mut g, a, [2, 4])),
+        ("add [2, 3] vs [4, 2]", binary(mut g, Add, a, b)),
+        ("matmul [2, 3] vs [4, 2]", matmul(mut g, a, b)),
+        ("stack [2, 3] vs [4, 2]", stack(mut g, a, b, 0)),
+        ("concat [2, 3] vs [4, 2]", concat(mut g, a, b, 1)),
+        ("gather [2, 3] vs [2, 1]", gather(mut g, a, 1, [3])),
+        ("scatter [2, 3] vs [2, 4]", scatter(mut g, a, 1, 0, 4, 2, 4)),
+        ("select [2, 3] vs [1, 3]", select(mut g, a, 1, 3)),
+        ("permute [2, 3] vs [1, 1]", permute(mut g, a, [1, 1])),
+        ("slice [2, 3] vs [0, 0, 2, 0]", slice(mut g, a, 0, 0, 2, 0)),
+        ("sum [2, 3] vs [0, 0]", reduce(mut g, Sum, a, [0, 0], false)),
+        ("mean [2, 0] vs [1]", reduce(mut g, Mean, z, [1], true)),
+        ("max [2, 0] vs [1]", reduce(mut g, Max, z, [1], false)),
+        ("constant [2, 3] vs [1]", constant(mut g, [2, 3], [0.0f32])),
+        (
+            "reshape [2, 3] vs [1, 1, 1, 1, 1, 1, 1, 2, 3]",
+            reshape(mut g, a, [1, 1, 1, 1, 1, 1, 1, 2, 3]),
+        ),
+        ("reshape [2, 3] vs [18446744073709551615, 2]", reshape(mut g, a, [max, 2])),
+    ]
+    for (want, got) in cases {
+        let Error(text) = got else {
+            return Error("accepted \(want)")
+        }
+        if std.string.find(text, 0, want) != Some(0) {
+            return Error("expected \(want), received \(text)")
         }
     }
     Ok(())
 }
 
-/// Max uses the first occurrence on a tie.
 @test
-pub fn max_tie_is_first() -> Result[(), String] {
+pub fn strict_order_survives_panel_boundaries() -> Result[(), String] {
     let mut g = new()
-    let x = result.unwrap(input(mut g, [3u64], [4.0f32, 4.0f32, 1.0f32]))
-    let y = result.unwrap(max(mut g, x, 0))
-    let dx = result.unwrap(backward(mut g, y, x))
-    let got = logical(result.unwrap(run(g, dx)))
-    if !close(got[0], 1.0f32) || !close(got[1], 0.0f32) || !close(got[2], 0.0f32) {
-        return Error("max tie")
-    }
-    Ok(())
-}
-
-fn objective(x0: f32, x1: f32) -> f64 {
-    let mut g = new()
-    let x = result.unwrap(input(mut g, [2u64], [x0, x1]))
-    let xx = result.unwrap(mul(mut g, x, x))
-    let shifted = result.unwrap(add_scalar(mut g, xx, 0.25f32))
-    let y = result.unwrap(tanh(mut g, shifted))
-    let loss = result.unwrap(sum(mut g, y, 0))
-    float.widen(get(result.unwrap(run(g, loss)), 0))
-}
-
-/// The derivative agrees with a central difference computed in binary64 from independently
-/// rebuilt forward graphs at a smooth point.
-@test
-pub fn gradient_matches_fp64_central_difference() -> Result[(), String] {
-    let x0 = 0.7f32
-    let x1 = -0.4f32
-    let h: f64 = 1e-3
-    let d0 = (objective(x0 + float.narrow(h), x1) - objective(x0 - float.narrow(h), x1)) / (2.0 * h)
-    let d1 = (objective(x0, x1 + float.narrow(h)) - objective(x0, x1 - float.narrow(h))) / (2.0 * h)
-    let mut g = new()
-    let x = result.unwrap(input(mut g, [2u64], [x0, x1]))
-    let xx = result.unwrap(mul(mut g, x, x))
-    let shifted = result.unwrap(add_scalar(mut g, xx, 0.25f32))
-    let y = result.unwrap(tanh(mut g, shifted))
-    let loss = result.unwrap(sum(mut g, y, 0))
-    let dx = result.unwrap(backward(mut g, loss, x))
-    let got = logical(result.unwrap(run(g, dx)))
-    if float.abs(float.widen(got[0]) - d0) > 3e-3 || float.abs(float.widen(got[1]) - d1) > 3e-3 {
-        return Error("central difference gradient")
-    }
-    Ok(())
+    let mut data = list.filled(1040, 0.0f32)
+    let epsilon = 0.00000011920928955078125f32
+    data[2 * 255] = 16777216.0f32
+    data[2 * 256] = 1.0f32
+    data[2 * 257] = -16777216.0f32
+    data[2 * 258] = 1.0f32
+    data[520 + 2 * 258] = -1.0f32
+    data[520 + 2 * 259] = 1.0f32 + epsilon
+    let x = constant(mut g, [2, 520], take data)?
+    let a = slice(mut g, x, 1, 0, 520, 2)?
+    let mut factors = list.filled(260, 1.0f32)
+    factors[259] = 1.0f32 - epsilon
+    let row = constant(mut g, [1, 260], take factors)?
+    let rows = expand(mut g, row, [17, 260])?
+    let b = transpose(mut g, rows, 0, 1)?
+    let dot = matmul(mut g, a, b)?
+    let sum = reduce(mut g, Sum, a, [1], false)?
+    let mut p = plan(g, [sum, dot])?
+    run(mut p, [])?
+    exact(p, 0, [1.0f32, epsilon])?
+    let mut expected = list.filled(17, 1.0f32)
+    list.fill(mut expected, 17, 0.0f32)
+    exact(p, 1, expected)
 }

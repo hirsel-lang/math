@@ -1,0 +1,230 @@
+pub type Feed {
+    name: String,
+    data: List[f32]
+}
+
+type Source {
+    shape: Shape,
+    slot: u64
+}
+
+type Step {
+    op: Op,
+    args: List[Source],
+    out: Source
+}
+
+type Port {
+    name: String,
+    input: Source,
+    next: Option[u64],
+    bound: bool
+}
+
+type Scratch {
+    numbers: List[f32],
+    winners: List[u64]
+}
+
+pub opaque type Plan {
+    scratch: Scratch,
+    inputs: List[Port],
+    steps: List[Step],
+    outputs: List[Source],
+    buffers: List[List[f32]],
+    ready: bool
+}
+
+fn parents(op: Op) -> List[Value] {
+    match op {
+        Input(_) | Constant(_) => [],
+        Map(_, x)
+            | Reduce(_, x, _, _)
+            | FirstMax(x, _)
+            | Gather(x, _, _)
+            | IndexAdd(x, _, _)
+            | Slice(x, _, _, _, _)
+            | Scatter(x, _, _, _, _)
+            | Permute(x, _)
+            | Reshape(x)
+            | Copy(x)
+            | Expand(x) => [x],
+        Zip(_, x, y) | Concat(x, y, _) | Matmul(x, y) => [x, y],
+    }
+}
+
+fn source(g: Graph, slots: List[u64], x: Value) -> Source {
+    let n = g.nodes[x.id]
+    Source(shape: clone(n.shape), slot: slots[n.storage.id])
+}
+
+pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
+    let mut i = list.len(g.nodes)
+    let mut live = list.filled(i, false)
+    for x in outputs {
+        checked(g, x, "plan")?
+        live[x.id] = true
+    }
+    while i != 0 {
+        i -= 1
+        if live[i] {
+            for x in parents(g.nodes[i].op) {
+                live[x.id] = true
+            }
+        }
+    }
+    let mut numeric = 0u64
+    let mut groups_needed = 0u64
+    let mut p = Plan(
+        scratch: Scratch(numbers: [], winners: []),
+        inputs: [],
+        steps: [],
+        outputs: [],
+        buffers: [],
+        ready: false,
+    )
+    let mut slots = list.filled(list.len(live), 0u64)
+    for j in 0u64 .. list.len(live) {
+        let n = g.nodes[j]
+        if !live[j] || n.storage.id != j {
+            continue
+        }
+        slots[j] = list.len(p.buffers)
+        let out = source(g, slots, n.storage)
+        if let Input(name) = n.op {
+            list.push(
+                mut p.inputs,
+                Port(name: clone(name), input: take out, next: None, bound: false),
+            )
+            list.push(mut p.buffers, [])
+            continue
+        }
+        if let Constant(data) = n.op {
+            list.push(mut p.buffers, clone(data))
+            continue
+        }
+        let mut args: List[Source] = []
+        for x in parents(n.op) {
+            list.push(mut args, source(g, slots, x))
+        }
+        if let Matmul(_, _) = n.op {
+            if n.shape.count != 0 {
+                let b = args[1].shape.dims
+                let packed = math.dense_f32.panel_len(b[list.len(b) - 2], b[list.len(b) - 1])
+                numeric = std.order.max(numeric, packed)
+            }
+        }
+        if let Reduce(Max, _, _, _) = n.op {
+            groups_needed = std.order.max(groups_needed, n.shape.count)
+        }
+        if let FirstMax(_, axes) = n.op {
+            groups_needed = std.order.max(groups_needed, groups(args[0].shape, axes).count)
+        }
+        list.push(mut p.steps, Step(op: clone(n.op), args: take args, out: take out))
+        list.push(mut p.buffers, list.filled(n.shape.count, 0.0f32))
+    }
+    p.scratch.numbers = list.filled(std.order.max(numeric, groups_needed), 0.0f32)
+    p.scratch.winners = list.filled(groups_needed, 0u64)
+    for x in outputs {
+        list.push(mut p.outputs, source(g, slots, x))
+    }
+    Ok(take p)
+}
+
+fn port(p: Plan, name: String) -> Result[u64, String] {
+    for i in 0u64 .. list.len(p.inputs) {
+        if p.inputs[i].name == name {
+            return Ok(i)
+        }
+    }
+    Error("plan: no live input named \(name)")
+}
+
+/// Before the first run, connect a dense computed output to an input for the next run.
+pub fn carry(mut p: Plan, name: String, index: u64) -> Result[(), String] {
+    let i = port(p, name)?
+    if p.ready || index >= list.len(p.outputs) || p.inputs[i].next != None {
+        return Error("carry: late, duplicate or invalid output")
+    }
+    let src = p.outputs[index]
+    let dims = p.inputs[i].input.shape.dims
+    if src.shape.dims != dims {
+        return Error(issue("carry", src.shape.dims, dims, "shape mismatch"))
+    }
+    for q in p.inputs {
+        if q.next == Some(src.slot) {
+            return Error("carry: output already assigned")
+        }
+    }
+    for step in p.steps {
+        if step.out.slot == src.slot
+            && step.out.shape.dims == dims
+            && step.out.shape.strides == src.shape.strides
+            && src.shape.offset == 0 {
+            p.inputs[i].next = Some(src.slot)
+            return Ok(())
+        }
+    }
+    Error("carry: expected a dense computed output")
+}
+
+pub fn run(mut p: Plan, take feeds: List[Feed]) -> Result[(), String] {
+    let mut present = list.filled(list.len(p.inputs), false)
+    let mut ids: List[u64] = []
+    for feed in feeds {
+        let i = port(p, feed.name)?
+        let s = p.inputs[i].input.shape
+        if present[i] || s.count != list.len(feed.data) {
+            return Error(issue(
+                "run",
+                s.dims,
+                [list.len(feed.data)], "duplicate or wrong length for \(feed.name)",
+            ))
+        }
+        present[i] = true
+        list.push(mut ids, i)
+    }
+    for i in 0u64 .. list.len(p.inputs) {
+        if !p.inputs[i].bound && !present[i] {
+            return Error("run: missing input \(p.inputs[i].name)")
+        }
+    }
+    if p.ready {
+        for q in p.inputs {
+            if let Some(slot) = q.next {
+                list.swap(mut p.buffers, q.input.slot, slot)
+            }
+        }
+    }
+    while let Some(take feed) = list.pop(mut feeds) {
+        let i = option.unwrap(list.pop(mut ids))
+        let slot = p.inputs[i].input.slot
+        let Feed(data: take data, ..) = take feed
+        p.buffers[slot] = take data
+        p.inputs[i].bound = true
+    }
+    for step in p.steps {
+        let slot = step.out.slot
+        let mut out = list.set(mut p.buffers, slot, [])
+        execute(step, p.buffers, mut out, mut p.scratch)
+        p.buffers[slot] = take out
+    }
+    p.ready = true
+    Ok(())
+}
+
+pub fn output(p: Plan, index: u64) -> Result[List[f32], String] {
+    if !p.ready || index >= list.len(p.outputs) {
+        return Error("output: run the plan and use a requested output index")
+    }
+    let src = p.outputs[index]
+    let mut out = list.filled(src.shape.count, 0.0f32)
+    copy_to(
+        mut out,
+        0,
+        dense(src.shape.dims, src.shape.count).strides,
+        src.shape,
+        p.buffers[src.slot],
+    )
+    Ok(take out)
+}

@@ -1,0 +1,203 @@
+fn sum_to(mut g: Graph, x: Value, target: Value) -> Result[Value, String] {
+    let a = g.nodes[x.id].shape.dims
+    let b = clone(g.nodes[target.id].shape.dims)
+    if a == b {
+        return Ok(x)
+    }
+    let shift = list.len(a) - list.len(b)
+    let mut axes = indices(shift)
+    for i in 0u64 .. list.len(b) {
+        if b[i] == 1 && a[i + shift] != 1 {
+            list.push(mut axes, i + shift)
+        }
+    }
+    let sum = reduce(mut g, Sum, x, axes, true)?
+    reshape(mut g, sum, b)
+}
+
+fn accumulate(
+    mut g: Graph,
+    mut adj: List[Option[Value]],
+    x: Value,
+    contribution: Value,
+) -> Result[(), String] {
+    let d = sum_to(mut g, contribution, x)?
+    let total = match adj[x.id] {
+        None => d,
+        Some(prev) => binary(mut g, Add, prev, d)?,
+    }
+    adj[x.id] = Some(total)
+    Ok(())
+}
+
+fn swap_matrix(mut g: Graph, x: Value) -> Result[Value, String] {
+    let r = list.len(g.nodes[x.id].shape.dims)
+    transpose(mut g, x, r - 2, r - 1)
+}
+
+fn pullback(
+    mut g: Graph,
+    mut adj: List[Option[Value]],
+    v: Value,
+    op: Op,
+    d: Value,
+) -> Result[(), String] {
+    match op {
+        Input(_) | Constant(_) => Ok(()),
+        Map(kind, x) => {
+            let dx = match kind {
+                Neg => unary(mut g, Neg, d)?,
+                Exp => binary(mut g, Mul, d, v)?,
+                Ln => binary(mut g, Div, d, x)?,
+                Tanh => {
+                    let one = scalar(mut g, 1.0f32)
+                    let square = binary(mut g, Mul, v, v)?
+                    let slope = binary(mut g, Sub, one, square)?
+                    binary(mut g, Mul, d, slope)?
+                },
+            }
+            accumulate(mut g, mut adj, x, dx)
+        },
+        Zip(kind, x, y) => {
+            let dx = match kind {
+                Add | Sub => d,
+                Mul => binary(mut g, Mul, d, y)?,
+                Div => binary(mut g, Div, d, y)?,
+            }
+            let dy = match kind {
+                Add => d,
+                Sub => unary(mut g, Neg, d)?,
+                Mul => binary(mut g, Mul, d, x)?,
+                Div => {
+                    let quotient = binary(mut g, Mul, dx, v)?
+                    unary(mut g, Neg, quotient)?
+                },
+            }
+            accumulate(mut g, mut adj, x, dx)?
+            accumulate(mut g, mut adj, y, dy)
+        },
+        Reduce(kind, x, axes, keep) => {
+            let dims = clone(g.nodes[x.id].shape.dims)
+            let base = if keep {
+                d
+            } else {
+                reshape(mut g, d, reduced(dims, axes, true))?
+            }
+            let full = expand(mut g, base, dims)?
+            let dx = match kind {
+                Sum => full,
+                Mean => {
+                    let size = scalar(mut g, divisor(dims, axes))
+                    binary(mut g, Div, full, size)?
+                },
+                Max => {
+                    let mask = first_max(mut g, x, axes)?
+                    binary(mut g, Mul, full, mask)?
+                },
+            }
+            accumulate(mut g, mut adj, x, dx)
+        },
+        FirstMax(x, _) => {
+            let zero = scalar(mut g, 0.0f32)
+            let dims = clone(g.nodes[x.id].shape.dims)
+            let dx = expand(mut g, zero, dims)?
+            accumulate(mut g, mut adj, x, dx)
+        },
+        Concat(x, y, a) => {
+            let mid = g.nodes[x.id].shape.dims[a]
+            let end = g.nodes[v.id].shape.dims[a]
+            let left = slice(mut g, d, a, 0, mid, 1)?
+            let right = slice(mut g, d, a, mid, end, 1)?
+            accumulate(mut g, mut adj, x, left)?
+            accumulate(mut g, mut adj, y, right)
+        },
+        Gather(x, a, ids) => {
+            let n = g.nodes[x.id].shape.dims[a]
+            let dx = index_add(mut g, d, a, ids, n)?
+            accumulate(mut g, mut adj, x, dx)
+        },
+        IndexAdd(x, a, ids) => {
+            let dx = gather(mut g, d, a, ids)?
+            accumulate(mut g, mut adj, x, dx)
+        },
+        Matmul(x, y) => {
+            let yt = swap_matrix(mut g, y)?
+            let xt = swap_matrix(mut g, x)?
+            let dx = matmul(mut g, d, yt)?
+            let dy = matmul(mut g, xt, d)?
+            accumulate(mut g, mut adj, x, dx)?
+            accumulate(mut g, mut adj, y, dy)
+        },
+        Slice(x, a, lo, hi, step) => {
+            let n = g.nodes[x.id].shape.dims[a]
+            let dx = scatter(mut g, d, a, lo, hi, step, n)?
+            accumulate(mut g, mut adj, x, dx)
+        },
+        Scatter(x, a, lo, hi, step) => {
+            let dx = slice(mut g, d, a, lo, hi, step)?
+            accumulate(mut g, mut adj, x, dx)
+        },
+        Permute(x, order) => {
+            let mut inv = indices(list.len(order))
+            for i in 0u64 .. list.len(order) {
+                inv[order[i]] = i
+            }
+            let dx = permute(mut g, d, inv)?
+            accumulate(mut g, mut adj, x, dx)
+        },
+        Reshape(x) | Copy(x) => {
+            let dims = clone(g.nodes[x.id].shape.dims)
+            let dx = reshape(mut g, d, dims)?
+            accumulate(mut g, mut adj, x, dx)
+        },
+        Expand(x) => accumulate(mut g, mut adj, x, d),
+    }
+}
+
+fn divisor(dims: List[u64], axes: List[u64]) -> f32 {
+    let mut n = 1u64
+    for a in axes {
+        n *= dims[a]
+    }
+    float.from_int(n)
+}
+
+pub fn gradients(mut g: Graph, loss: Value, wrt: List[Value]) -> Result[List[Value], String] {
+    checked(g, loss, "gradients")?
+    if list.len(g.nodes[loss.id].shape.dims) != 0 {
+        return Error(issue("gradients", g.nodes[loss.id].shape.dims, [], "expected scalar loss"))
+    }
+    for x in wrt {
+        checked(g, x, "gradients")?
+    }
+    let mut adj: List[Option[Value]] = list.filled(list.len(g.nodes), None)
+    adj[loss.id] = Some(scalar(mut g, 1.0f32))
+    let mut i = loss.id + 1
+    while i != 0 {
+        i -= 1
+        let Some(d) = adj[i] else {
+            continue
+        }
+        if let Input(_) = g.nodes[i].op {
+            continue
+        }
+        if let Constant(_) = g.nodes[i].op {
+            continue
+        }
+        let op = clone(g.nodes[i].op)
+        pullback(mut g, mut adj, Value(id: i), op, d)?
+    }
+    let mut out: List[Value] = []
+    for x in wrt {
+        let dx = match adj[x.id] {
+            Some(d) => d,
+            None => {
+                let dims = clone(g.nodes[x.id].shape.dims)
+                let zero = scalar(mut g, 0.0f32)
+                expand(mut g, zero, dims)?
+            },
+        }
+        list.push(mut out, dx)
+    }
+    Ok(take out)
+}
