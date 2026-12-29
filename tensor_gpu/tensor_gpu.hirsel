@@ -104,14 +104,25 @@ fn input_node(op: tensor.Op) -> bool {
     false
 }
 
+fn schedule(
+    ctx: gfx.Context,
+    g: tensor.Graph,
+    outputs: List[tensor.Value],
+    fast_products: bool,
+) -> Result[Schedule, String] waits {
+    let caps = gfx.compute_capabilities(ctx) ?=> map_gfx
+    // The Metal encoder dispatches exactly 64 threads per group.
+    build_schedule(g, outputs, fast_products, caps.backend_id != gfx.BACKEND_METAL)
+}
+
 fn allocate(
-    f: Foreign[gfx.Gfx],
+    take context: gfx.Context,
     g: tensor.Graph,
     outputs: List[tensor.Value],
     config: Config,
     s: Schedule,
 ) -> Result[Plan, String] waits {
-    let mut ctx = make_context(f, config.require_gpu)?
+    let mut ctx = take context
     let caps = gfx.compute_capabilities(ctx) ?=> map_gfx
     let nodes = tensor.nodes(g)
     let n = list.len(nodes)
@@ -251,8 +262,9 @@ pub fn plan(
     outputs: List[tensor.Value],
     config: Config,
 ) -> Result[Plan, String] waits {
-    let s = schedule(g, outputs)?
-    allocate(f, g, outputs, config, s)
+    let ctx = make_context(f, config.require_gpu)?
+    let s = schedule(ctx, g, outputs, false)?
+    allocate(take ctx, g, outputs, config, s)
 }
 
 /// Permit multiply-add contraction only in matrix products. All other
@@ -263,8 +275,9 @@ pub fn plan_fast_products(
     outputs: List[tensor.Value],
     config: Config,
 ) -> Result[Plan, String] waits {
-    let s = build_schedule(g, outputs, true)?
-    allocate(f, g, outputs, config, s)
+    let ctx = make_context(f, config.require_gpu)?
+    let s = schedule(ctx, g, outputs, true)?
+    allocate(take ctx, g, outputs, config, s)
 }
 
 fn port(p: Plan, name: String) -> Result[u64, String] {
@@ -612,8 +625,7 @@ pub fn training_plan(
     config: Config,
 ) -> Result[Plan, String] waits {
     let outputs = training_outputs(updates, observations)
-    let s = schedule(g, outputs)?
-    let mut p = allocate(f, g, outputs, config, s)?
+    let mut p = plan(f, g, outputs, config)?
     connect(mut p, updates, list.len(observations))?
     Ok(take p)
 }

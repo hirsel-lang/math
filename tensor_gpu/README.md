@@ -58,8 +58,8 @@ requested output is copied into the readback buffer in the final submission,
 so the usual loss read does not submit a second command stream.
 
 The plan checks complete strided spans, immutable index tables (checked by
-the graph), 32-bit coordinates and device limits. Workgroups use 64 lanes, or eight
-for small outputs with long contractions. Large products stage two panels
+the graph), 32-bit coordinates and device limits. Workgroups use 64 lanes. On Vulkan, small outputs with long contractions
+use eight lanes. The device-independent `lower` uses 64 lanes. Large products stage two panels
 of 128 and 256 words and accumulate 32 independent cells per lane. Panels
 use at most 4096 terms and charge the submission budget for the input and
 output words transferred. Other products and ordered reductions use at

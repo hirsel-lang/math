@@ -33,14 +33,15 @@ fn checked_plan(
     outputs: List[tensor.Value],
     config: Config,
 ) -> Result[Plan, String] waits {
-    let s = schedule(g, outputs)?
+    let ctx = make_context(f, config.require_gpu)?
+    let s = schedule(ctx, g, outputs, false)?
     for module in s.modules {
         assert(string.contains(module.metal, "kernel void"))
         let mut line = "spirv \(module.entry) "
         string.push_base64(mut line, shader.bytes_le(module))
         report(out, line)
     }
-    allocate(f, g, outputs, config, s)
+    allocate(take ctx, g, outputs, config, s)
 }
 
 // Both inputs are transposed. The right operand broadcasts over batches.

@@ -162,13 +162,14 @@ fn kernel(
     inline_nodes: List[bool],
     size: u64,
     begin: u64,
+    lanes: u64,
     mut reads: List[u64],
     mut p: P,
 ) -> Result[(String, u64, u64), String] {
     let nodes = tensor.nodes(g)
     let node = nodes[i]
     if let tensor.Matmul(x, y) = node.op {
-        let (groups, work) = product(g, x, y, node.shape, begin, mut reads, mut p)
+        let (groups, work) = product(g, x, y, node.shape, begin, lanes, mut reads, mut p)
         return Ok(("matmul", groups, work))
     }
     if let tensor.Reduce(op, x, axes, _) = node.op {
@@ -192,14 +193,11 @@ fn kernel(
     Ok((take kind, (node.shape.count + 63) / 64, 64 * (work + size)))
 }
 
-fn schedule(g: tensor.Graph, outputs: List[tensor.Value]) -> Result[Schedule, String] {
-    build_schedule(g, outputs, false)
-}
-
 fn build_schedule(
     g: tensor.Graph,
     outputs: List[tensor.Value],
     fast_products: bool,
+    small_groups: bool,
 ) -> Result[Schedule, String] {
     let nodes = tensor.nodes(g)
     let n = list.len(nodes)
@@ -275,7 +273,15 @@ fn build_schedule(
         }
         let (lanes, contract) = if let tensor.Matmul(x, _) = node.op {
             let dims = tensor.nodes(g)[x.id].shape.dims
-            (product_lanes(dims[list.len(dims) - 1], node.shape), fast_products)
+            let narrow = small_groups && dims[list.len(dims) - 1] >= 512 && node.shape.count < 1024
+            (
+                if narrow {
+                    8u64
+                } else {
+                    64u64
+                },
+                fast_products,
+            )
         } else {
             (64u64, false)
         }
@@ -291,7 +297,7 @@ fn build_schedule(
                 kind,
                 groups,
                 work,
-            ) = kernel(g, i, fused, sizes[i], pass * MAX_LOOP, mut reads, mut p)?
+            ) = kernel(g, i, fused, sizes[i], pass * MAX_LOOP, lanes, mut reads, mut p)?
             fused[i] = false
             if list.len(reads) > 30 || groups > MAX_WORDS {
                 return Error("tensor_gpu: dispatch layout")
@@ -335,7 +341,8 @@ fn build_schedule(
     Ok(Schedule(spans: take spans, commands: take commands, modules: take modules))
 }
 
+/// Device-independent schedule using the portable workgroup width.
 pub fn lower(g: tensor.Graph, outputs: List[tensor.Value]) -> Result[List[Dispatch], String] {
-    let s = schedule(g, outputs)?
+    let s = build_schedule(g, outputs, false, false)?
     Ok(clone(s.commands))
 }
