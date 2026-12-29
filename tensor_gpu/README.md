@@ -58,14 +58,17 @@ requested output is copied into the readback buffer in the final submission,
 so the usual loss read does not submit a second command stream.
 
 The plan checks complete strided spans, immutable index tables (checked by
-the graph), 32-bit coordinates and device limits. Workgroups use 64 lanes. On Vulkan, small outputs with long contractions
-use eight lanes. The device-independent `lower` uses 64 lanes. Large products stage two panels
-of 128 and 256 words and accumulate 32 independent cells per lane. Panels
-use at most 4096 terms and charge the submission budget for the input and
-output words transferred. Other products and ordered reductions use at
-most 65536 sequential terms per dispatch. Matrix contractions and sums along a single non-broadcast axis
-can continue in a second dispatch up to 131072 terms. The second pass
-resumes from the first accumulator in the original order. Empty outputs
+the graph), 32-bit coordinates and device limits. Workgroups use
+64 lanes. On Vulkan, small outputs with long contractions use eight, and the
+device-independent `lower` always uses 64. Matrix products stage a panel of
+each operand in shared memory, at most 256 rows or columns by 16 terms, and
+each lane accumulates 1 to 32 independent cells, more for larger outputs. A
+panel pass covers at most 8192 terms, and one group transfers at most about a
+million words. Products with few outputs or a single output row and at least
+512 terms skip the panels. They and ordered reductions use at most 65536
+sequential terms per dispatch. Matrix contractions and sums along a single
+non-broadcast axis can continue in later dispatches up to 131072 terms. A
+later pass resumes from the stored accumulator in the original order. Empty outputs
 skip dispatch. Fold visits patch positions for one channel and image.
 Large layouts or longer loops are refused. Submission sizes adapt to completed
 wall times. There is no universal driver reset deadline. A zero timeout selects

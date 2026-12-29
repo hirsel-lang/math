@@ -6,9 +6,80 @@ fn advance(counter: shader.Local, current: V, step: u64, limit: V, mut p: P) {
     shader.end(mut p)
 }
 
-// A workgroup covers 32 rows by 64 columns. Its 4 by 16 lanes each keep
-// eight rows by four adjacent columns in registers. The cooperative loads
-// cover one 32 by 4 and one 4 by 64 panel. Only stores and loads need masks.
+// A workgroup has down by across lanes, always 64. Each lane keeps rows by cols
+// independent sums in registers: interleaved rows and adjacent columns.
+type Panel {
+    down: u64,
+    across: u64,
+    rows: u64,
+    cols: u64,
+    height: u64,
+    width: u64,
+    block: u64
+}
+
+const PANEL_LANES: u64 = 2048
+
+const PANEL_BLOCK: u64 = 16
+
+fn cover(n: u64, limit: u64) -> u64 {
+    let mut width = 1u64
+    while width < n && width < limit {
+        width *= 2
+    }
+    width
+}
+
+// Up to 32 sums per lane save loads, but a small output needs its sums spread
+// over enough lanes to fill the device. Panels are near square until a side of
+// the output is shorter, and then extend along the other side.
+fn panel_shape(out: tensor.Shape) -> Panel {
+    let r = list.len(out.dims)
+    let tall = cover(out.dims[r - 2], 256)
+    let wide = cover(out.dims[r - 1], 256)
+    let mut cells = 64u64
+    let mut width = 8u64
+    while cells < 2048 && out.count >= PANEL_LANES * (cells / 32) {
+        cells *= 2
+        if width * width < cells {
+            width *= 2
+        }
+    }
+    width = std.order.min(width, wide)
+    let mut height = std.order.min(cells / width, tall)
+    width = std.order.min(cells / height, wide)
+    // Idle lanes cover the rest of an output smaller than one workgroup.
+    height = std.order.max(height, 64 / width)
+    let sums = height * width / 64
+    let cols = std.order.min(std.order.min(sums, 4u64), width)
+    let across = width / cols
+    Panel(
+        down: 64 / across,
+        across: across,
+        rows: sums / cols,
+        cols: cols,
+        height: height,
+        width: width,
+        block: std.order.max(4u64, std.order.min(PANEL_BLOCK, 64 / std.order.min(height, width))),
+    )
+}
+
+// Few long sums do not pay for a panel's barriers, and one output row has no
+// right operand to share between lanes.
+fn direct_product(k: u64, out: tensor.Shape) -> bool {
+    k == 0 || k >= 512 && (out.count < 1024 || out.dims[list.len(out.dims) - 2] == 1)
+}
+
+// Terms per dispatch. One panel group transfers at most about a million words,
+// the submission budget a plan starts with.
+fn product_terms(k: u64, out: tensor.Shape) -> u64 {
+    if direct_product(k, out) {
+        return MAX_LOOP
+    }
+    let v = panel_shape(out)
+    std.order.min(8192u64, 1048576 / (v.height + v.width) / v.block * v.block)
+}
+
 fn panel_word(
     tile: shader.Tile,
     at: V,
@@ -30,118 +101,210 @@ fn panel_word(
     }
 }
 
+// One workgroup's operands, staged words and sums. Limits are zero when every
+// panel is full, and otherwise mask cells past the last row or column.
+type Block {
+    panel: Panel,
+    a: tensor.Shape,
+    b: tensor.Shape,
+    left: V,
+    right: V,
+    staged_left: shader.Tile,
+    staged_right: shader.Tile,
+    sums: List[shader.Local],
+    corner: List[V],
+    lane: V,
+    row_limit: u64,
+    col_limit: u64
+}
+
 fn panel_product(
     a: tensor.Shape,
     b: tensor.Shape,
     out: tensor.Shape,
     left: V,
     right: V,
-    k: u64,
+    begin: u64,
+    limit: u64,
     mut p: P,
 ) -> (u64, u64) {
     let r = list.len(out.dims)
     let m = out.dims[r - 2]
     let n = out.dims[r - 1]
+    let v = panel_shape(out)
+    let height = v.height
+    let width = v.width
     let mut tiles = clone(out.dims)
-    tiles[r - 2] = (m + 31) / 32
-    tiles[r - 1] = (n + 63) / 64
-    let mut c = coordinates(tiles, group(mut p), mut p)
-    let row = mul(c[r - 2], u(32, mut p), mut p)
-    let col = mul(c[r - 1], u(64, mut p), mut p)
-    let lane = shader.input(LocalIndex, shader.U, mut p)
-    let i = divv(lane, u(16, mut p), mut p)
-    let j = mul(rem(lane, u(16, mut p), mut p), u(4, mut p), mut p)
-    let row_limit = if m % 32 == 0 {
-        0u64
-    } else {
-        m
-    }
-    let col_limit = if n % 64 == 0 {
-        0u64
-    } else {
-        n
-    }
-    let ta = shader.shared_array(shader.F, 128, mut p)
-    let tb = shader.shared_array(shader.F, 256, mut p)
+    tiles[r - 2] = (m + height - 1) / height
+    tiles[r - 1] = (n + width - 1) / width
+    let mut corner = coordinates(tiles, group(mut p), mut p)
+    corner[r - 2] = mul(corner[r - 2], u(height, mut p), mut p)
+    corner[r - 1] = mul(corner[r - 1], u(width, mut p), mut p)
+    let staged_left = shader.shared_array(shader.F, int.narrow(v.block * height), mut p)
+    let staged_right = shader.shared_array(shader.F, int.narrow(v.block * width), mut p)
     let mut sums: List[shader.Local] = []
-    for _ in 0u64 .. 32 {
+    for _ in 0u64 .. v.rows * v.cols {
         list.push(mut sums, shader.local(zero(mut p), mut p))
     }
-    let end = u(k, mut p)
-    let start = shader.local(u(0, mut p), mut p)
-    shader.begin_loop(mut p)
-    let t = shader.get(start, mut p)
-    for h in 0u64 .. 2 {
-        let at = add(lane, u(h * 64, mut p), mut p)
-        c[r - 2] = add(row, divv(at, u(4, mut p), mut p), mut p)
-        c[r - 1] = add(t, rem(at, u(4, mut p), mut p), mut p)
-        panel_word(ta, at, left, a, c, r - 2, row_limit, mut p)
+    let q = Block(
+        panel: v,
+        a: clone(a),
+        b: clone(b),
+        left,
+        right,
+        staged_left,
+        staged_right,
+        sums: take sums,
+        corner: take corner,
+        lane: shader.input(LocalIndex, shader.U, mut p),
+        row_limit: if m % height == 0 {
+            0u64
+        } else {
+            m
+        },
+        col_limit: if n % width == 0 {
+            0u64
+        } else {
+            n
+        },
+    )
+    if begin != 0 {
+        panel_cells(q, out, true, mut p)
     }
-    for h in 0u64 .. 4 {
-        let at = add(lane, u(h * 64, mut p), mut p)
-        c[r - 2] = add(t, u(h, mut p), mut p)
-        c[r - 1] = add(col, lane, mut p)
-        panel_word(tb, at, right, b, c, r - 1, col_limit, mut p)
+    let mut whole = begin + (limit - begin) / v.block * v.block
+    if whole != begin {
+        let start = shader.local(u(begin, mut p), mut p)
+        shader.begin_loop(mut p)
+        let t = shader.get(start, mut p)
+        panel_terms(q, t, v.block, mut p)
+        advance(start, t, v.block, u(whole, mut p), mut p)
     }
-    shader.group_barrier(mut p)
-    let mut av: List[V] = []
-    let mut bv: List[V] = []
-    for h in 0u64 .. 4 {
-        for y in 0u64 .. 8 {
-            let at = add(mul(i, u(4, mut p), mut p), u(16 * y + h, mut p), mut p)
-            list.push(mut av, shader.shared_load_at(ta, at, mut p))
+    let mut count = v.block
+    while whole != limit {
+        count /= 2
+        if limit - whole >= count {
+            panel_terms(q, u(whole, mut p), count, mut p)
+            whole += count
         }
-        for x in 0u64 .. 4 {
-            let at = add(j, u(h * 64 + x, mut p), mut p)
-            list.push(mut bv, shader.shared_load_at(tb, at, mut p))
-        }
     }
-    for h in 0u64 .. 4 {
-        for y in 0u64 .. 8 {
-            for x in 0u64 .. 4 {
-                let acc = sums[y * 4 + x]
-                let term = mul(av[h * 8 + y], bv[h * 4 + x], mut p)
-                shader.set(acc, add(shader.get(acc, mut p), term, mut p), mut p)
-            }
-        }
-    }
-    shader.group_barrier(mut p)
-    advance(start, t, 4, end, mut p)
+    panel_cells(q, out, false, mut p)
+    // Charge the global words transferred. product_terms bounds the terms.
+    (
+        out.count / m / n * tiles[r - 2] * tiles[r - 1],
+        (height + width) * (limit - begin) + height * width,
+    )
+}
+
+// Resume every sum from an earlier pass, or store it.
+fn panel_cells(q: Block, out: tensor.Shape, resume: bool, mut p: P) {
+    let v = q.panel
+    let r = list.len(q.corner)
     let dest = shader.push(1, mut p)
-    for y in 0u64 .. 8 {
-        c[r - 2] = add(row, add(i, u(y * 4, mut p), mut p), mut p)
-        for x in 0u64 .. 4 {
-            c[r - 1] = add(col, add(j, u(x, mut p), mut p), mut p)
-            if row_limit != 0 || col_limit != 0 {
-                shader.begin_if(
-                    both(lt(c[r - 2], u(m, mut p), mut p), lt(c[r - 1], u(n, mut p), mut p), mut p),
-                    mut p,
-                )
+    let i = divv(q.lane, u(v.across, mut p), mut p)
+    let j = mul(rem(q.lane, u(v.across, mut p), mut p), u(v.cols, mut p), mut p)
+    let mut c = clone(q.corner)
+    for y in 0u64 .. v.rows {
+        c[r - 2] = add(q.corner[r - 2], add(i, u(y * v.down, mut p), mut p), mut p)
+        for x in 0u64 .. v.cols {
+            c[r - 1] = add(q.corner[r - 1], add(j, u(x, mut p), mut p), mut p)
+            let sum = q.sums[y * v.cols + x]
+            let masked = q.row_limit != 0 || q.col_limit != 0
+            if masked {
+                let in_row = lt(c[r - 2], u(out.dims[r - 2], mut p), mut p)
+                let in_col = lt(c[r - 1], u(out.dims[r - 1], mut p), mut p)
+                shader.begin_if(both(in_row, in_col, mut p), mut p)
             }
-            shader.store(
-                dest,
-                address(out, c, mut p),
-                bits(shader.get(sums[y * 4 + x], mut p), mut p),
-                mut p,
-            )
-            if row_limit != 0 || col_limit != 0 {
+            let at = address(out, c, mut p)
+            if resume {
+                shader.set(sum, real(shader.load(dest, at, mut p), mut p), mut p)
+            } else {
+                shader.store(dest, at, bits(shader.get(sum, mut p), mut p), mut p)
+            }
+            if masked {
                 shader.end(mut p)
             }
         }
     }
-    // Charge global words transferred. Each input word supports at most
-    // 64 products and the panel path caps the contraction at 4096 terms.
-    (out.count / m / n * tiles[r - 2] * tiles[r - 1], 96 * k + 2048)
 }
 
-// Narrow and long products need no shared storage or workgroup barriers.
+// Stage count terms of one operand. Left words are row-major, right words
+// term-major. Lanes past the last word stay idle.
+fn panel_stage(q: Block, t: V, count: u64, right: bool, mut p: P) {
+    let r = list.len(q.corner)
+    let mut c = clone(q.corner)
+    let side = if right {
+        q.panel.width
+    } else {
+        q.panel.height
+    }
+    let words = count * side
+    for h in 0u64 .. (words + 63) / 64 {
+        let at = add(q.lane, u(h * 64, mut p), mut p)
+        let partial = words < 64 * (h + 1)
+        if partial {
+            shader.begin_if(lt(at, u(words, mut p), mut p), mut p)
+        }
+        if right {
+            // Whole slices of a wide panel have a constant term.
+            let slices = side / 64
+            let (step, col) = if slices != 0 {
+                (u(h / slices, mut p), add(q.lane, u(h % slices * 64, mut p), mut p))
+            } else {
+                (divv(at, u(side, mut p), mut p), rem(at, u(side, mut p), mut p))
+            }
+            c[r - 2] = add(t, step, mut p)
+            c[r - 1] = add(q.corner[r - 1], col, mut p)
+            panel_word(q.staged_right, at, q.right, q.b, c, r - 1, q.col_limit, mut p)
+        } else {
+            c[r - 2] = add(q.corner[r - 2], divv(at, u(count, mut p), mut p), mut p)
+            c[r - 1] = add(t, rem(at, u(count, mut p), mut p), mut p)
+            panel_word(q.staged_left, at, q.left, q.a, c, r - 2, q.row_limit, mut p)
+        }
+        if partial {
+            shader.end(mut p)
+        }
+    }
+}
+
+fn panel_terms(q: Block, t: V, count: u64, mut p: P) {
+    let v = q.panel
+    panel_stage(q, t, count, false, mut p)
+    panel_stage(q, t, count, true, mut p)
+    shader.group_barrier(mut p)
+    let i = divv(q.lane, u(v.across, mut p), mut p)
+    let j = mul(rem(q.lane, u(v.across, mut p), mut p), u(v.cols, mut p), mut p)
+    let mut av: List[V] = []
+    let mut bv: List[V] = []
+    for h in 0u64 .. count {
+        for y in 0u64 .. v.rows {
+            let at = add(mul(i, u(count, mut p), mut p), u(y * v.down * count + h, mut p), mut p)
+            list.push(mut av, shader.shared_load_at(q.staged_left, at, mut p))
+        }
+        for x in 0u64 .. v.cols {
+            let at = add(j, u(h * v.width + x, mut p), mut p)
+            list.push(mut bv, shader.shared_load_at(q.staged_right, at, mut p))
+        }
+    }
+    for h in 0u64 .. count {
+        for y in 0u64 .. v.rows {
+            for x in 0u64 .. v.cols {
+                let sum = q.sums[y * v.cols + x]
+                let term = mul(av[h * v.rows + y], bv[h * v.cols + x], mut p)
+                shader.set(sum, add(shader.get(sum, mut p), term, mut p), mut p)
+            }
+        }
+    }
+    shader.group_barrier(mut p)
+}
+
+// Direct products need no shared storage or workgroup barriers.
 // Flatten independent outputs, including leading broadcast dimensions.
 fn product(
     g: tensor.Graph,
     x: tensor.Value,
     y: tensor.Value,
     out: tensor.Shape,
-    begin: u64,
+    pass: u64,
     lanes: u64,
     mut reads: List[u64],
     mut p: P,
@@ -150,14 +313,15 @@ fn product(
     let b = tensor.nodes(g)[y.id].shape
     let r = list.len(out.dims)
     let k = a.dims[list.len(a.dims) - 1]
-    if k != 0 && k <= 4096 && k % 4 == 0 && out.dims[r - 2] >= 32 && out.dims[r - 1] >= 64 {
+    let begin = pass * product_terms(k, out)
+    let limit = std.order.min(k, begin + product_terms(k, out))
+    if !direct_product(k, out) {
         let left = source(g, x, mut reads, mut p)
         let right = source(g, y, mut reads, mut p)
-        return panel_product(a, b, out, left, right, k, mut p)
+        return panel_product(a, b, out, left, right, begin, limit, mut p)
     }
     let dest = shader.push(1, mut p)
     let id = add(grid(mut p), mul(shader.push(0, mut p), u(lanes, mut p), mut p), mut p)
-    let limit = std.order.min(k, begin + MAX_LOOP)
     shader.begin_if(lt(id, u(out.count, mut p), mut p), mut p)
     let initial = if begin == 0 {
         zero(mut p)

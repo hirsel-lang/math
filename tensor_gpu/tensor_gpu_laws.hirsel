@@ -104,10 +104,18 @@ pub fn tiles_tail_and_carry(
     out: Stdout,
 ) -> Result[(), String] waits {
     let cfg = mode(f, device, out)?
-    product_words(f, clock, out, cfg, 35, 67, 20)?
+    // Masked and full panels, square, tall and wide, with odd tails. One panel
+    // resumes after 8192 terms. The last two are direct.
+    product_words(f, clock, out, cfg, 35, 67, 23)?
+    product_words(f, clock, out, cfg, 200, 170, 23)?
     product_words(f, clock, out, cfg, 32, 64, 32)?
     product_words(f, clock, out, cfg, 3, 5, 7)?
+    product_words(f, clock, out, cfg, 70, 9, 6)?
+    product_words(f, clock, out, cfg, 9, 130, 5)?
+    product_words(f, clock, out, cfg, 1, 260, 3)?
+    product_words(f, clock, out, cfg, 9, 63, 8195)?
     product_words(f, clock, out, cfg, 2, 3, 512)?
+    product_words(f, clock, out, cfg, 1, 600, 512)?
     let mut g = tensor.new()
     let x = tensor.input(mut g, "x", [1, 65])?
     let inc = tensor.scalar(mut g, 1.0f32)

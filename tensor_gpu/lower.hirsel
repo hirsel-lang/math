@@ -131,16 +131,15 @@ fn element(op: tensor.Op) -> bool {
     false
 }
 
-fn passes(g: tensor.Graph, op: tensor.Op) -> Result[u64, String] {
+fn passes(g: tensor.Graph, op: tensor.Op, out: tensor.Shape) -> Result[u64, String] {
     if let tensor.Matmul(x, _) = op {
         let dims = tensor.nodes(g)[x.id].shape.dims
         let k = dims[list.len(dims) - 1]
         if k > 2 * MAX_LOOP {
             return Error("tensor_gpu: contraction too long")
         }
-        if k > MAX_LOOP {
-            return Ok(2)
-        }
+        let span = product_terms(k, out)
+        return Ok(std.order.max(1u64, (k + span - 1) / span))
     }
     if let tensor.Reduce(kind, x, axes, _) = op {
         let s = tensor.nodes(g)[x.id].shape
@@ -161,7 +160,7 @@ fn kernel(
     i: u64,
     inline_nodes: List[bool],
     size: u64,
-    begin: u64,
+    pass: u64,
     lanes: u64,
     mut reads: List[u64],
     mut p: P,
@@ -169,11 +168,14 @@ fn kernel(
     let nodes = tensor.nodes(g)
     let node = nodes[i]
     if let tensor.Matmul(x, y) = node.op {
-        let (groups, work) = product(g, x, y, node.shape, begin, lanes, mut reads, mut p)
+        let (groups, work) = product(g, x, y, node.shape, pass, lanes, mut reads, mut p)
         return Ok(("matmul", groups, work))
     }
     if let tensor.Reduce(op, x, axes, _) = node.op {
-        let (groups, work) = reduction(g, x, axes, op, false, node.shape, begin, mut reads, mut p)
+        let (
+            groups,
+            work,
+        ) = reduction(g, x, axes, op, false, node.shape, pass * MAX_LOOP, mut reads, mut p)
         return Ok(("reduce", groups, work))
     }
     if let tensor.FirstMax(x, axes) = node.op {
@@ -285,7 +287,7 @@ fn build_schedule(
         } else {
             (64u64, false)
         }
-        for pass in 0u64 .. passes(g, node.op)? {
+        for pass in 0u64 .. passes(g, node.op, node.shape)? {
             let mut p = shader.program(
                 "tensor_\(i)_\(pass)",
                 shader.Compute(x: int.narrow(lanes), y: 1, z: 1),
@@ -293,11 +295,7 @@ fn build_schedule(
             )
             let mut reads: List[u64] = []
             fused[i] = element(node.op)
-            let (
-                kind,
-                groups,
-                work,
-            ) = kernel(g, i, fused, sizes[i], pass * MAX_LOOP, lanes, mut reads, mut p)?
+            let (kind, groups, work) = kernel(g, i, fused, sizes[i], pass, lanes, mut reads, mut p)?
             fused[i] = false
             if list.len(reads) > 30 || groups > MAX_WORDS {
                 return Error("tensor_gpu: dispatch layout")
