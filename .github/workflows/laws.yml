@@ -190,11 +190,16 @@ jobs:
           package.write_text(text)
           PY
           hirsel lock .
-          hirsel test tensor_gpu --frozen --grant Stdout --grant Clock --grant Fs \
+          laws=hirsel.ai/tensor_gpu@1/tensor_gpu
+          hirsel test --member tensor_gpu --frozen --exact "$laws/word_spans_and_loop_limits"
+          hirsel test --member tensor_gpu --frozen --grant Stdout --grant Clock --grant Fs \
             --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --fixture device=examples/tensor_train \
-            --test-outputs .hirsel/modules --test-timeout 300 -j 2 | tee "$RUNNER_TEMP/laws"
-          grep -h '^GPU adapter=.' .hirsel/modules/hirsel.ai/tensor_gpu@1/tensor_gpu/*.stdout
-          test "$(grep -c '^pass executed hirsel.ai/tensor_gpu@1/' "$RUNNER_TEMP/laws")" -ge 7
+            --exact "$laws/digit_optimizer" --exact "$laws/exact_views_and_winners" \
+            --exact "$laws/momentum_and_split_batches" --exact "$laws/padded_pool_and_deadline" \
+            --exact "$laws/random_forward_and_reverse" --exact "$laws/tiles_tail_and_carry" \
+            --test-outputs .hirsel/modules --test-timeout 300 -j 2 2>&1 | tee "$RUNNER_TEMP/laws"
+          grep -h '^GPU adapter=.' .hirsel/modules/"$laws"/*.stdout
+          test "$(grep -c '^pass executed hirsel.ai/tensor_gpu@1/' "$RUNNER_TEMP/laws")" -ge 6
 
   consumer:
     runs-on: ubuntu-24.04

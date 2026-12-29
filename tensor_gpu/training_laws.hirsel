@@ -96,6 +96,8 @@ pub fn digit_optimizer(
     let requested = training_outputs(m.updates, [m.loss])
     let mut p = checked_plan(f, out, m.graph, requested, cfg)?
     connect(mut p, m.updates, 1)?
+    let caps = gfx.compute_capabilities(p.ctx) ?=> map_gfx
+    let time_dispatches = caps.timestamp_valid_bits != 0 && caps.backend_id == gfx.BACKEND_VULKAN
     for i in 0u64 .. list.len(m.names) {
         tensor.supply(mut cpu, m.names[i], m.initial[i])?
         feed(mut p, m.names[i], m.initial[i])?
@@ -121,7 +123,7 @@ pub fn digit_optimizer(
                 let _ = tensor.observation(cpu, 0)?
                 cpu_ns = host.mono_ns(clock) - begin
             }
-            profile(mut p, step >= 10 && step < 20)
+            profile(mut p, time_dispatches && step >= 10 && step < 20)
             let before_submissions = submissions(p)
             let begin = host.mono_ns(clock)
             feed(mut p, "images", x)?
@@ -139,7 +141,7 @@ pub fn digit_optimizer(
                     out, "wall step=\(step) cpu_ns=\(cpu_ns) device_ns=\(wall) submissions=\(run_submissions)",
                 )
             }
-            if step >= 10 && step < 20 {
+            if time_dispatches && step >= 10 && step < 20 {
                 let elapsed = option.unwrap(compute_ns(p))
                 report(out, "compute step=\(step) ns=\(elapsed)")
                 for sample in samples(p) {
