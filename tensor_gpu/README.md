@@ -102,16 +102,19 @@ and all parameters to the CPU, and steps 11–20 collect device timestamps where
 
 ## Reference measurements
 
-These device medians were measured on an Intel UHD 770 with 11 interleaved
-rounds. Values are microseconds per operation. `m8` is this revision, `d05`
-and `ed39` are the two preceding Hirsel builds, `ggml` is ggml Vulkan, and
-`Burn` is Burn Vulkan.
+These device medians were measured on 2026-12-29 on an Intel UHD 770 with Mesa
+26.2.4 across 11 interleaved rounds. Values are microseconds per operation.
+`tensor_gpu` is this revision, `ggml` is ggml Vulkan, and `Burn` is Burn Vulkan.
 
-| row | d05 | ed39 | m8 | ggml | Burn |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| train 128, batch 1 | 1355.885 | 1600.937 | 1640.937 | 4183.780 | 2560.677 |
-| train 128, batch 32 | 798.045 | 963.449 | 1193.480 | 3142.110 | 1469.479 |
-| matmul 128 | 56.562 | 49.896 | 50.417 | 69.218 | 225.677 |
-| chain 128 | 14.010 | 7.604 | 7.552 | 65.936 | 8.333 |
-| first-axis sum 128 | 29.115 | 29.115 | 29.115 | 48.385 | 22.916 |
-| last-axis sum 128 | 32.083 | 23.021 | 12.917 | 29.062 | 15.885 |
+| row | tensor_gpu | ggml | Burn |
+| --- | ---: | ---: | ---: |
+| train 128, batch 1 | 1573.073 | 4043.930 | 3120.000 |
+| train 128, batch 32 | 781.938 | 2219.975 | 1412.657 |
+| train 512, batch 32 | 2383.916 | 8136.435 | 5434.427 |
+| train 2048, batch 32 | 9363.742 | 37018.700 | 18975.728 |
+| matmul 128 | 78.177 | 83.645 | 254.844 |
+| matmul 256 | 336.250 | 278.072 | 600.000 |
+| matmul 512 | 1291.224 | 1136.145 | 2286.302 |
+| chain 128 | 7.552 | 65.519 | 8.281 |
+| first-axis sum 128 | 29.115 | 48.437 | 20.209 |
+| last-axis sum 128 | 12.917 | 29.062 | 15.782 |

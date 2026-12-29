@@ -96,6 +96,39 @@ fn product_words(
     Ok(())
 }
 
+// Contiguous aligned inputs exercise four-word staging and output stores.
+fn contiguous_product_words(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    out: Stdout,
+    cfg: Config,
+    m: u64,
+    n: u64,
+    k: u64,
+) -> Result[(), String] waits {
+    let mut g = tensor.new()
+    let mut rng = std.rand.new(91, 29)
+    let a = tensor.uniform(mut rng, [m, k], -1.0f32, 1.0f32)?
+    let b = tensor.uniform(mut rng, [k, n], -1.0f32, 1.0f32)?
+    let x = tensor.constant(mut g, [m, k], take a)?
+    let y = tensor.constant(mut g, [k, n], take b)?
+    let z = tensor.matmul(mut g, x, y)?
+    let mut cpu = tensor.plan(g, [z])?
+    tensor.run(mut cpu)?
+    let expected = tensor.output(cpu, 0)?
+    let mut strict = checked_plan(f, out, g, [z], cfg)?
+    run(mut strict, clock)?
+    let actual = output(mut strict, clock, 0)?
+    for index in 0u64 .. m * n {
+        if float.to_bits32(actual[index]) != float.to_bits32(expected[index]) {
+            return Error(
+                "contiguous strict product [\(m),\(k),\(n)] word \(index): \(actual[index]) vs \(expected[index])",
+            )
+        }
+    }
+    Ok(())
+}
+
 @test
 pub fn tiles_tail_and_carry(
     f: Foreign[gfx.Gfx],
@@ -116,6 +149,9 @@ pub fn tiles_tail_and_carry(
     product_words(f, clock, out, cfg, 9, 63, 8195)?
     product_words(f, clock, out, cfg, 2, 3, 512)?
     product_words(f, clock, out, cfg, 1, 600, 512)?
+    contiguous_product_words(f, clock, out, cfg, 260, 256, 12)?
+    contiguous_product_words(f, clock, out, cfg, 2048, 32, 12)?
+    contiguous_product_words(f, clock, out, cfg, 128, 64, 8196)?
     let mut g = tensor.new()
     let x = tensor.input(mut g, "x", [1, 65])?
     let inc = tensor.scalar(mut g, 1.0f32)
@@ -183,8 +219,24 @@ pub fn tiles_tail_and_carry(
     let broadcasted = tensor.binary(mut h, tensor.Add, broadcast, one)?
     let tail_source = tensor.input(mut h, "tail", [67])?
     let tail = tensor.binary(mut h, tensor.Mul, tail_source, one)?
+    let big_tail_source = tensor.input(mut h, "big_tail", [1027])?
+    let big_sq = tensor.binary(mut h, tensor.Mul, big_tail_source, big_tail_source)?
+    let big_tail = tensor.binary(mut h, tensor.Add, big_sq, big_tail_source)?
+    let direct_long = tensor.input(mut h, "direct_long", [17, 520])?
+    let direct_long_sum = tensor.reduce(mut h, tensor.Sum, direct_long, [1], false)?
+    let tiled_long = tensor.input(mut h, "tiled_long", [260, 520])?
+    let tiled_long_sum = tensor.reduce(mut h, tensor.Sum, tiled_long, [1], false)?
     let mut outputs: List[tensor.Value] = []
-    for value in [row_sum, aligned, unaligned, broadcasted, tail] {
+    for value in [
+        row_sum,
+        aligned,
+        unaligned,
+        broadcasted,
+        tail,
+        big_tail,
+        direct_long_sum,
+        tiled_long_sum,
+    ] {
         list.push(mut outputs, value)
     }
     let output_count = list.len(outputs)
@@ -198,14 +250,32 @@ pub fn tiles_tail_and_carry(
     }
     let broadcast_data = list.filled(16, 2.0f32)
     let tail_data = list.filled(67, 3.0f32)
+    let mut big_tail_data = list.filled(1027, 0.0f32)
+    for i in 0u64 .. 1027 {
+        big_tail_data[i] = float.from_int(i % 13) * 0.25f32
+    }
+    let mut direct_long_data = list.filled(17 * 520, 0.0f32)
+    for i in 0u64 .. 17 * 520 {
+        direct_long_data[i] = float.from_int(i % 7) * 0.125f32
+    }
+    let mut tiled_long_data = list.filled(260 * 520, 0.0f32)
+    for i in 0u64 .. 260 * 520 {
+        tiled_long_data[i] = float.from_int(i % 9) * 0.125f32
+    }
     tensor.feed(mut cpu, "rows", row_data)?
     tensor.feed(mut cpu, "offset", offset_data)?
     tensor.feed(mut cpu, "broadcast", broadcast_data)?
     tensor.feed(mut cpu, "tail", tail_data)?
+    tensor.feed(mut cpu, "big_tail", big_tail_data)?
+    tensor.feed(mut cpu, "direct_long", direct_long_data)?
+    tensor.feed(mut cpu, "tiled_long", tiled_long_data)?
     feed(mut exact, "rows", row_data)?
     feed(mut exact, "offset", offset_data)?
     feed(mut exact, "broadcast", broadcast_data)?
     feed(mut exact, "tail", tail_data)?
+    feed(mut exact, "big_tail", big_tail_data)?
+    feed(mut exact, "direct_long", direct_long_data)?
+    feed(mut exact, "tiled_long", tiled_long_data)?
     tensor.run(mut cpu)?
     run(mut exact, clock)?
     for j in 0u64 .. output_count {

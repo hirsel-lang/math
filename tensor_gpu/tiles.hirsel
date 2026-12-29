@@ -195,6 +195,19 @@ fn panel_product(
     )
 }
 
+fn aligned_last_contig(s: tensor.Shape) -> bool {
+    let r = list.len(s.dims)
+    if r == 0 || s.dims[r - 1] < 4 || s.offset % 4 != 0 || s.strides[r - 1] != 1 {
+        return false
+    }
+    for i in 0u64 .. r - 1 {
+        if s.dims[i] > 1 && s.strides[i] % 4 != 0 {
+            return false
+        }
+    }
+    true
+}
+
 // Resume every sum from an earlier pass, or store it.
 fn panel_cells(q: Block, out: tensor.Shape, resume: bool, mut p: P) {
     let v = q.panel
@@ -203,6 +216,32 @@ fn panel_cells(q: Block, out: tensor.Shape, resume: bool, mut p: P) {
     let i = divv(q.lane, u(v.across, mut p), mut p)
     let j = mul(rem(q.lane, u(v.across, mut p), mut p), u(v.cols, mut p), mut p)
     let mut c = clone(q.corner)
+    if v.cols == 4 && q.col_limit == 0 && aligned_last_contig(out) {
+        c[r - 1] = add(q.corner[r - 1], j, mut p)
+        for y in 0u64 .. v.rows {
+            c[r - 2] = add(q.corner[r - 2], add(i, u(y * v.down, mut p), mut p), mut p)
+            if q.row_limit != 0 {
+                shader.begin_if(lt(c[r - 2], u(out.dims[r - 2], mut p), mut p), mut p)
+            }
+            let at4 = shader.binary(Shr, address(out, c, mut p), u(2, mut p), mut p)
+            if resume {
+                let v4 = shader.bits(shader.Float, shader.load4(dest, at4, mut p), mut p)
+                for x in 0u64 .. 4u64 {
+                    shader.set(q.sums[y * 4 + x], shader.lane(v4, int.narrow(x), mut p), mut p)
+                }
+            } else {
+                let w0 = bits(shader.get(q.sums[y * 4], mut p), mut p)
+                let w1 = bits(shader.get(q.sums[y * 4 + 1], mut p), mut p)
+                let w2 = bits(shader.get(q.sums[y * 4 + 2], mut p), mut p)
+                let w3 = bits(shader.get(q.sums[y * 4 + 3], mut p), mut p)
+                shader.store4(dest, at4, shader.vec4(w0, w1, w2, w3, mut p), mut p)
+            }
+            if q.row_limit != 0 {
+                shader.end(mut p)
+            }
+        }
+        return
+    }
     for y in 0u64 .. v.rows {
         c[r - 2] = add(q.corner[r - 2], add(i, u(y * v.down, mut p), mut p), mut p)
         for x in 0u64 .. v.cols {
@@ -238,6 +277,90 @@ fn panel_stage(q: Block, t: V, count: u64, right: bool, mut p: P) {
         q.panel.height
     }
     let words = count * side
+    // Use four-word staging only when it fills a full 64-lane group (256 words).
+    if !right && words >= 256 && count % 4 == 0 && aligned_last_contig(q.a) {
+        let quads = words / 4
+        let qcount = count / 4
+        for h in 0u64 .. (quads + 63) / 64 {
+            let qa = add(q.lane, u(h * 64, mut p), mut p)
+            let partial = quads < 64 * (h + 1)
+            if partial {
+                shader.begin_if(lt(qa, u(quads, mut p), mut p), mut p)
+            }
+            c[r - 2] = add(q.corner[r - 2], divv(qa, u(qcount, mut p), mut p), mut p)
+            c[
+                r - 1
+            ] = add(
+                t,
+                shader.binary(Shl, rem(qa, u(qcount, mut p), mut p), u(2, mut p), mut p),
+                mut p,
+            )
+            let base_slot = shader.binary(Shl, qa, u(2, mut p), mut p)
+            if q.row_limit != 0 {
+                shader.begin_if(lt(c[r - 2], u(q.row_limit, mut p), mut p), mut p)
+            }
+            let at4 = shader.binary(Shr, address(q.a, c, mut p), u(2, mut p), mut p)
+            let v4 = shader.bits(shader.Float, shader.load4(q.left, at4, mut p), mut p)
+            for l in 0u32 .. 4u32 {
+                shader.shared_store_at(
+                    q.staged_left,
+                    add(base_slot, u(int.widen(l), mut p), mut p),
+                    shader.lane(v4, l, mut p),
+                    mut p,
+                )
+            }
+            if q.row_limit != 0 {
+                shader.otherwise(mut p)
+                for l in 0u64 .. 4u64 {
+                    shader.shared_store_at(
+                        q.staged_left,
+                        add(base_slot, u(l, mut p), mut p),
+                        zero(mut p),
+                        mut p,
+                    )
+                }
+                shader.end(mut p)
+            }
+            if partial {
+                shader.end(mut p)
+            }
+        }
+        return
+    }
+    if right && words >= 256 && side % 4 == 0 && q.col_limit == 0 && aligned_last_contig(q.b) {
+        let quads = words / 4
+        let qside = side / 4
+        for h in 0u64 .. (quads + 63) / 64 {
+            let qa = add(q.lane, u(h * 64, mut p), mut p)
+            let partial = quads < 64 * (h + 1)
+            if partial {
+                shader.begin_if(lt(qa, u(quads, mut p), mut p), mut p)
+            }
+            c[r - 2] = add(t, divv(qa, u(qside, mut p), mut p), mut p)
+            c[
+                r - 1
+            ] = add(
+                q.corner[r - 1],
+                shader.binary(Shl, rem(qa, u(qside, mut p), mut p), u(2, mut p), mut p),
+                mut p,
+            )
+            let base_slot = shader.binary(Shl, qa, u(2, mut p), mut p)
+            let at4 = shader.binary(Shr, address(q.b, c, mut p), u(2, mut p), mut p)
+            let v4 = shader.bits(shader.Float, shader.load4(q.right, at4, mut p), mut p)
+            for l in 0u32 .. 4u32 {
+                shader.shared_store_at(
+                    q.staged_right,
+                    add(base_slot, u(int.widen(l), mut p), mut p),
+                    shader.lane(v4, l, mut p),
+                    mut p,
+                )
+            }
+            if partial {
+                shader.end(mut p)
+            }
+        }
+        return
+    }
     for h in 0u64 .. (words + 63) / 64 {
         let at = add(q.lane, u(h * 64, mut p), mut p)
         let partial = words < 64 * (h + 1)
@@ -641,7 +764,9 @@ fn reduction(
         && row_stride(s, inner) == Some(1)
         && aligned_rows(s, outer) {
         let src = source(g, x, mut reads, mut p)
-        if n_clamped - begin >= 512 {
+        // Tiled shared-memory staging pays for its barriers only with at least
+        // four 64-row groups; fewer rows stay faster with direct four-word reads.
+        if n_clamped - begin >= 512 && rows >= 256 {
             return tiled_reduction4(src, s, outer, kind, rows, begin, n_clamped, dest, mut p)
         }
         return direct_reduction4(src, s, outer, kind, rows, begin, n_clamped, dest, mut p)

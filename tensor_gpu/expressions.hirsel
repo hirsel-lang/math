@@ -106,6 +106,11 @@ fn read_word(buffer: V, s: tensor.Shape, c: List[V], mut p: P) -> V {
 }
 
 fn buffer(id: u64, mut reads: List[u64], mut p: P) -> V {
+    for i in 0u64 .. list.len(reads) {
+        if reads[i] == id {
+            return shader.push(int.narrow(2 + i), mut p)
+        }
+    }
     let index = 2 + list.len(reads)
     list.push(mut reads, id)
     shader.push(int.narrow(index), mut p)

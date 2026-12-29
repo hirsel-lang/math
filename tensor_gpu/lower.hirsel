@@ -188,7 +188,9 @@ fn kernel(
     }
     let (kind, work) = point_work(g, i)?
     let vec4_kind = expression_vec4_kind(g, i, inline_nodes, node.shape)
-    if element(node.op) && node.shape.count >= 4 && vec4_kind != NoVec4 {
+    // Four-word elementwise needs at least four 64-lane groups (1024 words) so
+    // wider loads saturate the device instead of serializing small dispatches.
+    if element(node.op) && node.shape.count >= 1024 && vec4_kind != NoVec4 {
         let quads = node.shape.count / 4
         let tail = node.shape.count % 4
         let q = add(grid(mut p), mul(shader.push(0, mut p), u(64, mut p), mut p), mut p)
@@ -220,24 +222,15 @@ fn kernel(
         if !exact {
             if tail != 0 {
                 shader.otherwise(mut p)
-                shader.begin_if(eq(q, u(quads, mut p), mut p), mut p)
-                for rem_i in 0u64 .. tail {
-                    let at = u(quads * 4 + rem_i, mut p)
-                    let value = point(g, i, inline_nodes, at, mut reads, mut p)
-                    shader.store(shader.push(1, mut p), at, value, mut p)
-                }
+                shader.begin_if(lt(q, u(quads + tail, mut p), mut p), mut p)
+                let at = add(u(quads * 4, mut p), sub(q, u(quads, mut p), mut p), mut p)
+                let value = point(g, i, inline_nodes, at, mut reads, mut p)
+                shader.store(shader.push(1, mut p), at, value, mut p)
                 shader.end(mut p)
             }
             shader.end(mut p)
         }
-        let total_lanes = quads
-            + (
-                if tail != 0 {
-                    1u64
-                } else {
-                    0u64
-                }
-            )
+        let total_lanes = quads + tail
         return Ok((take kind, (total_lanes + 63) / 64, 256 * (work + size)))
     }
     let at = add(grid(mut p), mul(shader.push(0, mut p), u(64, mut p), mut p), mut p)
