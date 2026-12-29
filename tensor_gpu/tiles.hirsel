@@ -1,5 +1,5 @@
 //! All workgroup barriers are uniform. Each thread owns one matrix cell.
-//! Accumulate shared chunks serially for reductions, preserving logical order.
+//! Each reduction lane visits a complete logical row in order.
 fn advance(counter: shader.Local, current: V, step: u64, limit: V, mut p: P) {
     let next = add(current, u(step, mut p), mut p)
     shader.set(counter, next, mut p)
@@ -118,58 +118,52 @@ fn reduction(
         outer[a] = 1
         n *= s.dims[a]
     }
-    let lane = shader.input(LocalIndex, shader.U, mut p)
-    let leader = eq(lane, u(0, mut p), mut p)
+    let rows = if mask {
+        out.count / n
+    } else {
+        out.count
+    }
     let dest = shader.push(1, mut p)
-    let row = group(mut p)
+    let row = add(grid(mut p), mul(shader.push(0, mut p), u(64, mut p), mut p), mut p)
+    shader.begin_if(lt(row, u(rows, mut p), mut p), mut p)
     let mut c = coordinates(outer, row, mut p)
     let best = shader.local(u(0, mut p), mut p)
     let winner = shader.local(u(0, mut p), mut p)
     let sum = shader.local(zero(mut p), mut p)
     n = std.order.min(n, begin + MAX_LOOP)
     if begin != 0 {
-        shader.begin_if(leader, mut p)
         shader.set(sum, real(shader.load(dest, row, mut p), mut p), mut p)
-        shader.end(mut p)
     }
     if n > 0 {
         let src = source(g, x, mut reads, mut p)
-        let values = shader.shared_array(shader.U, 64, mut p)
-        let start = shader.local(u(begin, mut p), mut p)
         let end = u(n, mut p)
+        let start = shader.local(u(begin, mut p), mut p)
+        let width = if (n - begin) % 4 == 0 {
+            4u64
+        } else {
+            1u64
+        }
         shader.begin_loop(mut p)
         let t = shader.get(start, mut p)
-        let k = add(t, lane, mut p)
-        shader.begin_if(lt(k, end, mut p), mut p)
-        let v = coordinates(inner, k, mut p)
-        for a in axes {
-            c[a] = v[a]
+        for h in 0u64 .. width {
+            let at = add(t, u(h, mut p), mut p)
+            let v = coordinates(inner, at, mut p)
+            for a in axes {
+                c[a] = v[a]
+            }
+            let word = read_word(src, s, c, mut p)
+            if kind == tensor.Max {
+                let first = eq(at, u(0, mut p), mut p)
+                let old = shader.get(best, mut p)
+                let replace = either(first, shader.unary(Not, wins(old, word, mut p), mut p), mut p)
+                shader.set(best, choose(replace, word, old, mut p), mut p)
+                shader.set(winner, choose(replace, at, shader.get(winner, mut p), mut p), mut p)
+            } else {
+                shader.set(sum, add(shader.get(sum, mut p), real(word, mut p), mut p), mut p)
+            }
         }
-        shader.shared_store_at(values, lane, read_word(src, s, c, mut p), mut p)
-        shader.end(mut p)
-        shader.group_barrier(mut p)
-        shader.begin_if(leader, mut p)
-        let index = shader.local(u(0, mut p), mut p)
-        let limit = shader.binary(Min, u(64, mut p), sub(end, t, mut p), mut p)
-        shader.begin_loop(mut p)
-        let j = shader.get(index, mut p)
-        let word = shader.shared_load_at(values, j, mut p)
-        if kind == tensor.Max {
-            let at = add(t, j, mut p)
-            let first = eq(at, u(0, mut p), mut p)
-            let old = shader.get(best, mut p)
-            let replace = either(first, shader.unary(Not, wins(old, word, mut p), mut p), mut p)
-            shader.set(best, choose(replace, word, old, mut p), mut p)
-            shader.set(winner, choose(replace, at, shader.get(winner, mut p), mut p), mut p)
-        } else {
-            shader.set(sum, add(shader.get(sum, mut p), real(word, mut p), mut p), mut p)
-        }
-        advance(index, j, 1, limit, mut p)
-        shader.end(mut p)
-        shader.group_barrier(mut p)
-        advance(start, t, 64, end, mut p)
+        advance(start, t, width, end, mut p)
     }
-    shader.begin_if(leader, mut p)
     if mask {
         // A single writer for each disjoint logical row avoids racing a clear
         // against the final winning store, even with repeated source strides.
@@ -201,12 +195,5 @@ fn reduction(
         shader.store(dest, row, value, mut p)
     }
     shader.end(mut p)
-    (
-        if mask {
-            out.count / n
-        } else {
-            out.count
-        },
-        64 + 4 * (n - begin),
-    )
+    ((rows + 63) / 64, std.order.min(rows, 64u64) * (1 + n - begin))
 }
