@@ -47,7 +47,7 @@ fn make_chirp(n: u64) -> Split {
 // The transform of the conjugate chirp around m, over m. It is even, so its first m / 2 + 1 bins are
 // all of it.
 fn make_kernel(
-    roots: Split,
+    roots: Roots,
     stages: Stages,
     chirp: Split,
     n: u64,
@@ -142,7 +142,7 @@ fn apply_kernel(kernel: Split, m: u64, mut work: Split) noalloc {
 }
 
 fn convolve(
-    roots: Split,
+    roots: Roots,
     line: Line,
     mut work: Split,
     mut wave: Split,

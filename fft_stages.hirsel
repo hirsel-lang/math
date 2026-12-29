@@ -126,7 +126,7 @@ const LEAF: u64 = 512
 
 // The stages of n points with the tables for `long` points at `fours` and all others from `table`
 // on, and where those end.
-fn list_stages(n: u64, long: u64, fours: u64, table: u64) -> (Stages, u64) noalloc {
+fn list_stages(n: u64, long: u64, fours: u64, table: u64) -> (Stages, u64, u64) noalloc {
     let mut stages = Stages(
         all: [
             Stage(
@@ -148,19 +148,16 @@ fn list_stages(n: u64, long: u64, fours: u64, table: u64) -> (Stages, u64) noall
     let mut rest = n
     let mut stride = 1u64
     let mut end = table
+    let mut packed = fours
     while rest > 1 {
         let radix = next_radix(rest, stride)
         let (mut turn, mut square) = (end, end + stride)
         let mut cube = square + fours_bend(stride)
-        if stride != 1 && fours_size(long) != 0 {
-            square = fours + fours_at(long, stride / 2)
-            // The roots of a stage of two are the squares of one of four.
-            turn = if radix == 4 {
-                fours + fours_at(long, stride)
-            } else {
-                square
-            }
-            cube = fours + fours_size(long) - 2 * stride
+        if radix == 4 && stride != 1 {
+            turn = packed
+            square = packed
+            cube = packed
+            packed += 6 * stride
         } else if stride != 1 {
             end += stage_roots(radix, stride)
         }
@@ -183,7 +180,7 @@ fn list_stages(n: u64, long: u64, fours: u64, table: u64) -> (Stages, u64) noall
     if n > 1 {
         block_stages(mut stages, n)
     }
-    (stages, end)
+    (stages, end, packed)
 }
 
 fn block_stages(mut stages: Stages, n: u64) noalloc {
@@ -248,7 +245,7 @@ fn stage_work(n: u64) -> u64 {
     n * each
 }
 
-fn put_root(mut roots: Split, at: u64, root: (f64, f64)) {
+fn put_root(mut roots: Roots, at: u64, root: (f64, f64)) {
     roots.re[at] = root.0
     roots.im[at] = root.1
 }
@@ -270,7 +267,7 @@ fn halve_table(mut xs: List[f64], from: u64, to: u64, count: u64) noalloc {
 
 // The tables that the stages of four of n points share. Every root in them is one of the quarter
 // circle, or one of it turned.
-fn fill_fours(mut roots: Split, fours: u64, n: u64) {
+fn fill_fours(mut roots: Roots, fours: u64, n: u64) {
     if fours_size(n) == 0 {
         return
     }
@@ -327,20 +324,26 @@ fn fill_fours(mut roots: Split, fours: u64, n: u64) {
 }
 
 // The tables from `table` on, which are for one stage each.
-fn fill_others(mut roots: Split, stages: Stages, table: u64) {
+fn fill_others(mut roots: Roots, stages: Stages) {
     for s in 1u64 .. stages.count {
         let stage = stages.all[s]
-        if stage.turn < table {
-            continue
-        }
         let mut at = stage.turn
         if stage.radix == 4 {
-            for q in 0u64 .. stage.stride {
-                put_root(mut roots, at + q, unit_root(4 * stage.stride, q))
-                put_root(mut roots, stage.cube + q, unit_root(4 * stage.stride, 3 * q))
-            }
-            for q in 0u64 .. stage.bend {
-                put_root(mut roots, stage.square + q, unit_root(2 * stage.stride, q))
+            let mut base = 0u64
+            while base < stage.stride {
+                for lane in 0u64 .. 4 {
+                    let q = base + lane
+                    let (r1, i1) = unit_root(4 * stage.stride, q)
+                    let (r2, i2) = unit_root(2 * stage.stride, q)
+                    let (r3, i3) = unit_root(4 * stage.stride, 3 * q)
+                    roots.packed[at + base * 6 + lane] = r1
+                    roots.packed[at + base * 6 + 4 + lane] = i1
+                    roots.packed[at + base * 6 + 8 + lane] = r2
+                    roots.packed[at + base * 6 + 12 + lane] = i2
+                    roots.packed[at + base * 6 + 16 + lane] = r3
+                    roots.packed[at + base * 6 + 20 + lane] = i3
+                }
+                base += 4
             }
             continue
         }
@@ -942,7 +945,8 @@ fn first_blocks(
 // The later stages work on elements first .. first + width of every run of a stride in the block
 // at `at`. They store only after their last sum, as sums in a row share a check.
 fn run_two(
-    roots: Split,
+    root_re: List[f64],
+    root_im: List[f64],
     turn: u64,
     count: u64,
     stride: u64,
@@ -966,8 +970,8 @@ fn run_two(
             let ai: Lanes = list.lanes(from_im, from_0 + q)
             let b_r: Lanes = list.lanes(from_re, from_1 + q)
             let b_i: Lanes = list.lanes(from_im, from_1 + q)
-            let b_wr: Lanes = list.lanes(roots.re, turn + q)
-            let b_wi: Lanes = list.lanes(roots.im, turn + q)
+            let b_wr: Lanes = list.lanes(root_re, turn + q)
+            let b_wi: Lanes = list.lanes(root_im, turn + q)
             let br = simd.sub(simd.mul(b_r, b_wr), simd.mul(b_i, b_wi))
             let bi = simd.add(simd.mul(b_r, b_wi), simd.mul(b_i, b_wr))
             let r0 = simd.add(ar, br)
@@ -984,7 +988,8 @@ fn run_two(
 }
 
 fn run_three(
-    roots: Split,
+    root_re: List[f64],
+    root_im: List[f64],
     turn: u64,
     count: u64,
     stride: u64,
@@ -1012,14 +1017,14 @@ fn run_three(
             let ai: Lanes = list.lanes(from_im, from_0 + q)
             let b_r: Lanes = list.lanes(from_re, from_1 + q)
             let b_i: Lanes = list.lanes(from_im, from_1 + q)
-            let b_wr: Lanes = list.lanes(roots.re, turn + 2 * q)
-            let b_wi: Lanes = list.lanes(roots.im, turn + 2 * q)
+            let b_wr: Lanes = list.lanes(root_re, turn + 2 * q)
+            let b_wi: Lanes = list.lanes(root_im, turn + 2 * q)
             let br = simd.sub(simd.mul(b_r, b_wr), simd.mul(b_i, b_wi))
             let bi = simd.add(simd.mul(b_r, b_wi), simd.mul(b_i, b_wr))
             let c_r: Lanes = list.lanes(from_re, from_2 + q)
             let c_i: Lanes = list.lanes(from_im, from_2 + q)
-            let c_wr: Lanes = list.lanes(roots.re, turn + 2 * q + 4)
-            let c_wi: Lanes = list.lanes(roots.im, turn + 2 * q + 4)
+            let c_wr: Lanes = list.lanes(root_re, turn + 2 * q + 4)
+            let c_wi: Lanes = list.lanes(root_im, turn + 2 * q + 4)
             let cr = simd.sub(simd.mul(c_r, c_wr), simd.mul(c_i, c_wi))
             let ci = simd.add(simd.mul(c_r, c_wi), simd.mul(c_i, c_wr))
             let er = simd.add(br, cr)
@@ -1050,10 +1055,8 @@ fn run_three(
 // Radix four from one pair of lists to the other. A loop for both forms of the squares, or one that
 // also runs in place, would need more registers than there are.
 fn move_low(
-    roots: Split,
+    packed: List[f64],
     turn: u64,
-    square: u64,
-    cube: u64,
     stride: u64,
     count: u64,
     first: u64,
@@ -1064,12 +1067,6 @@ fn move_low(
     mut im: List[f64],
 ) noalloc {
     let part = stride * count
-    let w1r = list.slice(roots.re, turn, turn + width)
-    let w1i = list.slice(roots.im, turn, turn + width)
-    let w2r = list.slice(roots.re, square, square + width)
-    let w2i = list.slice(roots.im, square, square + width)
-    let w3r = list.slice(roots.re, cube, cube + width)
-    let w3i = list.slice(roots.im, cube, cube + width)
     for p in 0u64 .. count {
         let from_0 = first + stride * p
         let from_1 = first + stride * p + part
@@ -1089,22 +1086,23 @@ fn move_low(
         let y3 = list.slice(from_im, from_3, from_3 + width)
         let mut q = 0u64
         while q + 4 <= width {
-            let wr: Lanes = list.lanes(w2r, q)
-            let wi: Lanes = list.lanes(w2i, q)
+            let root = turn + 6 * q
+            let wr: Lanes = list.lanes(packed, root + 8)
+            let wi: Lanes = list.lanes(packed, root + 12)
             let ar: Lanes = list.lanes(x0, q)
             let ai: Lanes = list.lanes(y0, q)
             let c_r: Lanes = list.lanes(x2, q)
             let c_i: Lanes = list.lanes(y2, q)
             let cr = simd.sub(simd.mul(c_r, wr), simd.mul(c_i, wi))
             let ci = simd.add(simd.mul(c_r, wi), simd.mul(c_i, wr))
-            let vr: Lanes = list.lanes(w1r, q)
-            let vi: Lanes = list.lanes(w1i, q)
+            let vr: Lanes = list.lanes(packed, root)
+            let vi: Lanes = list.lanes(packed, root + 4)
             let b_r: Lanes = list.lanes(x1, q)
             let b_i: Lanes = list.lanes(y1, q)
             let br = simd.sub(simd.mul(b_r, vr), simd.mul(b_i, vi))
             let bi = simd.add(simd.mul(b_r, vi), simd.mul(b_i, vr))
-            let xr: Lanes = list.lanes(w3r, q)
-            let xi: Lanes = list.lanes(w3i, q)
+            let xr: Lanes = list.lanes(packed, root + 16)
+            let xi: Lanes = list.lanes(packed, root + 20)
             let d_r: Lanes = list.lanes(x3, q)
             let d_i: Lanes = list.lanes(y3, q)
             let dr = simd.sub(simd.mul(d_r, xr), simd.mul(d_i, xi))
@@ -1140,10 +1138,9 @@ fn move_low(
 
 // The same with the roots at `square` turned by a quarter.
 fn move_high(
-    roots: Split,
+    packed: List[f64],
     turn: u64,
-    square: u64,
-    cube: u64,
+    offset: u64,
     stride: u64,
     count: u64,
     first: u64,
@@ -1154,12 +1151,6 @@ fn move_high(
     mut im: List[f64],
 ) noalloc {
     let part = stride * count
-    let w1r = list.slice(roots.re, turn, turn + width)
-    let w1i = list.slice(roots.im, turn, turn + width)
-    let w2r = list.slice(roots.re, square, square + width)
-    let w2i = list.slice(roots.im, square, square + width)
-    let w3r = list.slice(roots.re, cube, cube + width)
-    let w3i = list.slice(roots.im, cube, cube + width)
     for p in 0u64 .. count {
         let from_0 = first + stride * p
         let from_1 = first + stride * p + part
@@ -1179,22 +1170,24 @@ fn move_high(
         let y3 = list.slice(from_im, from_3, from_3 + width)
         let mut q = 0u64
         while q + 4 <= width {
-            let wr: Lanes = list.lanes(w2r, q)
-            let wi: Lanes = list.lanes(w2i, q)
+            let root = turn + 6 * (offset + q)
+            let square_root = turn + 6 * q
+            let wr: Lanes = list.lanes(packed, square_root + 8)
+            let wi: Lanes = list.lanes(packed, square_root + 12)
             let ar: Lanes = list.lanes(x0, q)
             let ai: Lanes = list.lanes(y0, q)
             let c_r: Lanes = list.lanes(x2, q)
             let c_i: Lanes = list.lanes(y2, q)
             let cr = simd.sub(simd.mul(c_r, wr), simd.mul(c_i, wi))
             let ci = simd.add(simd.mul(c_r, wi), simd.mul(c_i, wr))
-            let vr: Lanes = list.lanes(w1r, q)
-            let vi: Lanes = list.lanes(w1i, q)
+            let vr: Lanes = list.lanes(packed, root)
+            let vi: Lanes = list.lanes(packed, root + 4)
             let b_r: Lanes = list.lanes(x1, q)
             let b_i: Lanes = list.lanes(y1, q)
             let br = simd.sub(simd.mul(b_r, vr), simd.mul(b_i, vi))
             let bi = simd.add(simd.mul(b_r, vi), simd.mul(b_i, vr))
-            let xr: Lanes = list.lanes(w3r, q)
-            let xi: Lanes = list.lanes(w3i, q)
+            let xr: Lanes = list.lanes(packed, root + 16)
+            let xi: Lanes = list.lanes(packed, root + 20)
             let d_r: Lanes = list.lanes(x3, q)
             let d_i: Lanes = list.lanes(y3, q)
             let dr = simd.sub(simd.mul(d_r, xr), simd.mul(d_i, xi))
@@ -1230,11 +1223,8 @@ fn move_high(
 
 // Radix four in place, on `width` elements of every part of the one transform at `at`.
 fn four_low(
-    root_re: List[f64],
-    root_im: List[f64],
+    packed: List[f64],
     turn: u64,
-    square: u64,
-    cube: u64,
     stride: u64,
     width: u64,
     at: u64,
@@ -1244,22 +1234,23 @@ fn four_low(
     let (at_1, at_2, at_3) = (at + stride, at + 2 * stride, at + 3 * stride)
     let mut q = 0u64
     while q + 4 <= width {
-        let wr: Lanes = list.lanes(root_re, square + q)
-        let wi: Lanes = list.lanes(root_im, square + q)
+        let root = turn + 6 * q
+        let wr: Lanes = list.lanes(packed, root + 8)
+        let wi: Lanes = list.lanes(packed, root + 12)
         let ar: Lanes = list.lanes(re, at + q)
         let ai: Lanes = list.lanes(im, at + q)
         let c_r: Lanes = list.lanes(re, at_2 + q)
         let c_i: Lanes = list.lanes(im, at_2 + q)
         let cr = simd.sub(simd.mul(c_r, wr), simd.mul(c_i, wi))
         let ci = simd.add(simd.mul(c_r, wi), simd.mul(c_i, wr))
-        let vr: Lanes = list.lanes(root_re, turn + q)
-        let vi: Lanes = list.lanes(root_im, turn + q)
+        let vr: Lanes = list.lanes(packed, root)
+        let vi: Lanes = list.lanes(packed, root + 4)
         let b_r: Lanes = list.lanes(re, at_1 + q)
         let b_i: Lanes = list.lanes(im, at_1 + q)
         let br = simd.sub(simd.mul(b_r, vr), simd.mul(b_i, vi))
         let bi = simd.add(simd.mul(b_r, vi), simd.mul(b_i, vr))
-        let xr: Lanes = list.lanes(root_re, cube + q)
-        let xi: Lanes = list.lanes(root_im, cube + q)
+        let xr: Lanes = list.lanes(packed, root + 16)
+        let xi: Lanes = list.lanes(packed, root + 20)
         let d_r: Lanes = list.lanes(re, at_3 + q)
         let d_i: Lanes = list.lanes(im, at_3 + q)
         let dr = simd.sub(simd.mul(d_r, xr), simd.mul(d_i, xi))
@@ -1294,11 +1285,9 @@ fn four_low(
 
 // The same with the roots at `square` turned by a quarter.
 fn four_high(
-    root_re: List[f64],
-    root_im: List[f64],
+    packed: List[f64],
     turn: u64,
-    square: u64,
-    cube: u64,
+    offset: u64,
     stride: u64,
     width: u64,
     at: u64,
@@ -1308,22 +1297,24 @@ fn four_high(
     let (at_1, at_2, at_3) = (at + stride, at + 2 * stride, at + 3 * stride)
     let mut q = 0u64
     while q + 4 <= width {
-        let wr: Lanes = list.lanes(root_re, square + q)
-        let wi: Lanes = list.lanes(root_im, square + q)
+        let root = turn + 6 * (offset + q)
+        let square_root = turn + 6 * q
+        let wr: Lanes = list.lanes(packed, square_root + 8)
+        let wi: Lanes = list.lanes(packed, square_root + 12)
         let ar: Lanes = list.lanes(re, at + q)
         let ai: Lanes = list.lanes(im, at + q)
         let c_r: Lanes = list.lanes(re, at_2 + q)
         let c_i: Lanes = list.lanes(im, at_2 + q)
         let cr = simd.sub(simd.mul(c_r, wr), simd.mul(c_i, wi))
         let ci = simd.add(simd.mul(c_r, wi), simd.mul(c_i, wr))
-        let vr: Lanes = list.lanes(root_re, turn + q)
-        let vi: Lanes = list.lanes(root_im, turn + q)
+        let vr: Lanes = list.lanes(packed, root)
+        let vi: Lanes = list.lanes(packed, root + 4)
         let b_r: Lanes = list.lanes(re, at_1 + q)
         let b_i: Lanes = list.lanes(im, at_1 + q)
         let br = simd.sub(simd.mul(b_r, vr), simd.mul(b_i, vi))
         let bi = simd.add(simd.mul(b_r, vi), simd.mul(b_i, vr))
-        let xr: Lanes = list.lanes(root_re, cube + q)
-        let xi: Lanes = list.lanes(root_im, cube + q)
+        let xr: Lanes = list.lanes(packed, root + 16)
+        let xi: Lanes = list.lanes(packed, root + 20)
         let d_r: Lanes = list.lanes(re, at_3 + q)
         let d_i: Lanes = list.lanes(im, at_3 + q)
         let dr = simd.sub(simd.mul(d_r, xr), simd.mul(d_i, xi))
@@ -1472,10 +1463,8 @@ fn run_five(
 
 // The same for a stride that is the size of S, so that a loop over p steps by a constant.
 fn columns_four[S](
-    roots: Split,
+    packed: List[f64],
     turn: u64,
-    square: u64,
-    cube: u64,
     count: u64,
     at: u64,
     from_re: List[f64],
@@ -1486,12 +1475,13 @@ fn columns_four[S](
     let part = bytes[S] * count
     let mut q = 0u64
     while q < bytes[S] {
-        let vr: Lanes = list.lanes(roots.re, turn + q)
-        let vi: Lanes = list.lanes(roots.im, turn + q)
-        let wr: Lanes = list.lanes(roots.re, square + q)
-        let wi: Lanes = list.lanes(roots.im, square + q)
-        let xr: Lanes = list.lanes(roots.re, cube + q)
-        let xi: Lanes = list.lanes(roots.im, cube + q)
+        let root = turn + 6 * q
+        let vr: Lanes = list.lanes(packed, root)
+        let vi: Lanes = list.lanes(packed, root + 4)
+        let wr: Lanes = list.lanes(packed, root + 8)
+        let wi: Lanes = list.lanes(packed, root + 12)
+        let xr: Lanes = list.lanes(packed, root + 16)
+        let xi: Lanes = list.lanes(packed, root + 20)
         let from_0 = at + q
         let from_1 = at + q + part
         let from_2 = at + q + 2 * part
@@ -1661,7 +1651,7 @@ fn columns_five[S](
 }
 
 fn run_stage(
-    roots: Split,
+    roots: Roots,
     stage: Stage,
     count: u64,
     done: u64,
@@ -1677,7 +1667,8 @@ fn run_stage(
     let turn = table + (stage.radix - 1) * done
     match stage.radix {
         2 => run_two(
-            roots,
+            roots.re,
+            roots.im,
             turn,
             count,
             stride,
@@ -1690,7 +1681,8 @@ fn run_stage(
             mut im,
         ),
         3 => run_three(
-            roots,
+            roots.re,
+            roots.im,
             turn,
             count,
             stride,
@@ -1724,7 +1716,7 @@ fn run_stage(
 }
 
 fn run_fours(
-    roots: Split,
+    packed: List[f64],
     stage: Stage,
     count: u64,
     at: u64,
@@ -1733,16 +1725,15 @@ fn run_fours(
     mut re: List[f64],
     mut im: List[f64],
 ) noalloc {
-    let (turn, square, cube) = (stage.turn, stage.square, stage.cube)
+    let turn = stage.turn
     let (stride, bend) = (stage.stride, stage.bend)
     let rest = stride - bend
-    move_low(roots, turn, square, cube, stride, count, at, bend, from_re, from_im, mut re, mut im)
+    move_low(packed, turn, stride, count, at, bend, from_re, from_im, mut re, mut im)
     if rest != 0 {
         move_high(
-            roots,
-            turn + bend,
-            square,
-            cube + bend,
+            packed,
+            turn,
+            bend,
             stride,
             count,
             at + bend,
@@ -1756,7 +1747,7 @@ fn run_fours(
 }
 
 fn columns[S](
-    roots: Split,
+    roots: Roots,
     stage: Stage,
     count: u64,
     at: u64,
@@ -1766,18 +1757,7 @@ fn columns[S](
     mut im: List[f64],
 ) noalloc {
     if stage.radix == 4 {
-        columns_four::[S](
-            roots,
-            stage.turn,
-            stage.square,
-            stage.cube,
-            count,
-            at,
-            from_re,
-            from_im,
-            mut re,
-            mut im,
-        )
+        columns_four::[S](roots.packed, stage.turn, count, at, from_re, from_im, mut re, mut im)
     } else {
         let from = stage.turn + FACTORS
         let factors = list.slice(roots.re, stage.turn, from)
@@ -1798,7 +1778,7 @@ fn columns[S](
 
 // A later stage of the block of `size` points at `at`.
 fn later_stage(
-    roots: Split,
+    roots: Roots,
     stage: Stage,
     at: u64,
     size: u64,
@@ -1828,7 +1808,7 @@ fn later_stage(
         }
     }
     if radix == 4 {
-        run_fours(roots, stage, count, at, from_re, from_im, mut re, mut im)
+        run_fours(roots.packed, stage, count, at, from_re, from_im, mut re, mut im)
         return
     }
     let width = stride - stride % 4
@@ -1839,29 +1819,24 @@ fn later_stage(
     }
 }
 
-fn still_stage(roots: Split, stage: Stage, at: u64, mut re: List[f64], mut im: List[f64]) noalloc {
-    let (turn, square, cube) = (stage.turn, stage.square, stage.cube)
+fn still_stage(
+    packed: List[f64],
+    stage: Stage,
+    at: u64,
+    mut re: List[f64],
+    mut im: List[f64],
+) noalloc {
+    let turn = stage.turn
     let (stride, bend) = (stage.stride, stage.bend)
     let rest = stride - bend
-    four_low(roots.re, roots.im, turn, square, cube, stride, bend, at, mut re, mut im)
+    four_low(packed, turn, stride, bend, at, mut re, mut im)
     if rest != 0 {
-        four_high(
-            roots.re,
-            roots.im,
-            turn + bend,
-            square,
-            cube + bend,
-            stride,
-            rest,
-            at + bend,
-            mut re,
-            mut im,
-        )
+        four_high(packed, turn, bend, stride, rest, at + bend, mut re, mut im)
     }
 }
 
 fn run_stage_at(
-    roots: Split,
+    roots: Roots,
     stage: Stage,
     at: u64,
     size: u64,
@@ -1872,9 +1847,9 @@ fn run_stage_at(
 ) noalloc {
     if stage.still {
         if stage.swapped {
-            still_stage(roots, stage, at, mut other_re, mut other_im)
+            still_stage(roots.packed, stage, at, mut other_re, mut other_im)
         } else {
-            still_stage(roots, stage, at, mut re, mut im)
+            still_stage(roots.packed, stage, at, mut re, mut im)
         }
     } else if stage.swapped {
         later_stage(roots, stage, at, size, other_re, other_im, mut re, mut im)
@@ -1887,7 +1862,7 @@ fn run_stage_at(
 // stages are `odd`. Each block runs its own stages, and a stage over more runs as soon as its parts
 // are done.
 fn run_stages(
-    roots: Split,
+    roots: Roots,
     stages: Stages,
     n: u64,
     mut re: List[f64],

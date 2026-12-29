@@ -7,6 +7,12 @@ type Split: shareable + send {
     im: List[f64],
 }
 
+type Roots: shareable + send {
+    re: List[f64],
+    im: List[f64],
+    packed: List[f64],
+}
+
 // A complex transform of n points. Its stages have m points: n itself where that has no prime
 // factor over five, and otherwise the size of the convolution, which needs the chirp and its
 // transform.
@@ -25,7 +31,7 @@ pub opaque type Plan: send {
     n: u64,
     whole: Line,
     half: Line,
-    roots: Split,
+    roots: Roots,
     turns: u64,
     work: Split,
     wave: Split,
@@ -44,12 +50,14 @@ fn make_list(n: u64) -> List[f64] {
 
 // Long lists start at the same place of a page. With roots further on, a stage over long strides
 // finds them and its values in different sets of the cache.
-fn make_roots(n: u64) -> Split {
+fn make_roots(n: u64, packed_size: u64) -> Roots {
     let mut re: List[f64] = list.with_capacity_aligned(n, 512)
     let mut im: List[f64] = list.with_capacity_aligned(n, 512)
+    let mut packed: List[f64] = list.with_capacity_aligned(packed_size, 512)
     list.fill(mut re, n, 0.0)
     list.fill(mut im, n, 0.0)
-    Split(re: take re, im: take im)
+    list.fill(mut packed, packed_size, 0.0)
+    Roots(re: take re, im: take im, packed: take packed)
 }
 
 // The points of the stages for a transform of n.
@@ -77,11 +85,10 @@ type Room {
     half_m: u64,
     whole_stages: Stages,
     half_stages: Stages,
-    half_fours: u64,
-    half_others: u64,
     turns: u64,
     turns_size: u64,
     roots: u64,
+    packed: u64,
     wave: u64,
     signal_re: u64,
     signal_im: u64,
@@ -100,20 +107,20 @@ fn room(n: u64) -> Option[Room] {
     }
     let m = line_points(n)?
     let half_m = line_points(half)?
-    let (whole_stages, others) = list_stages(m, m, 0, fours_size(m))
+    let (whole_stages, others, whole_packed) = list_stages(m, m, 0, 0)
     // Without a convolution the tables for n are those for n / 2 too.
     let shared = m == n
-    let (half_long, half_fours, half_others) = if shared {
-        (n, 0u64, others)
+    let (half_long, half_table) = if shared {
+        (n, others)
     } else {
-        (half_m, others, others + fours_size(half_m))
+        (half_m, others)
     }
-    let (half_stages, end) = list_stages(half_m, half_long, half_fours, half_others)
+    let (half_stages, end, packed) = list_stages(half_m, half_long, whole_packed, half_table)
     // The first table for stages of four has the turns.
-    let (turns, turns_size) = if !even || shared && fours_size(n) != 0 {
-        (0u64, 0u64)
-    } else {
+    let (turns, turns_size) = if even {
         (end, (n + 3) / 4)
+    } else {
+        (0u64, 0u64)
     }
     let (signal_re, signal_im) = if even {
         (0u64, half)
@@ -126,11 +133,10 @@ fn room(n: u64) -> Option[Room] {
         half_m: half_m,
         whole_stages: whole_stages,
         half_stages: half_stages,
-        half_fours: half_fours,
-        half_others: half_others,
         turns: turns,
         turns_size: turns_size,
         roots: end + turns_size,
+        packed: packed,
         wave: if shared {
             0
         } else {
@@ -149,14 +155,14 @@ pub fn plan_bytes(n: u64) -> Option[u64] {
     let sizes = room(n)?
     let lines = line_size(n, sizes.m) + line_size(sizes.half, sizes.half_m)
     let pairs = sizes.roots + sizes.m + sizes.wave + lines
-    Some(16 * pairs + 8 * (sizes.signal_re + sizes.signal_im))
+    Some(16 * pairs + 8 * sizes.packed + 8 * (sizes.signal_re + sizes.signal_im))
 }
 
 fn make_line(
     n: u64,
     m: u64,
     stages: Stages,
-    roots: Split,
+    roots: Roots,
     mut work: Split,
     mut wave: Split,
 ) -> Line {
@@ -175,13 +181,9 @@ pub fn plan(n: u64) -> Result[Plan, Error] {
     let Some(sizes) = room(n) else {
         return Error(TooLarge)
     }
-    let mut roots = make_roots(sizes.roots)
-    fill_fours(mut roots, 0, sizes.m)
-    fill_others(mut roots, sizes.whole_stages, fours_size(sizes.m))
-    if sizes.m != n {
-        fill_fours(mut roots, sizes.half_fours, sizes.half_m)
-    }
-    fill_others(mut roots, sizes.half_stages, sizes.half_others)
+    let mut roots = make_roots(sizes.roots, sizes.packed)
+    fill_others(mut roots, sizes.whole_stages)
+    fill_others(mut roots, sizes.half_stages)
     for k in 0u64 .. sizes.turns_size {
         put_root(mut roots, sizes.turns + k, unit_root(n, k))
     }
@@ -242,7 +244,7 @@ fn scale(mut xs: List[f64], factor: f64) noalloc {
 
 // The transform of the first values of `re` and `im`, in place.
 fn transform(
-    roots: Split,
+    roots: Roots,
     line: Line,
     mut work: Split,
     mut wave: Split,
@@ -338,7 +340,7 @@ pub fn rfft(mut p: Plan, x: List[f64], mut re: List[f64], mut im: List[f64]) {
 // Every step of rfft backwards is the step itself between two conjugations. This one leaves the
 // transform of the even values and i times the odd ones, conjugated.
 fn pack(
-    roots: Split,
+    roots: Roots,
     turns: u64,
     half: u64,
     from_re: List[f64],
@@ -418,7 +420,7 @@ pub fn irfft(mut p: Plan, re: List[f64], im: List[f64], mut x: List[f64]) {
 
 // From the transform of a real signal's even samples and i times its odd ones to bins
 // 1 .. half - 1 of the signal's own. Bins k and half - k come out of the same two.
-fn unpack(roots: Split, turns: u64, half: u64, mut re: List[f64], mut im: List[f64]) noalloc {
+fn unpack(roots: Roots, turns: u64, half: u64, mut re: List[f64], mut im: List[f64]) noalloc {
     let halves: Lanes = simd.splat(0.5)
     let mut k = 1u64
     while 2 * k + 6 < half {
