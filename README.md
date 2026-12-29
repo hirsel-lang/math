@@ -61,8 +61,10 @@ nonfinite query point returns `None`.
 `dense_f32` works on flat `List[f32]` buffers addressed by offset, so a caller can keep
 every tensor of a model in one allocation. Each output element sums its products serially in
 ascending index order, as a plain C loop does without floating-point contraction. The
-products copy the right operand into column panels of eight in a caller's scratch list of
-`panel_len(k, n)` values, then update six rows of a panel at a time.
+products copy the right operand into column panels of sixteen in a caller's scratch list of
+`panel_len(k, n)` values, then update four rows of a panel at a time.
+`accumulate_gathered` takes the left operand's row and column offsets as lists, so the
+patches of an image can be multiplied where they lie.
 
 [`hirsel.ai/gpt2`](gpt2) builds GPT-2 training on these kernels.
 [`hirsel.ai/tensor`](tensor) builds differentiable FP32 graphs and carries

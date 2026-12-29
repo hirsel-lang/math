@@ -14,13 +14,19 @@ type Slices {
     out: Path
 }
 
+// A matrix operand as offsets: element (i, j) of matrix q lies at at[q] + rows[i] + cols[j].
+type Factor {
+    slot: u64,
+    at: List[u64],
+    rows: List[u64],
+    cols: List[u64]
+}
+
+// `packed` when the right operand already lies as the kernel reads it.
 type Product {
-    a: Path,
-    b: Path,
-    batch: List[u64],
-    m: u64,
-    n: u64,
-    k: u64
+    a: Factor,
+    b: Factor,
+    packed: bool
 }
 
 type Work =
@@ -121,30 +127,57 @@ fn nest(
     list.push(mut ks, settle(take d, sink))
 }
 
-// A matrix operand read through copies when that leaves one stride per axis.
-fn matrix(g: Graph, u: Usage, x: Value, dims: List[u64]) -> Path {
-    let rank = list.len(dims)
-    let plain = viewed(g, x, rank)
-    let mut d = draft(dims, clone(plain), clone(plain))
-    grow(g, u, mut d, None)
-    let mut t = clone(d.tracks[1])
-    t.key = d.nodes[0]
-    let mut i = list.len(d.dims)
-    while i > 1 {
-        i -= 1
-        if d.marks[i] == d.marks[i - 1] && t.strides[i - 1] == t.strides[i] * d.dims[i] {
-            d.dims[i - 1] *= d.dims[i]
-            t.strides[i - 1] = t.strides[i]
-            let _ = list.remove(mut d.dims, i)
-            let _ = list.remove(mut d.marks, i)
-            let _ = list.remove(mut t.strides, i)
+// Offsets of the elements over the axes that came from axes `from` to `to`, in order.
+fn offsets(d: Draft, t: Track, from: u64, to: u64) -> List[u64] {
+    let mut out: List[u64] = [0]
+    for i in 0u64 .. list.len(d.dims) {
+        if d.marks[i] >= from && d.marks[i] < to {
+            let mut next: List[u64] = []
+            for x in out {
+                for j in 0u64 .. d.dims[i] {
+                    list.push(mut next, x + j * t.strides[i])
+                }
+            }
+            out = take next
         }
     }
-    if list.len(d.dims) != rank {
-        t = take plain
+    take out
+}
+
+fn factor(g: Graph, u: Usage, x: Value, dims: List[u64]) -> Factor {
+    let rank = list.len(dims)
+    let plain = viewed(g, x, rank)
+    let mut d = draft(dims, clone(plain), take plain)
+    grow(g, u, mut d, None)
+    let t = d.tracks[1]
+    let mut at = offsets(d, t, 0, rank - 2)
+    for i in 0u64 .. list.len(at) {
+        at[i] += t.offset
     }
-    let tile = Tile(row: rank - 2, col: rank - 1, high: 1, wide: 1, across: false)
-    path(t, indices(rank - 2), tile)
+    Factor(
+        slot: d.nodes[0],
+        at: take at,
+        rows: offsets(d, t, rank - 2, rank - 1),
+        cols: offsets(d, t, rank - 1, rank),
+    )
+}
+
+fn laid(f: Factor) -> bool {
+    let n = list.len(f.cols)
+    if n != 8 && n != 16 {
+        return false
+    }
+    for j in 0u64 .. n {
+        if f.cols[j] != j {
+            return false
+        }
+    }
+    for i in 0u64 .. list.len(f.rows) {
+        if f.rows[i] != i * n {
+            return false
+        }
+    }
+    true
 }
 
 fn slices(g: Graph, x: Value, out: Shape, axis: u64, ids: List[u64], add: bool) -> Slices {
@@ -311,20 +344,14 @@ fn compile(g: Graph, u: Usage, key: u64) -> Step {
             let mut out = step(Nests([]), s.count, key)
             out.start = Some(0.0f32)
             if s.count != 0 && k != 0 {
-                let batch = clone(list.slice(s.dims, 0, r - 2))
+                let batch = list.slice(s.dims, 0, r - 2)
                 let mut left = clone(batch)
                 list.extend(mut left, [m, k])
                 let mut right = clone(batch)
                 list.extend(mut right, [k, n])
-                out
-                    .work = Multiply(Product(
-                    a: matrix(g, u, x, left),
-                    b: matrix(g, u, y, right),
-                    batch: take batch,
-                    m: m,
-                    n: n,
-                    k: k,
-                ))
+                let b = factor(g, u, y, right)
+                let packed = laid(b)
+                out.work = Multiply(Product(a: factor(g, u, x, left), b: take b, packed: packed))
             }
             take out
         },
@@ -575,8 +602,9 @@ pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
                 numbers = std.order.max(numbers, count)
                 winners = std.order.max(winners, count)
             },
-            Multiply(q) => {
-                numbers = std.order.max(numbers, math.dense_f32.panel_len(q.k, q.n))
+            Multiply(q) => if !q.packed {
+                let size = math.dense_f32.panel_len(list.len(q.b.rows), list.len(q.b.cols))
+                numbers = std.order.max(numbers, size)
             },
             Fold(_, _, _) | Take(_) => {},
         }

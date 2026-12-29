@@ -2,13 +2,15 @@
 //! Every sum runs serially in ascending index order, so results do not depend on blocking,
 //! vector width or worker count, and match a plain C loop compiled without contraction.
 
+// A panel holds sixteen columns, the last one eight when that is enough.
 const PANEL: u64 = 16
-
-const ROWS: u64 = 2
 
 const BLOCK_M: u64 = 128
 
-const BLOCK_K: u64 = 258
+const BLOCK_K: u64 = 256
+
+// From this depth the sixteen-wide tiles take four products a turn.
+const LONG: u64 = 64
 
 fn check(xs: List[f32], at: u64, n: u64) {
     let Some(end) = int.checked_add(at, n) else {
@@ -42,13 +44,141 @@ fn check_strided(xs: List[f32], at: u64, rows: u64, row_stride: u64, cols: u64, 
     check(xs, at, last + 1)
 }
 
-/// Length of the panel buffer `pack_panels` fills for a k x n operand.
-pub fn panel_len(k: u64, n: u64) -> u64 {
-    (n + PANEL - 1) / PANEL * PANEL * k
+fn strided(n: u64, stride: u64) -> List[u64] {
+    let mut out = list.filled(n, 0u64)
+    for i in 0u64 .. n {
+        out[i] = i * stride
+    }
+    out
 }
 
-/// Copies the k x n operand B, with B[p,j] at `b_at + p*row_stride + j*col_stride`, into
-/// column panels of sixteen for `accumulate_panels`. The last panel is padded with zeros.
+fn neighbours(xs: List[u64], from: u64, n: u64) -> bool {
+    for i in 1u64 .. n {
+        if xs[from + i] != xs[from] + i {
+            return false
+        }
+    }
+    true
+}
+
+fn panel_width(cols: u64) -> u64 {
+    if cols <= 8 {
+        8
+    } else {
+        PANEL
+    }
+}
+
+/// Length of the panel buffer `pack_panels` fills for a k x n operand.
+pub fn panel_len(k: u64, n: u64) -> u64 {
+    (n + 7) / 8 * 8 * k
+}
+
+// out[to + p*width + l] = x[r + steps[p] + l] for eight neighbouring lanes.
+fn move_eight(mut out: List[f32], to: u64, width: u64, x: List[f32], r: u64, steps: List[u64]) {
+    for p in 0u64 .. list.len(steps) {
+        let v: Simd[f32, 8] = list.lanes(x, r + steps[p])
+        list.set_lanes(mut out, to + p * width, v)
+    }
+}
+
+// out[to + p*width + l] = x[r[l] + steps[p]] for four lanes.
+fn move_four(
+    mut out: List[f32],
+    to: u64,
+    width: u64,
+    x: List[f32],
+    r0: u64,
+    r1: u64,
+    r2: u64,
+    r3: u64,
+    steps: List[u64],
+) {
+    let k = list.len(steps)
+    if r1 == r0 + 1 && r2 == r0 + 2 && r3 == r0 + 3 {
+        for p in 0u64 .. k {
+            let v: Simd[f32, 4] = list.lanes(x, r0 + steps[p])
+            list.set_lanes(mut out, to + p * width, v)
+        }
+        return
+    }
+    let mut p = 0u64
+    while p < k {
+        let s = steps[p]
+        if p + 4 <= k && steps[p + 1] == s + 1 && steps[p + 2] == s + 2 && steps[p + 3] == s + 3 {
+            let v0: Simd[f32, 4] = list.lanes(x, r0 + s)
+            let v1: Simd[f32, 4] = list.lanes(x, r1 + s)
+            let v2: Simd[f32, 4] = list.lanes(x, r2 + s)
+            let v3: Simd[f32, 4] = list.lanes(x, r3 + s)
+            let lo01 = simd.shuffle(v0, v1, [0, 4, 1, 5])
+            let hi01 = simd.shuffle(v0, v1, [2, 6, 3, 7])
+            let lo23 = simd.shuffle(v2, v3, [0, 4, 1, 5])
+            let hi23 = simd.shuffle(v2, v3, [2, 6, 3, 7])
+            let at = to + p * width
+            list.set_lanes(mut out, at, simd.shuffle(lo01, lo23, [0, 1, 4, 5]))
+            list.set_lanes(mut out, at + width, simd.shuffle(lo01, lo23, [2, 3, 6, 7]))
+            list.set_lanes(mut out, at + 2 * width, simd.shuffle(hi01, hi23, [0, 1, 4, 5]))
+            list.set_lanes(mut out, at + 3 * width, simd.shuffle(hi01, hi23, [2, 3, 6, 7]))
+            p += 4
+        } else {
+            let at = to + p * width
+            out[at] = x[r0 + s]
+            out[at + 1] = x[r1 + s]
+            out[at + 2] = x[r2 + s]
+            out[at + 3] = x[r3 + s]
+            p += 1
+        }
+    }
+}
+
+// out[to + p*width + l] = x[at + lanes[l] + steps[p]]. Lanes past the last repeat it.
+fn interleave(
+    mut out: List[f32],
+    to: u64,
+    width: u64,
+    x: List[f32],
+    at: u64,
+    lanes: List[u64],
+    steps: List[u64],
+) {
+    let last = list.len(lanes) - 1
+    let mut l = 0u64
+    while l < width {
+        let r0 = at + lanes[std.order.min(l, last)]
+        if l + 7 <= last && neighbours(lanes, l, 8) {
+            move_eight(mut out, to + l, width, x, r0, steps)
+            l += 8
+        } else {
+            let r1 = at + lanes[std.order.min(l + 1, last)]
+            let r2 = at + lanes[std.order.min(l + 2, last)]
+            let r3 = at + lanes[std.order.min(l + 3, last)]
+            move_four(mut out, to + l, width, x, r0, r1, r2, r3, steps)
+            l += 4
+        }
+    }
+}
+
+/// Copies the operand B with B[p,j] at `b_at + rows[p] + cols[j]` into column panels for
+/// `accumulate_gathered` or `accumulate_panels`.
+pub fn pack_gathered(
+    mut panels: List[f32],
+    panels_at: u64,
+    b: List[f32],
+    b_at: u64,
+    rows: List[u64],
+    cols: List[u64],
+) {
+    let n = list.len(cols)
+    let mut j = 0u64
+    while j < n {
+        let end = std.order.min(j + PANEL, n)
+        let to = panels_at + j * list.len(rows)
+        interleave(mut panels, to, panel_width(n - j), b, b_at, list.slice(cols, j, end), rows)
+        j += PANEL
+    }
+}
+
+/// `pack_gathered` for the k x n operand with B[p,j] at `b_at + p*row_stride + j*col_stride`.
 pub fn pack_panels(
     mut panels: List[f32],
     panels_at: u64,
@@ -59,196 +189,345 @@ pub fn pack_panels(
     k: u64,
     n: u64,
 ) {
-    check(panels, panels_at, panel_len(k, n))
-    check_strided(b, b_at, k, row_stride, n, col_stride)
-    let full = n / PANEL
-    for jp in 0u64 .. full {
-        let base = panels_at + jp * PANEL * k
-        let col = b_at + jp * PANEL * col_stride
-        if col_stride == 1 {
-            for p in 0u64 .. k {
-                let src = col + p * row_stride
-                let lo: Simd[f32, 8] = list.lanes(b, src)
-                let hi: Simd[f32, 8] = list.lanes(b, src + 8)
-                list.set_lanes(mut panels, base + p * PANEL, lo)
-                list.set_lanes(mut panels, base + p * PANEL + 8, hi)
-            }
-        } else if row_stride == 1 {
-            for q in 0u64 .. PANEL / 4 {
-                pack_four(mut panels, base + q * 4, b, col + q * 4 * col_stride, col_stride, k)
-            }
-        } else {
-            for jj in 0u64 .. PANEL {
-                let src = col + jj * col_stride
-                for p in 0u64 .. k {
-                    panels[base + p * PANEL + jj] = b[src + p * row_stride]
-                }
-            }
-        }
-    }
-    let rest = n - full * PANEL
-    if rest != 0 {
-        let base = panels_at + full * PANEL * k
-        list.fill_slice(mut panels, base, PANEL * k, 0.0f32)
-        for jj in 0u64 .. rest {
-            let src = b_at + (full * PANEL + jj) * col_stride
-            for p in 0u64 .. k {
-                panels[base + p * PANEL + jj] = b[src + p * row_stride]
-            }
-        }
-    }
+    pack_gathered(mut panels, panels_at, b, b_at, strided(k, row_stride), strided(n, col_stride))
 }
 
-// Writes the four rows of `k` values at `b_at`, `stride` apart, as four neighbouring columns
-// of a panel.
-fn pack_four(mut panels: List[f32], at: u64, b: List[f32], b_at: u64, stride: u64, k: u64) {
-    let k4 = k / 4
-    for q in 0u64 .. k4 {
-        let from = b_at + q * 4
-        let r0: Simd[f32, 4] = list.lanes(b, from)
-        let r1: Simd[f32, 4] = list.lanes(b, from + stride)
-        let r2: Simd[f32, 4] = list.lanes(b, from + 2 * stride)
-        let r3: Simd[f32, 4] = list.lanes(b, from + 3 * stride)
-        let lo01 = simd.shuffle(r0, r1, [0, 4, 1, 5])
-        let hi01 = simd.shuffle(r0, r1, [2, 6, 3, 7])
-        let lo23 = simd.shuffle(r2, r3, [0, 4, 1, 5])
-        let hi23 = simd.shuffle(r2, r3, [2, 6, 3, 7])
-        let to = at + q * 4 * PANEL
-        list.set_lanes(mut panels, to, simd.shuffle(lo01, lo23, [0, 1, 4, 5]))
-        list.set_lanes(mut panels, to + PANEL, simd.shuffle(lo01, lo23, [2, 3, 6, 7]))
-        list.set_lanes(mut panels, to + 2 * PANEL, simd.shuffle(hi01, hi23, [0, 1, 4, 5]))
-        list.set_lanes(mut panels, to + 3 * PANEL, simd.shuffle(hi01, hi23, [2, 3, 6, 7]))
+fn tile_4x16(mut c: List[f32], at: u64, ldc: u64, a: List[f32], b: List[f32], k: u64) {
+    let mut x00: Simd[f32, 8] = list.lanes(c, at)
+    let mut x01: Simd[f32, 8] = list.lanes(c, at + 8)
+    let mut x10: Simd[f32, 8] = list.lanes(c, at + ldc)
+    let mut x11: Simd[f32, 8] = list.lanes(c, at + ldc + 8)
+    let mut x20: Simd[f32, 8] = list.lanes(c, at + 2 * ldc)
+    let mut x21: Simd[f32, 8] = list.lanes(c, at + 2 * ldc + 8)
+    let mut x30: Simd[f32, 8] = list.lanes(c, at + 3 * ldc)
+    let mut x31: Simd[f32, 8] = list.lanes(c, at + 3 * ldc + 8)
+    let fours = if k < LONG {
+        0
+    } else {
+        k / 4
     }
-    for p in k4 * 4 .. k {
-        for r in 0u64 .. 4 {
-            panels[at + p * PANEL + r] = b[b_at + r * stride + p]
-        }
+    for q in 0u64 .. fours {
+        let b0a: Simd[f32, 8] = list.lanes(b, q * 64)
+        let b1a: Simd[f32, 8] = list.lanes(b, q * 64 + 8)
+        let s0a: Simd[f32, 8] = simd.splat(a[q * 16])
+        x00 = simd.add(x00, simd.mul(s0a, b0a))
+        x01 = simd.add(x01, simd.mul(s0a, b1a))
+        let s1a: Simd[f32, 8] = simd.splat(a[q * 16 + 1])
+        x10 = simd.add(x10, simd.mul(s1a, b0a))
+        x11 = simd.add(x11, simd.mul(s1a, b1a))
+        let s2a: Simd[f32, 8] = simd.splat(a[q * 16 + 2])
+        x20 = simd.add(x20, simd.mul(s2a, b0a))
+        x21 = simd.add(x21, simd.mul(s2a, b1a))
+        let s3a: Simd[f32, 8] = simd.splat(a[q * 16 + 3])
+        x30 = simd.add(x30, simd.mul(s3a, b0a))
+        x31 = simd.add(x31, simd.mul(s3a, b1a))
+        let b0b: Simd[f32, 8] = list.lanes(b, q * 64 + 16)
+        let b1b: Simd[f32, 8] = list.lanes(b, q * 64 + 24)
+        let s0b: Simd[f32, 8] = simd.splat(a[q * 16 + 4])
+        x00 = simd.add(x00, simd.mul(s0b, b0b))
+        x01 = simd.add(x01, simd.mul(s0b, b1b))
+        let s1b: Simd[f32, 8] = simd.splat(a[q * 16 + 5])
+        x10 = simd.add(x10, simd.mul(s1b, b0b))
+        x11 = simd.add(x11, simd.mul(s1b, b1b))
+        let s2b: Simd[f32, 8] = simd.splat(a[q * 16 + 6])
+        x20 = simd.add(x20, simd.mul(s2b, b0b))
+        x21 = simd.add(x21, simd.mul(s2b, b1b))
+        let s3b: Simd[f32, 8] = simd.splat(a[q * 16 + 7])
+        x30 = simd.add(x30, simd.mul(s3b, b0b))
+        x31 = simd.add(x31, simd.mul(s3b, b1b))
+        let b0c: Simd[f32, 8] = list.lanes(b, q * 64 + 32)
+        let b1c: Simd[f32, 8] = list.lanes(b, q * 64 + 40)
+        let s0c: Simd[f32, 8] = simd.splat(a[q * 16 + 8])
+        x00 = simd.add(x00, simd.mul(s0c, b0c))
+        x01 = simd.add(x01, simd.mul(s0c, b1c))
+        let s1c: Simd[f32, 8] = simd.splat(a[q * 16 + 9])
+        x10 = simd.add(x10, simd.mul(s1c, b0c))
+        x11 = simd.add(x11, simd.mul(s1c, b1c))
+        let s2c: Simd[f32, 8] = simd.splat(a[q * 16 + 10])
+        x20 = simd.add(x20, simd.mul(s2c, b0c))
+        x21 = simd.add(x21, simd.mul(s2c, b1c))
+        let s3c: Simd[f32, 8] = simd.splat(a[q * 16 + 11])
+        x30 = simd.add(x30, simd.mul(s3c, b0c))
+        x31 = simd.add(x31, simd.mul(s3c, b1c))
+        let b0d: Simd[f32, 8] = list.lanes(b, q * 64 + 48)
+        let b1d: Simd[f32, 8] = list.lanes(b, q * 64 + 56)
+        let s0d: Simd[f32, 8] = simd.splat(a[q * 16 + 12])
+        x00 = simd.add(x00, simd.mul(s0d, b0d))
+        x01 = simd.add(x01, simd.mul(s0d, b1d))
+        let s1d: Simd[f32, 8] = simd.splat(a[q * 16 + 13])
+        x10 = simd.add(x10, simd.mul(s1d, b0d))
+        x11 = simd.add(x11, simd.mul(s1d, b1d))
+        let s2d: Simd[f32, 8] = simd.splat(a[q * 16 + 14])
+        x20 = simd.add(x20, simd.mul(s2d, b0d))
+        x21 = simd.add(x21, simd.mul(s2d, b1d))
+        let s3d: Simd[f32, 8] = simd.splat(a[q * 16 + 15])
+        x30 = simd.add(x30, simd.mul(s3d, b0d))
+        x31 = simd.add(x31, simd.mul(s3d, b1d))
     }
-}
-
-// Interleaves two rows of `k` values.
-fn pack_pair(mut ap: List[f32], at: u64, a: List[f32], x_at: u64, y_at: u64, k: u64) {
-    let k4 = k / 4
-    for q in 0u64 .. k4 {
-        let x: Simd[f32, 4] = list.lanes(a, x_at + q * 4)
-        let y: Simd[f32, 4] = list.lanes(a, y_at + q * 4)
-        list.set_lanes(mut ap, at + q * 8, simd.shuffle(x, y, [0, 4, 1, 5]))
-        list.set_lanes(mut ap, at + q * 8 + 4, simd.shuffle(x, y, [2, 6, 3, 7]))
-    }
-    for p in k4 * 4 .. k {
-        ap[at + p * 2] = a[x_at + p]
-        ap[at + p * 2 + 1] = a[y_at + p]
-    }
-}
-
-// Packs eight neighbouring columns of `k` rows, `stride` apart, as four pairs.
-fn pack_columns(mut ap: List[f32], at: u64, a: List[f32], a_at: u64, stride: u64, k: u64) {
-    let k2 = k / 2
-    for q in 0u64 .. k2 {
-        let from = a_at + q * 2 * stride
-        let x0: Simd[f32, 4] = list.lanes(a, from)
-        let x1: Simd[f32, 4] = list.lanes(a, from + 4)
-        let y0: Simd[f32, 4] = list.lanes(a, from + stride)
-        let y1: Simd[f32, 4] = list.lanes(a, from + stride + 4)
-        let to = at + q * 4
-        list.set_lanes(mut ap, to, simd.shuffle(x0, y0, [0, 1, 4, 5]))
-        list.set_lanes(mut ap, to + 2 * k, simd.shuffle(x0, y0, [2, 3, 6, 7]))
-        list.set_lanes(mut ap, to + 4 * k, simd.shuffle(x1, y1, [0, 1, 4, 5]))
-        list.set_lanes(mut ap, to + 6 * k, simd.shuffle(x1, y1, [2, 3, 6, 7]))
-    }
-    for p in k2 * 2 .. k {
-        for r in 0u64 .. 8 {
-            ap[at + r / 2 * 2 * k + p * 2 + r % 2] = a[a_at + p * stride + r]
-        }
-    }
-}
-
-// Packs `rows` rows of `k` values in pairs. A single last row is paired with zeros.
-fn pack_rows(
-    mut ap: List[f32],
-    a: List[f32],
-    a_at: u64,
-    a_row: u64,
-    a_col: u64,
-    rows: u64,
-    k: u64,
-) {
-    let mut i = 0u64
-    while i < rows {
-        let at = a_at + i * a_row
-        if a_row == 1 && rows - i >= 8 {
-            pack_columns(mut ap, i * k, a, at, a_col, k)
-            i += 8
-        } else {
-            if a_col == 1 && rows - i >= ROWS {
-                pack_pair(mut ap, i * k, a, at, at + a_row, k)
-            } else {
-                for p in 0u64 .. k {
-                    ap[i * k + p * ROWS] = a[at + p * a_col]
-                    ap[i * k + p * ROWS + 1] = if rows - i >= ROWS {
-                        a[at + a_row + p * a_col]
-                    } else {
-                        0.0f32
-                    }
-                }
-            }
-            i += ROWS
-        }
-    }
-}
-
-fn tile(mut c: List[f32], c_at: u64, ldc: u64, a: List[f32], b: List[f32], k: u64) {
-    let mut x00: Simd[f32, 8] = list.lanes(c, c_at)
-    let mut x01: Simd[f32, 8] = list.lanes(c, c_at + 8)
-    let mut x10: Simd[f32, 8] = list.lanes(c, c_at + ldc)
-    let mut x11: Simd[f32, 8] = list.lanes(c, c_at + ldc + 8)
-    let ku = k / 3
-    for q in 0u64 .. ku {
-        let pa = q * 6
-        let pb = q * 48
-        let b00: Simd[f32, 8] = list.lanes(b, pb)
-        let b01: Simd[f32, 8] = list.lanes(b, pb + 8)
-        let s00: Simd[f32, 8] = simd.splat(a[pa])
-        x00 = simd.add(x00, simd.mul(s00, b00))
-        x01 = simd.add(x01, simd.mul(s00, b01))
-        let s01: Simd[f32, 8] = simd.splat(a[pa + 1])
-        x10 = simd.add(x10, simd.mul(s01, b00))
-        x11 = simd.add(x11, simd.mul(s01, b01))
-        let b10: Simd[f32, 8] = list.lanes(b, pb + 16)
-        let b11: Simd[f32, 8] = list.lanes(b, pb + 24)
-        let s10: Simd[f32, 8] = simd.splat(a[pa + 2])
-        x00 = simd.add(x00, simd.mul(s10, b10))
-        x01 = simd.add(x01, simd.mul(s10, b11))
-        let s11: Simd[f32, 8] = simd.splat(a[pa + 3])
-        x10 = simd.add(x10, simd.mul(s11, b10))
-        x11 = simd.add(x11, simd.mul(s11, b11))
-        let b20: Simd[f32, 8] = list.lanes(b, pb + 32)
-        let b21: Simd[f32, 8] = list.lanes(b, pb + 40)
-        let s20: Simd[f32, 8] = simd.splat(a[pa + 4])
-        x00 = simd.add(x00, simd.mul(s20, b20))
-        x01 = simd.add(x01, simd.mul(s20, b21))
-        let s21: Simd[f32, 8] = simd.splat(a[pa + 5])
-        x10 = simd.add(x10, simd.mul(s21, b20))
-        x11 = simd.add(x11, simd.mul(s21, b21))
-    }
-    for p in ku * 3 .. k {
+    for p in fours * 4 .. k {
         let b0: Simd[f32, 8] = list.lanes(b, p * 16)
         let b1: Simd[f32, 8] = list.lanes(b, p * 16 + 8)
-        let s0: Simd[f32, 8] = simd.splat(a[p * 2])
+        let s0: Simd[f32, 8] = simd.splat(a[p * 4])
         x00 = simd.add(x00, simd.mul(s0, b0))
         x01 = simd.add(x01, simd.mul(s0, b1))
-        let s1: Simd[f32, 8] = simd.splat(a[p * 2 + 1])
+        let s1: Simd[f32, 8] = simd.splat(a[p * 4 + 1])
+        x10 = simd.add(x10, simd.mul(s1, b0))
+        x11 = simd.add(x11, simd.mul(s1, b1))
+        let s2: Simd[f32, 8] = simd.splat(a[p * 4 + 2])
+        x20 = simd.add(x20, simd.mul(s2, b0))
+        x21 = simd.add(x21, simd.mul(s2, b1))
+        let s3: Simd[f32, 8] = simd.splat(a[p * 4 + 3])
+        x30 = simd.add(x30, simd.mul(s3, b0))
+        x31 = simd.add(x31, simd.mul(s3, b1))
+    }
+    list.set_lanes(mut c, at, x00)
+    list.set_lanes(mut c, at + 8, x01)
+    list.set_lanes(mut c, at + ldc, x10)
+    list.set_lanes(mut c, at + ldc + 8, x11)
+    list.set_lanes(mut c, at + 2 * ldc, x20)
+    list.set_lanes(mut c, at + 2 * ldc + 8, x21)
+    list.set_lanes(mut c, at + 3 * ldc, x30)
+    list.set_lanes(mut c, at + 3 * ldc + 8, x31)
+}
+
+fn tile_2x16(mut c: List[f32], at: u64, ldc: u64, a: List[f32], b: List[f32], k: u64) {
+    let mut x00: Simd[f32, 8] = list.lanes(c, at)
+    let mut x01: Simd[f32, 8] = list.lanes(c, at + 8)
+    let mut x10: Simd[f32, 8] = list.lanes(c, at + ldc)
+    let mut x11: Simd[f32, 8] = list.lanes(c, at + ldc + 8)
+    let fours = if k < LONG {
+        0
+    } else {
+        k / 4
+    }
+    for q in 0u64 .. fours {
+        let b0a: Simd[f32, 8] = list.lanes(b, q * 64)
+        let b1a: Simd[f32, 8] = list.lanes(b, q * 64 + 8)
+        let s0a: Simd[f32, 8] = simd.splat(a[q * 16])
+        x00 = simd.add(x00, simd.mul(s0a, b0a))
+        x01 = simd.add(x01, simd.mul(s0a, b1a))
+        let s1a: Simd[f32, 8] = simd.splat(a[q * 16 + 1])
+        x10 = simd.add(x10, simd.mul(s1a, b0a))
+        x11 = simd.add(x11, simd.mul(s1a, b1a))
+        let b0b: Simd[f32, 8] = list.lanes(b, q * 64 + 16)
+        let b1b: Simd[f32, 8] = list.lanes(b, q * 64 + 24)
+        let s0b: Simd[f32, 8] = simd.splat(a[q * 16 + 4])
+        x00 = simd.add(x00, simd.mul(s0b, b0b))
+        x01 = simd.add(x01, simd.mul(s0b, b1b))
+        let s1b: Simd[f32, 8] = simd.splat(a[q * 16 + 5])
+        x10 = simd.add(x10, simd.mul(s1b, b0b))
+        x11 = simd.add(x11, simd.mul(s1b, b1b))
+        let b0c: Simd[f32, 8] = list.lanes(b, q * 64 + 32)
+        let b1c: Simd[f32, 8] = list.lanes(b, q * 64 + 40)
+        let s0c: Simd[f32, 8] = simd.splat(a[q * 16 + 8])
+        x00 = simd.add(x00, simd.mul(s0c, b0c))
+        x01 = simd.add(x01, simd.mul(s0c, b1c))
+        let s1c: Simd[f32, 8] = simd.splat(a[q * 16 + 9])
+        x10 = simd.add(x10, simd.mul(s1c, b0c))
+        x11 = simd.add(x11, simd.mul(s1c, b1c))
+        let b0d: Simd[f32, 8] = list.lanes(b, q * 64 + 48)
+        let b1d: Simd[f32, 8] = list.lanes(b, q * 64 + 56)
+        let s0d: Simd[f32, 8] = simd.splat(a[q * 16 + 12])
+        x00 = simd.add(x00, simd.mul(s0d, b0d))
+        x01 = simd.add(x01, simd.mul(s0d, b1d))
+        let s1d: Simd[f32, 8] = simd.splat(a[q * 16 + 13])
+        x10 = simd.add(x10, simd.mul(s1d, b0d))
+        x11 = simd.add(x11, simd.mul(s1d, b1d))
+    }
+    for p in fours * 4 .. k {
+        let b0: Simd[f32, 8] = list.lanes(b, p * 16)
+        let b1: Simd[f32, 8] = list.lanes(b, p * 16 + 8)
+        let s0: Simd[f32, 8] = simd.splat(a[p * 4])
+        x00 = simd.add(x00, simd.mul(s0, b0))
+        x01 = simd.add(x01, simd.mul(s0, b1))
+        let s1: Simd[f32, 8] = simd.splat(a[p * 4 + 1])
         x10 = simd.add(x10, simd.mul(s1, b0))
         x11 = simd.add(x11, simd.mul(s1, b1))
     }
-    list.set_lanes(mut c, c_at, x00)
-    list.set_lanes(mut c, c_at + 8, x01)
-    list.set_lanes(mut c, c_at + ldc, x10)
-    list.set_lanes(mut c, c_at + ldc + 8, x11)
+    list.set_lanes(mut c, at, x00)
+    list.set_lanes(mut c, at + 8, x01)
+    list.set_lanes(mut c, at + ldc, x10)
+    list.set_lanes(mut c, at + ldc + 8, x11)
 }
 
-/// C += A * B for C (m x n, rows `n` apart at `c_at`), A(i,p) at `a_at + i*a_row + p*a_col`,
-/// and B packed by `pack_panels`. Each C[i,j] adds A(i,0)*B[0,j], A(i,1)*B[1,j], ... in order.
+fn tile_8x8(mut c: List[f32], at: u64, ldc: u64, a: List[f32], b: List[f32], k: u64) {
+    let low = list.slice(a, 0, 4 * k)
+    let high = list.slice(a, 4 * k, 8 * k)
+    let mut x0: Simd[f32, 8] = list.lanes(c, at)
+    let mut x1: Simd[f32, 8] = list.lanes(c, at + ldc)
+    let mut x2: Simd[f32, 8] = list.lanes(c, at + 2 * ldc)
+    let mut x3: Simd[f32, 8] = list.lanes(c, at + 3 * ldc)
+    let mut x4: Simd[f32, 8] = list.lanes(c, at + 4 * ldc)
+    let mut x5: Simd[f32, 8] = list.lanes(c, at + 5 * ldc)
+    let mut x6: Simd[f32, 8] = list.lanes(c, at + 6 * ldc)
+    let mut x7: Simd[f32, 8] = list.lanes(c, at + 7 * ldc)
+    for p in 0u64 .. k {
+        let b0: Simd[f32, 8] = list.lanes(b, p * 8)
+        let s0: Simd[f32, 8] = simd.splat(low[p * 4])
+        x0 = simd.add(x0, simd.mul(s0, b0))
+        let s1: Simd[f32, 8] = simd.splat(low[p * 4 + 1])
+        x1 = simd.add(x1, simd.mul(s1, b0))
+        let s2: Simd[f32, 8] = simd.splat(low[p * 4 + 2])
+        x2 = simd.add(x2, simd.mul(s2, b0))
+        let s3: Simd[f32, 8] = simd.splat(low[p * 4 + 3])
+        x3 = simd.add(x3, simd.mul(s3, b0))
+        let s4: Simd[f32, 8] = simd.splat(high[p * 4])
+        x4 = simd.add(x4, simd.mul(s4, b0))
+        let s5: Simd[f32, 8] = simd.splat(high[p * 4 + 1])
+        x5 = simd.add(x5, simd.mul(s5, b0))
+        let s6: Simd[f32, 8] = simd.splat(high[p * 4 + 2])
+        x6 = simd.add(x6, simd.mul(s6, b0))
+        let s7: Simd[f32, 8] = simd.splat(high[p * 4 + 3])
+        x7 = simd.add(x7, simd.mul(s7, b0))
+    }
+    list.set_lanes(mut c, at, x0)
+    list.set_lanes(mut c, at + ldc, x1)
+    list.set_lanes(mut c, at + 2 * ldc, x2)
+    list.set_lanes(mut c, at + 3 * ldc, x3)
+    list.set_lanes(mut c, at + 4 * ldc, x4)
+    list.set_lanes(mut c, at + 5 * ldc, x5)
+    list.set_lanes(mut c, at + 6 * ldc, x6)
+    list.set_lanes(mut c, at + 7 * ldc, x7)
+}
+
+fn tile_4x8(mut c: List[f32], at: u64, ldc: u64, a: List[f32], b: List[f32], k: u64) {
+    let mut x0: Simd[f32, 8] = list.lanes(c, at)
+    let mut x1: Simd[f32, 8] = list.lanes(c, at + ldc)
+    let mut x2: Simd[f32, 8] = list.lanes(c, at + 2 * ldc)
+    let mut x3: Simd[f32, 8] = list.lanes(c, at + 3 * ldc)
+    for p in 0u64 .. k {
+        let b0: Simd[f32, 8] = list.lanes(b, p * 8)
+        let s0: Simd[f32, 8] = simd.splat(a[p * 4])
+        x0 = simd.add(x0, simd.mul(s0, b0))
+        let s1: Simd[f32, 8] = simd.splat(a[p * 4 + 1])
+        x1 = simd.add(x1, simd.mul(s1, b0))
+        let s2: Simd[f32, 8] = simd.splat(a[p * 4 + 2])
+        x2 = simd.add(x2, simd.mul(s2, b0))
+        let s3: Simd[f32, 8] = simd.splat(a[p * 4 + 3])
+        x3 = simd.add(x3, simd.mul(s3, b0))
+    }
+    list.set_lanes(mut c, at, x0)
+    list.set_lanes(mut c, at + ldc, x1)
+    list.set_lanes(mut c, at + 2 * ldc, x2)
+    list.set_lanes(mut c, at + 3 * ldc, x3)
+}
+
+fn run_tile(
+    mut c: List[f32],
+    at: u64,
+    ldc: u64,
+    a: List[f32],
+    b: List[f32],
+    k: u64,
+    width: u64,
+    rows: u64,
+) {
+    if width == PANEL {
+        if rows > 2 {
+            tile_4x16(mut c, at, ldc, a, b, k)
+        } else {
+            tile_2x16(mut c, at, ldc, a, b, k)
+        }
+    } else if rows > 4 {
+        tile_8x8(mut c, at, ldc, a, b, k)
+    } else {
+        tile_4x8(mut c, at, ldc, a, b, k)
+    }
+}
+
+/// Room a product packs its left operand into, kept between calls.
+pub opaque type Packing {
+    left: List[f32],
+    edge: List[f32]
+}
+
+pub fn packing() -> Packing {
+    Packing(left: list.new(), edge: list.filled(64, 0.0f32))
+}
+
+/// C += A * B for C[i,j] at `c_at + i*ldc + j`, A[i,p] at `a_at + rows[i] + cols[p]`, and B of
+/// `n` columns packed by `pack_gathered`. Each C[i,j] adds A[i,0]*B[0,j], A[i,1]*B[1,j], ... in
+/// order. A row-major B of exactly eight or sixteen columns is its own packed form.
+pub fn accumulate_gathered(
+    mut c: List[f32],
+    c_at: u64,
+    ldc: u64,
+    a: List[f32],
+    a_at: u64,
+    rows: List[u64],
+    cols: List[u64],
+    panels: List[f32],
+    panels_at: u64,
+    n: u64,
+    mut room: Packing,
+) {
+    let m = list.len(rows)
+    let k = list.len(cols)
+    if m == 0 || n == 0 || k == 0 {
+        return
+    }
+    let need = (std.order.min(m, BLOCK_M) + 3) / 4 * 4 * std.order.min(k, BLOCK_K)
+    let have = list.len(room.left)
+    if have < need {
+        list.fill(mut room.left, need - have, 0.0f32)
+    }
+    let mut p0 = 0u64
+    while p0 < k {
+        let kc = std.order.min(k - p0, BLOCK_K)
+        let steps = list.slice(cols, p0, p0 + kc)
+        let mut i0 = 0u64
+        while i0 < m {
+            let mc = std.order.min(m - i0, BLOCK_M)
+            let mut i = 0u64
+            while i < mc {
+                let four = list.slice(rows, i0 + i, i0 + std.order.min(i + 4, mc))
+                interleave(mut room.left, i * kc, 4, a, a_at, four, steps)
+                i += 4
+            }
+            let mut j = 0u64
+            while j < n {
+                let width = panel_width(n - j)
+                let used = std.order.min(n - j, width)
+                let from = panels_at + j * k + p0 * width
+                let b = list.slice(panels, from, from + kc * width)
+                let high = 64 / width
+                i = 0
+                while i < mc {
+                    let left = std.order.min(mc - i, high)
+                    let at = c_at + (i0 + i) * ldc + j
+                    let ap = list.slice(room.left, i * kc, (i + (left + 3) / 4 * 4) * kc)
+                    if used == width && (left % 4 == 0 || left == 2 && width == PANEL) {
+                        run_tile(mut c, at, ldc, ap, b, kc, width, left)
+                    } else {
+                        for r in 0u64 .. left {
+                            let row = at + r * ldc
+                            list.copy_from_slice(
+                                mut room.edge,
+                                r * width,
+                                list.slice(c, row, row + used),
+                            )
+                        }
+                        run_tile(mut room.edge, 0, width, ap, b, kc, width, left)
+                        for r in 0u64 .. left {
+                            list.copy_from_slice(
+                                mut c,
+                                at + r * ldc,
+                                list.slice(room.edge, r * width, r * width + used),
+                            )
+                        }
+                    }
+                    i += high
+                }
+                j += PANEL
+            }
+            i0 += BLOCK_M
+        }
+        p0 += BLOCK_K
+    }
+}
+
+/// C += A * B for C (m x n, rows `n` apart at `c_at`), A[i,p] at `a_at + i*a_row + p*a_col`,
+/// and B packed by `pack_panels`, adding as `accumulate_gathered` does.
 pub fn accumulate_panels(
     mut c: List[f32],
     c_at: u64,
@@ -262,64 +541,10 @@ pub fn accumulate_panels(
     n: u64,
     k: u64,
 ) {
-    check2(c, c_at, m, n)
-    check_strided(a, a_at, m, a_row, k, a_col)
-    check(panels, panels_at, panel_len(k, n))
-    if m == 0 || n == 0 || k == 0 {
-        return
-    }
-    let mut ap: List[f32] = list.new()
-    list.fill(
-        mut ap,
-        std.order.min(m + ROWS - 1, BLOCK_M) / ROWS * ROWS * std.order.min(k, BLOCK_K),
-        0.0f32,
-    )
-    let mut edge: List[f32] = list.new()
-    list.fill(mut edge, ROWS * PANEL, 0.0f32)
-    let mut p0 = 0u64
-    while p0 < k {
-        let kc = std.order.min(k - p0, BLOCK_K)
-        let mut i0 = 0u64
-        while i0 < m {
-            let mc = std.order.min(m - i0, BLOCK_M)
-            pack_rows(mut ap, a, a_at + i0 * a_row + p0 * a_col, a_row, a_col, mc, kc)
-            let mut j = 0u64
-            while j < n {
-                let cols = std.order.min(n - j, PANEL)
-                let pan = panels_at + j * k + p0 * PANEL
-                let b = list.slice(panels, pan, pan + kc * PANEL)
-                let mut i = 0u64
-                while i < mc {
-                    let rows = std.order.min(mc - i, ROWS)
-                    let at = c_at + (i0 + i) * n + j
-                    let ai = list.slice(ap, i * kc, (i + ROWS) * kc)
-                    if rows == ROWS && cols == PANEL {
-                        tile(mut c, at, n, ai, b, kc)
-                    } else {
-                        for r in 0u64 .. rows {
-                            list.copy_from_slice(
-                                mut edge,
-                                r * PANEL,
-                                list.slice(c, at + r * n, at + r * n + cols),
-                            )
-                        }
-                        tile(mut edge, 0, PANEL, ai, b, kc)
-                        for r in 0u64 .. rows {
-                            list.copy_from_slice(
-                                mut c,
-                                at + r * n,
-                                list.slice(edge, r * PANEL, r * PANEL + cols),
-                            )
-                        }
-                    }
-                    i += ROWS
-                }
-                j += PANEL
-            }
-            i0 += BLOCK_M
-        }
-        p0 += BLOCK_K
-    }
+    let mut room = packing()
+    let rows = strided(m, a_row)
+    let cols = strided(k, a_col)
+    accumulate_gathered(mut c, c_at, n, a, a_at, rows, cols, panels, panels_at, n, mut room)
 }
 
 /// Sets each of the `m` rows of the m x n block at `c_at` to the n values at `row_at`.

@@ -89,12 +89,12 @@ fn products_match(m: u64, n: u64, k: u64) -> Result[(), String] {
 }
 
 /// bug: A wrong row or depth block boundary, column tail offset, panel padding or unrolled-step
-/// remainder drops or repeats a product for shapes that are not multiples of the tile.
+/// remainder drops or repeats a product for shapes that are not multiples of a tile.
 /// oracle: Products and sums of small integers, exact in both f64 and f32.
 @test
 pub fn accumulate_matches_integer_products() -> Result[(), String] {
-    products_match(11, 11, 6)?
-    products_match(11, 35, 7)?
-    products_match(131, 17, 263)?
+    products_match(10, 27, 7)?
+    products_match(11, 35, 67)?
+    products_match(133, 17, 263)?
     Ok(())
 }

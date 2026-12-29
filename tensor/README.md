@@ -185,7 +185,7 @@ calling thread.
 * Strict FP32 arithmetic rounds each product and addition separately. Sums and
   repeated index additions start at positive zero and visit logical row-major
   input order, independent of strides or axis-list order. Matrix products use
-  `math.dense_f32` strided packing and ascending contraction index.
+  `math.dense_f32` packing and ascending contraction index.
   `Exp`, `Ln` and `Tanh` use `math.elementary_f32`.
 * `Mean` divides the ordered sum once by the integer group size converted to
   FP32 once. Empty sums are positive zero. Mean, max and first-max refuse a
