@@ -159,7 +159,7 @@ jobs:
         with:
           repository: hirsel-lang/gfx
           ref: 5078b530bb9edee2e5f5a3ec783508ef6d03f9df
-          path: gfx
+          path: math/gfx
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
@@ -175,12 +175,19 @@ jobs:
           end = text.index('    tests: Some(Tests(', start)
           deps = '''    dependencies: [
               ("tensor", Path(package: "hirsel.ai/tensor", major: 1, path: "../tensor", authority: [])),
-              ("gfx", Path(package: "hirsel.ai/gfx", major: 1, path: "../../gfx", authority: [Foreign])),
-              ("shader", Path(package: "hirsel.ai/gfx/shader", major: 1, path: "../../gfx/shader", authority: [])),
+              ("gfx", Path(package: "hirsel.ai/gfx", major: 1, path: "../gfx", authority: [Foreign])),
+              ("shader", Path(package: "hirsel.ai/gfx/shader", major: 1, path: "../gfx/shader", authority: [])),
               ("std", Toolchain(package: "std", major: 1, authority: [])),
           ],
           '''
           root.write_text(text[:start] + deps + text[end:])
+          workspace = Path('math/hirsel.hdata')
+          text = workspace.read_text()
+          members = 'members: ["tools/bench", "gpt2", "tensor", "examples/tensor_train", "tensor_gpu"]'
+          replacement = 'members: ["tools/bench", "gpt2", "tensor", "examples/tensor_train", "tensor_gpu", "gfx", "gfx/shader"]'
+          if members not in text:
+              raise SystemExit('math workspace members changed')
+          workspace.write_text(text.replace(members, replacement, 1))
           PY
           printf 'gpu\n' > math/examples/tensor_train/mode
           cd math
