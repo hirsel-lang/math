@@ -153,3 +153,25 @@ SOFTWARE.
   and Arbitrary-Order Statistical Moments", SAND2008-6212, 2008.
 - C. Loader, "Fast and Accurate Computation of Binomial Probabilities", 2000.
 - J. Arvo, "Transforming Axis-Aligned Bounding Boxes", *Graphics Gems*, 1990.
+
+## Optical Recognition of Handwritten Digits
+
+E. Alpaydin and C. Kaynak (1998), [Optical Recognition of Handwritten
+Digits](https://doi.org/10.24432/C50P49), UCI Machine Learning Repository.
+The [dataset page](https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits)
+licenses the data under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+`examples/tensor_train/optdigits.bin` is a binary conversion of the two
+8×8 files in the [UCI archive](https://archive.ics.uci.edu/static/public/80/optical+recognition+of+handwritten+digits.zip).
+Read `optdigits.tra` followed by `optdigits.tes` in file order. For each
+row write each comma-separated decimal integer as one unsigned byte,
+without delimiters or newlines. Each record has 64 pixel counts (0–16)
+and a digit (0–9). The conversion preserves all values and the original
+split of 3,823 training and 1,797 test records.
+
+| File | SHA-256 |
+| --- | --- |
+| UCI archive | `0d7b054fea010270e9b3f06411c654c5e59547732ad626381980baffe0a23fb0` |
+| `optdigits.tra` | `e1b683cc211604fe8fd8c4417e6a69f31380e0c61d4af22e93cc21e9257ffedd` |
+| `optdigits.tes` | `6ebb3d2fee246a4e99363262ddf8a00a3c41bee6014c373ed9d9216ba7f651b8` |
+| `optdigits.bin` | `a88fcce34a8912ee99fb04893ce831c603fcf73799df3c49e93ec05a736beef2` |

@@ -1,0 +1,178 @@
+//! One graph for convolution, classification, differentiation and AdamW.
+
+type Classifier {
+    training: tensor.Training,
+    inference: tensor.Plan,
+    initial: List[tensor.Feed]
+}
+
+// Match the reference digit model's 32-bit LCG and FP64 scaling exactly.
+fn reference_weights(mut seed: u64, n: u64, radius: f64) -> List[f32] {
+    let mut values = list.filled(n, 0.0f32)
+    for i in 0u64 .. n {
+        seed = (1664525 * seed + 1013904223) & 0xffffffff
+        let bits: f64 = float.from_int(seed >> 16)
+        values[i] = float.narrow(-radius + bits * (2.0 * radius / 65536.0))
+    }
+    take values
+}
+
+fn classifier(side: u64, rate: f32) -> Result[Classifier, String] {
+    let mut g = tensor.new()
+    let x = tensor.input(mut g, "images", [BATCH, 1, side, side])?
+    let y = tensor.input(mut g, "targets", [BATCH, 10])?
+    let width = (side - 2) / 2
+    let features = 8 * width * width
+    let names: List[String] = ["conv_w", "conv_b", "fc_w", "fc_b"]
+    let dims: List[List[u64]] = [[8, 1, 3, 3], [8], [features, 10], [10]]
+    let radii: List[f64] = [0.3, 0.1, 0.05, 0.05]
+    let mut seed = 77777u64
+    let mut rng = std.rand.new(1, 2)
+    let mut params: List[tensor.Value] = []
+    let mut initial: List[tensor.Feed] = []
+    for i in 0u64 .. 4 {
+        let w = tensor.input(mut g, names[i], dims[i])?
+        list.push(mut params, w)
+        let values = if side == 28 {
+            reference_weights(mut seed, tensor.nodes(g)[w.id].shape.count, radii[i])
+        } else {
+            let r = float.narrow(radii[i])
+            tensor.uniform(mut rng, dims[i], -r, r)?
+        }
+        list.push(mut initial, tensor.Feed(name: clone(names[i]), data: take values))
+    }
+    let z = tensor.conv2d(mut g, x, params[0], params[1], 1, 0)?
+    let active = tensor.relu(mut g, z)?
+    let pooled = tensor.max_pool2d(mut g, active, 2, 2, 0)?
+    let flat = tensor.reshape(mut g, pooled, [BATCH, features])?
+    let logits = tensor.linear(mut g, flat, params[2], params[3])?
+    let inference = tensor.plan(g, [logits])?
+    let loss = tensor.cross_entropy(mut g, logits, y)?
+    let grads = tensor.gradients(mut g, loss, params)?
+    let cfg = tensor.AdamConfig(
+        rate: rate,
+        beta1: 0.9,
+        beta2: 0.999,
+        epsilon: 1e-8f32,
+        decay: 0.01f32,
+    )
+    let updates = tensor.updates(mut g, params, grads, tensor.AdamW(cfg))?
+    let training = tensor.training_plan(g, updates, [loss])?
+    Ok(Classifier(training: take training, inference: take inference, initial: take initial))
+}
+
+fn step(mut m: Classifier, data: Digits, rows: List[u64]) -> Result[f32, String] {
+    let mut feeds: List[tensor.Feed] = [images(data, rows), targets(data, rows)]
+    while let Some(take f) = list.pop(mut m.initial) {
+        list.push(mut feeds, take f)
+    }
+    tensor.train(mut m.training, take feeds)?
+    let loss = tensor.observation(m.training, 0)?[0]
+    if !std.float.is_finite(loss) {
+        return Error("nonfinite training loss")
+    }
+    Ok(loss)
+}
+
+fn order(first: u64, count: u64) -> List[u64] {
+    let mut ids = list.filled(count, 0u64)
+    for i in 0u64 .. count {
+        ids[i] = first + i
+    }
+    take ids
+}
+
+fn evaluate(mut m: Classifier, data: Digits) -> Result[u64, String] {
+    let mut batch: List[tensor.Feed] = []
+    for name in ["conv_w", "conv_b", "fc_w", "fc_b"] {
+        list.push(mut batch, tensor.Feed(name: clone(name), data: tensor.state(m.training, name)?))
+    }
+    let mut correct = 0u64
+    let mut at = TRAIN
+    while at < TRAIN + TEST {
+        let n = std.order.min(BATCH, TRAIN + TEST - at)
+        list.push(mut batch, images(data, order(at, n)))
+        tensor.run(mut m.inference, take batch)?
+        batch = []
+        let logits = tensor.output(m.inference, 0)?
+        for i in 0u64 .. n {
+            let mut best = 0u64
+            for k in 0u64 .. 10 {
+                if !std.float.is_finite(logits[i * 10 + k]) {
+                    return Error("nonfinite test logit")
+                }
+                if logits[i * 10 + k] > logits[i * 10 + best] {
+                    best = k
+                }
+            }
+            if best == data.labels[at + i] {
+                correct += 1
+            }
+        }
+        at += n
+    }
+    Ok(correct)
+}
+
+fn train_uci(data: Digits, out: Stdout) -> Result[(), String] waits {
+    let mut model = classifier(data.side, 0.003f32)?
+    let mut rng = std.rand.new(3, 4)
+    let mut ids = order(0, TRAIN)
+    for epoch in 1u64 .. 21 {
+        for i in 1u64 .. TRAIN {
+            list.swap(mut ids, i, std.rand.below(mut rng, i + 1))
+        }
+        let mut at = 0u64
+        let mut total = 0.0f64
+        while at < TRAIN {
+            let n = std.order.min(BATCH, TRAIN - at)
+            let loss = step(mut model, data, list.slice(ids, at, at + n))?
+            let count: f64 = float.from_int(n)
+            total += float.widen(loss) * count
+            at += n
+        }
+        let n: f64 = float.from_int(TRAIN)
+        stdout.write(out, "UCI epoch \(epoch) mean loss \(total/n)\n") ?=> |_| "write failed"
+    }
+    let correct = evaluate(mut model, data)?
+    let hits: f64 = float.from_int(correct)
+    let test: f64 = float.from_int(TEST)
+    stdout.write(out, "UCI test \(correct)/\(TEST) accuracy \(100.0*hits/test)%\n")
+        ?=> |_| "write failed"
+    Ok(())
+}
+
+pub fn main(argv: Args, out: Stdout, d: Dir) -> Result[(), String] waits {
+    let Some(x) = args.get(argv, 0) else {
+        return train_uci(uci(d)?, out)
+    }
+    let Some(y) = args.get(argv, 1) else {
+        return Error("supply both IDX image and label files")
+    }
+    let fixed = args.get(argv, 2) == Some("--fixed-batch")
+    if (!fixed && args.get(argv, 2) != None) || args.get(argv, 3) != None {
+        return Error("expected IMAGES LABELS [--fixed-batch]")
+    }
+    let data = mnist(
+        d,
+        x,
+        y,
+        if fixed {
+            BATCH
+        } else {
+            10 * BATCH
+        },
+    )?
+    let mut model = classifier(data.side, 0.001f32)?
+    for i in 0u64 .. 10 {
+        let first = if fixed {
+            0u64
+        } else {
+            i * BATCH
+        }
+        let loss = step(mut model, data, order(first, BATCH))?
+        stdout.write(out, "MNIST step \(i+1) first row \(first) loss \(loss)\n")
+            ?=> |_| "write failed"
+    }
+    Ok(())
+}

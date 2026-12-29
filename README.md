@@ -65,6 +65,9 @@ products copy the right operand into column panels of eight in a caller's scratc
 `panel_len(k, n)` values, then update six rows of a panel at a time.
 
 [`hirsel.ai/gpt2`](gpt2) builds GPT-2 training on these kernels.
+[`hirsel.ai/tensor`](tensor) builds differentiable FP32 graphs and carries
+optimizer state between batches. The [digit classifier](examples/tensor_train)
+trains and evaluates a convolutional network on the UCI digits dataset.
 
 ## Build and verify
 

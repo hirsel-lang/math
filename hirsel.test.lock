@@ -29,6 +29,13 @@ pkg_v1.Lock(
             ),
             edges: ["hirsel.ai/math@1", "std@1"],
         )),
+        ("local/tensor_train@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "examples/tensor_train",
+            ),
+            edges: ["hirsel.ai/tensor@1", "std@1"],
+        )),
         ("std@1", LockRow(
             kind: Toolchain,
             edges: [],

@@ -1,0 +1,106 @@
+const BATCH: u64 = 32
+
+const TRAIN: u64 = 3823
+
+const TEST: u64 = 1797
+
+type Digits {
+    side: u64,
+    pixels: List[f32],
+    labels: List[u64]
+}
+
+fn read(d: Dir, path: String, limit: u64) -> Result[Bytes, String] waits {
+    let mut raw: Bytes = []
+    std.file.read_bounded(d, mut raw, path, limit)
+        ?=> |_| "cannot read \(path) within \(limit) bytes"
+    Ok(take raw)
+}
+
+fn uci(d: Dir) -> Result[Digits, String] waits {
+    let count = TRAIN + TEST
+    let raw = read(d, "examples/tensor_train/optdigits.bin", count * 65)?
+    if list.len(raw) != count * 65 {
+        return Error("incomplete UCI dataset")
+    }
+    let mut pixels = list.filled(count * 64, 0.0f32)
+    let mut labels = list.filled(count, 0u64)
+    for i in 0u64 .. count {
+        for j in 0u64 .. 64 {
+            let x = raw[i * 65 + j]
+            if x > 16 {
+                return Error("invalid UCI pixel")
+            }
+            let v: f32 = float.from_int(x)
+            pixels[i * 64 + j] = v / 16.0f32
+        }
+        let y = raw[i * 65 + 64]
+        if y >= 10 {
+            return Error("invalid UCI label")
+        }
+        labels[i] = int.widen(y)
+    }
+    Ok(Digits(side: 8, pixels: take pixels, labels: take labels))
+}
+
+fn big_endian(raw: Bytes, start: u64) -> u64 {
+    let mut v = 0u64
+    for i in start .. start + 4 {
+        let b: u64 = int.widen(raw[i])
+        v = v * 256 + b
+    }
+    v
+}
+
+fn mnist(d: Dir, images: String, classes: String, count: u64) -> Result[Digits, String] waits {
+    let x = read(d, images, 16 + 60000 * 784)?
+    let y = read(d, classes, 8 + 60000)?
+    if list.len(x) < 16
+        || list.len(y) < 8
+        || big_endian(x, 0) != 2051
+        || big_endian(y, 0) != 2049
+        || big_endian(x, 8) != 28
+        || big_endian(x, 12) != 28 {
+        return Error("expected uncompressed IDX images (28x28) and labels")
+    }
+    let n = big_endian(x, 4)
+    if n < count || n != big_endian(y, 4) || list.len(x) != 16 + n * 784 || list.len(y) != 8 + n {
+        return Error("inconsistent or insufficient IDX records")
+    }
+    let mut pixels = list.filled(count * 784, 0.0f32)
+    let mut labels = list.filled(count, 0u64)
+    for i in 0u64 .. count * 784 {
+        let v: f32 = float.from_int(x[16 + i])
+        pixels[i] = v / 255.0f32
+    }
+    for i in 0u64 .. count {
+        if y[8 + i] >= 10 {
+            return Error("invalid MNIST label")
+        }
+        labels[i] = int.widen(y[8 + i])
+    }
+    Ok(Digits(side: 28, pixels: take pixels, labels: take labels))
+}
+
+fn images(data: Digits, rows: List[u64]) -> tensor.Feed {
+    let size = data.side * data.side
+    let mut xs = list.filled(BATCH * size, 0.0f32)
+    for i in 0u64 .. list.len(rows) {
+        for j in 0u64 .. size {
+            xs[i * size + j] = data.pixels[rows[i] * size + j]
+        }
+    }
+    tensor.Feed(name: "images", data: take xs)
+}
+
+// Cross-entropy divides by the fixed graph batch size. Padding gets zero
+// weight, and the real rows sum to one after that division.
+fn targets(data: Digits, rows: List[u64]) -> tensor.Feed {
+    let mut ys = list.filled(BATCH * 10, 0.0f32)
+    let batch: f32 = float.from_int(BATCH)
+    let count: f32 = float.from_int(list.len(rows))
+    for i in 0u64 .. list.len(rows) {
+        ys[i * 10 + data.labels[rows[i]]] = batch / count
+    }
+    tensor.Feed(name: "targets", data: take ys)
+}

@@ -1,0 +1,14 @@
+pkg_v1.Package(
+    name: "local/tensor_train",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    description: Some("Train a convolutional digit classifier with hirsel.ai/tensor."),
+    charge: ChargeV1,
+    sources: [("main.hirsel", "main"), ("data.hirsel", "main")],
+    dependencies: [
+        ("tensor", Path(package: "hirsel.ai/tensor", major: 1, path: "../../tensor", authority: [])),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
+    program: Some(Program(module: Some("main"), grants: Some([Args, Stdout, ReadOnlyDir(".")]))),
+    build: Some(Build(root_limit: Some(268435456))),
+)

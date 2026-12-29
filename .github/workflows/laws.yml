@@ -27,6 +27,7 @@ jobs:
         tools/bench
         gpt2
         tensor
+        examples/tensor_train
       tests: |-
         .
         gpt2 --grant Tasks
