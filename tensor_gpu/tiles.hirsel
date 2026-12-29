@@ -1,4 +1,4 @@
-//! All workgroup barriers are uniform. Each thread owns one matrix cell.
+//! All workgroup barriers are uniform. Each thread owns one or two matrix cells.
 //! Each reduction lane visits a complete logical row in order.
 fn advance(counter: shader.Local, current: V, step: u64, limit: V, mut p: P) {
     let next = add(current, u(step, mut p), mut p)
@@ -32,17 +32,21 @@ fn product(
     let k = std.order.min(a.dims[list.len(a.dims) - 1], begin + MAX_LOOP)
     let mut tiles = clone(out.dims)
     tiles[r - 2] = (m + 7) / 8
-    tiles[r - 1] = (n + 7) / 8
+    tiles[r - 1] = (n + 15) / 16
     let mut c = coordinates(tiles, group(mut p), mut p)
     let lane = shader.input(LocalIndex, shader.U, mut p)
     let eight = u(8, mut p)
+    let sixteen = u(16, mut p)
     let i = divv(lane, eight, mut p)
     let j = rem(lane, eight, mut p)
     let row = add(mul(c[r - 2], eight, mut p), i, mut p)
-    let col = add(mul(c[r - 1], eight, mut p), j, mut p)
+    let col = add(mul(c[r - 1], sixteen, mut p), j, mut p)
+    let other_col = add(col, eight, mut p)
     let valid_row = lt(row, u(m, mut p), mut p)
     let valid_col = lt(col, u(n, mut p), mut p)
+    let valid_other_col = lt(other_col, u(n, mut p), mut p)
     let acc = shader.local(zero(mut p), mut p)
+    let other_acc = shader.local(zero(mut p), mut p)
     if begin != 0 {
         c[r - 2] = row
         c[r - 1] = col
@@ -50,34 +54,47 @@ fn product(
         let old = read_word(shader.push(1, mut p), out, c, mut p)
         shader.set(acc, real(old, mut p), mut p)
         shader.end(mut p)
+        c[r - 1] = other_col
+        shader.begin_if(both(valid_row, valid_other_col, mut p), mut p)
+        let old = read_word(shader.push(1, mut p), out, c, mut p)
+        shader.set(other_acc, real(old, mut p), mut p)
+        shader.end(mut p)
     }
     if k != 0 {
         let left = source(g, x, mut reads, mut p)
         let right = source(g, y, mut reads, mut p)
         let ta = shader.shared_array(shader.F, 64, mut p)
-        let tb = shader.shared_array(shader.F, 64, mut p)
+        let tb = shader.shared_array(shader.F, 128, mut p)
         let end = u(k, mut p)
         let start = shader.local(u(begin, mut p), mut p)
         shader.begin_loop(mut p)
         let t = shader.get(start, mut p)
         let v = add(t, j, mut p)
         let w = add(t, i, mut p)
+        let tile = add(mul(i, sixteen, mut p), j, mut p)
+        let other_tile = add(tile, eight, mut p)
         c[r - 2] = row
         c[r - 1] = v
         tile_load(ta, lane, both(valid_row, lt(v, end, mut p), mut p), left, a, c, mut p)
         c[r - 2] = w
         c[r - 1] = col
-        tile_load(tb, lane, both(valid_col, lt(w, end, mut p), mut p), right, b, c, mut p)
+        tile_load(tb, tile, both(valid_col, lt(w, end, mut p), mut p), right, b, c, mut p)
+        c[r - 1] = other_col
+        tile_load(tb, other_tile, both(valid_other_col, lt(w, end, mut p), mut p), right, b, c, mut p)
+        c[r - 1] = v
         shader.group_barrier(mut p)
         for h in 0u64 .. 8 {
             if k % 8 != 0 {
                 shader.begin_if(lt(add(t, u(h, mut p), mut p), end, mut p), mut p)
             }
             let ai = add(mul(i, eight, mut p), u(h, mut p), mut p)
-            let bi = add(u(h * 8, mut p), j, mut p)
+            let bi = add(u(h * 16, mut p), j, mut p)
+            let other_bi = add(bi, eight, mut p)
             let av = shader.shared_load_at(ta, ai, mut p)
             let bv = shader.shared_load_at(tb, bi, mut p)
+            let other_bv = shader.shared_load_at(tb, other_bi, mut p)
             shader.set(acc, add(shader.get(acc, mut p), mul(av, bv, mut p), mut p), mut p)
+            shader.set(other_acc, add(shader.get(other_acc, mut p), mul(av, other_bv, mut p), mut p), mut p)
             if k % 8 != 0 {
                 shader.end(mut p)
             }
@@ -95,7 +112,16 @@ fn product(
         mut p,
     )
     shader.end(mut p)
-    (out.count / m / n * tiles[r - 2] * tiles[r - 1], 64 * (k - begin + 8))
+    c[r - 1] = other_col
+    shader.begin_if(both(valid_row, valid_other_col, mut p), mut p)
+    shader.store(
+        shader.push(1, mut p),
+        address(out, c, mut p),
+        bits(shader.get(other_acc, mut p), mut p),
+        mut p,
+    )
+    shader.end(mut p)
+    (out.count / m / n * tiles[r - 2] * tiles[r - 1], 128 * (k - begin + 8))
 }
 
 fn reduction(
