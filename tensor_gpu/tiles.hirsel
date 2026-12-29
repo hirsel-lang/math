@@ -20,6 +20,7 @@ fn product(
     x: tensor.Value,
     y: tensor.Value,
     out: tensor.Shape,
+    begin: u64,
     mut reads: List[u64],
     mut p: P,
 ) -> (u64, u64) {
@@ -28,7 +29,7 @@ fn product(
     let r = list.len(out.dims)
     let m = out.dims[r - 2]
     let n = out.dims[r - 1]
-    let k = a.dims[list.len(a.dims) - 1]
+    let k = std.order.min(a.dims[list.len(a.dims) - 1], begin + MAX_LOOP)
     let mut tiles = clone(out.dims)
     tiles[r - 2] = (m + 7) / 8
     tiles[r - 1] = (n + 7) / 8
@@ -42,13 +43,21 @@ fn product(
     let valid_row = lt(row, u(m, mut p), mut p)
     let valid_col = lt(col, u(n, mut p), mut p)
     let acc = shader.local(zero(mut p), mut p)
+    if begin != 0 {
+        c[r - 2] = row
+        c[r - 1] = col
+        shader.begin_if(both(valid_row, valid_col, mut p), mut p)
+        let old = read_word(shader.push(1, mut p), out, c, mut p)
+        shader.set(acc, real(old, mut p), mut p)
+        shader.end(mut p)
+    }
     if k != 0 {
         let left = source(g, x, mut reads, mut p)
         let right = source(g, y, mut reads, mut p)
         let ta = shader.shared_array(shader.F, 64, mut p)
         let tb = shader.shared_array(shader.F, 64, mut p)
         let end = u(k, mut p)
-        let start = shader.local(u(0, mut p), mut p)
+        let start = shader.local(u(begin, mut p), mut p)
         shader.begin_loop(mut p)
         let t = shader.get(start, mut p)
         let v = add(t, j, mut p)
@@ -86,7 +95,7 @@ fn product(
         mut p,
     )
     shader.end(mut p)
-    (out.count / m / n * tiles[r - 2] * tiles[r - 1], 64 * (k + 8))
+    (out.count / m / n * tiles[r - 2] * tiles[r - 1], 64 * (k - begin + 8))
 }
 
 fn reduction(
@@ -96,6 +105,7 @@ fn reduction(
     kind: tensor.Reduction,
     mask: bool,
     out: tensor.Shape,
+    begin: u64,
     mut reads: List[u64],
     mut p: P,
 ) -> (u64, u64) {
@@ -116,10 +126,16 @@ fn reduction(
     let best = shader.local(u(0, mut p), mut p)
     let winner = shader.local(u(0, mut p), mut p)
     let sum = shader.local(zero(mut p), mut p)
+    n = std.order.min(n, begin + MAX_LOOP)
+    if begin != 0 {
+        shader.begin_if(leader, mut p)
+        shader.set(sum, real(shader.load(dest, row, mut p), mut p), mut p)
+        shader.end(mut p)
+    }
     if n > 0 {
         let src = source(g, x, mut reads, mut p)
         let values = shader.shared_array(shader.U, 64, mut p)
-        let start = shader.local(u(0, mut p), mut p)
+        let start = shader.local(u(begin, mut p), mut p)
         let end = u(n, mut p)
         shader.begin_loop(mut p)
         let t = shader.get(start, mut p)
@@ -191,6 +207,6 @@ fn reduction(
         } else {
             out.count
         },
-        64 + 4 * n,
+        64 + 4 * (n - begin),
     )
 }

@@ -86,6 +86,24 @@ pub fn tiles_tail_and_carry(
             }
         }
     }
+    let mut g = tensor.new()
+    let n = MAX_LOOP + 3
+    let x = tensor.input(mut g, "x", [n, 1])?
+    let sum = tensor.reduce(mut g, tensor.Sum, x, [0], false)?
+    let row = tensor.transpose(mut g, x, 0, 1)?
+    let ones = tensor.constant(mut g, [n, 1], list.filled(n, 1.0f32))?
+    let dot = tensor.matmul(mut g, row, ones)?
+    let mut q = checked_plan(f, out, g, [sum, dot], cfg)?
+    let mut values = list.filled(n, 0.0f32)
+    values[0] = 16777216.0f32
+    values[MAX_LOOP] = 1.0f32
+    values[MAX_LOOP + 1] = -16777216.0f32
+    values[MAX_LOOP + 2] = 3.0f32
+    feed(mut q, "x", values)?
+    run(mut q, clock)?
+    for i in 0u64 .. 2 {
+        assert(float.eq(output(mut q, clock, i)?[0], 3.0f32))
+    }
     Ok(())
 }
 

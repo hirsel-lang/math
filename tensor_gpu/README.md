@@ -50,8 +50,11 @@ so the usual loss read does not submit a second command stream.
 
 The plan checks complete strided spans, immutable index tables (checked by
 the graph), 32-bit coordinates and device limits. A workgroup uses 64 lanes,
-at most two arrays of 64 words and at most 65536 sequential terms. Empty
-outputs skip dispatch. Fold visits patch positions for one channel and image.
+at most two arrays of 64 words and at most 65536 sequential terms per
+dispatch. Matrix contractions and sums along a single non-broadcast axis
+can continue in a second dispatch up to 131072 terms. The second pass
+resumes from the first accumulator in the original order. Empty outputs
+skip dispatch. Fold visits patch positions for one channel and image.
 Large layouts or longer loops are refused. Submission sizes adapt to completed
 wall times. There is no universal driver reset deadline. A zero timeout selects
 five seconds. A timeout or failed submission invalidates the plan. A timeout

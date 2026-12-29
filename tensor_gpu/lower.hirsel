@@ -128,32 +128,56 @@ fn element(op: tensor.Op) -> bool {
     false
 }
 
+fn passes(g: tensor.Graph, op: tensor.Op) -> Result[u64, String] {
+    if let tensor.Matmul(x, _) = op {
+        let dims = tensor.nodes(g)[x.id].shape.dims
+        let k = dims[list.len(dims) - 1]
+        if k > 2 * MAX_LOOP {
+            return Error("tensor_gpu: contraction too long")
+        }
+        if k > MAX_LOOP {
+            return Ok(2)
+        }
+    }
+    if let tensor.Reduce(kind, x, axes, _) = op {
+        let s = tensor.nodes(g)[x.id].shape
+        if kind == tensor.Sum
+            && list.len(axes) == 1
+            && s.strides[axes[0]] != 0
+            && s.dims[axes[0]] > MAX_LOOP
+            && s.dims[axes[0]] <= 2 * MAX_LOOP {
+            return Ok(2)
+        }
+        let _ = terms(s, axes)?
+    }
+    Ok(1)
+}
+
 fn kernel(
     g: tensor.Graph,
     i: u64,
     inline_nodes: List[bool],
     size: u64,
+    begin: u64,
     mut reads: List[u64],
     mut p: P,
 ) -> Result[(String, u64, u64), String] {
     let nodes = tensor.nodes(g)
     let node = nodes[i]
     if let tensor.Matmul(x, y) = node.op {
-        let dims = nodes[x.id].shape.dims
-        if dims[list.len(dims) - 1] > MAX_LOOP {
-            return Error("tensor_gpu: contraction too long")
-        }
-        let (groups, work) = product(g, x, y, node.shape, mut reads, mut p)
+        let (groups, work) = product(g, x, y, node.shape, begin, mut reads, mut p)
         return Ok(("matmul", groups, work))
     }
     if let tensor.Reduce(op, x, axes, _) = node.op {
-        let _ = terms(nodes[x.id].shape, axes)?
-        let (groups, work) = reduction(g, x, axes, op, false, node.shape, mut reads, mut p)
+        let (groups, work) = reduction(g, x, axes, op, false, node.shape, begin, mut reads, mut p)
         return Ok(("reduce", groups, work))
     }
     if let tensor.FirstMax(x, axes) = node.op {
         let _ = terms(nodes[x.id].shape, axes)?
-        let (groups, work) = reduction(g, x, axes, tensor.Max, true, node.shape, mut reads, mut p)
+        let (
+            groups,
+            work,
+        ) = reduction(g, x, axes, tensor.Max, true, node.shape, 0, mut reads, mut p)
         return Ok(("first-max", groups, work))
     }
     let (kind, work) = point_work(g, i)?
@@ -238,36 +262,49 @@ fn schedule(g: tensor.Graph, outputs: List[tensor.Value]) -> Result[Schedule, St
         if let tensor.IndexAdd(_, _, ids) = node.op {
             spans[n + i] = list.len(ids)
         }
-        let mut p = shader.program("tensor_\(i)", shader.Compute(x: 64, y: 1, z: 1), 32)
-        let mut reads: List[u64] = []
-        fused[i] = element(node.op)
-        let (kind, groups, work) = kernel(g, i, fused, sizes[i], mut reads, mut p)?
-        fused[i] = false
-        if list.len(reads) > 30 || groups > MAX_WORDS {
-            return Error("tensor_gpu: dispatch layout")
-        }
-        let mut barrier = false
-        for id in reads {
-            if spans[id] == 0 {
-                return Error("tensor_gpu: unbound source")
+        for pass in 0u64 .. passes(g, node.op)? {
+            let mut p = shader.program("tensor_\(i)_\(pass)", shader.Compute(x: 64, y: 1, z: 1), 32)
+            let mut reads: List[u64] = []
+            fused[i] = element(node.op)
+            let (
+                kind,
+                groups,
+                work,
+            ) = kernel(g, i, fused, sizes[i], pass * MAX_LOOP, mut reads, mut p)?
+            fused[i] = false
+            if list.len(reads) > 30 || groups > MAX_WORDS {
+                return Error("tensor_gpu: dispatch layout")
             }
-            if pending[id] {
-                barrier = true
+            let mut barrier = pass != 0
+            for id in reads {
+                if spans[id] == 0 {
+                    return Error("tensor_gpu: unbound source")
+                }
+                if pending[id] {
+                    barrier = true
+                }
             }
+            if barrier {
+                list.fill_slice(mut pending, 0, 2 * n, false)
+            }
+            pending[i] = true
+            let module = match shader.compile(shader.strict(p)) {
+                Ok(take compiled) => take compiled,
+                Error(e) => return Error("tensor_gpu: \(kind) shader rejected at \(e.instruction)")
+            }
+            list.push(mut modules, take module)
+            list.push(
+                mut commands,
+                Dispatch(
+                    kind: take kind,
+                    destination: i,
+                    sources: take reads,
+                    groups,
+                    work,
+                    barrier,
+                ),
+            )
         }
-        if barrier {
-            list.fill_slice(mut pending, 0, 2 * n, false)
-        }
-        pending[i] = true
-        let module = match shader.compile(shader.strict(p)) {
-            Ok(take compiled) => take compiled,
-            Error(e) => return Error("tensor_gpu: \(kind) shader rejected at \(e.instruction)")
-        }
-        list.push(mut modules, take module)
-        list.push(
-            mut commands,
-            Dispatch(kind: take kind, destination: i, sources: take reads, groups, work, barrier),
-        )
     }
     Ok(Schedule(spans: take spans, commands: take commands, modules: take modules))
 }
