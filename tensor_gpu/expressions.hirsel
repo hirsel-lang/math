@@ -115,6 +115,22 @@ fn source(g: tensor.Graph, x: tensor.Value, mut reads: List[u64], mut p: P) -> V
     buffer(tensor.nodes(g)[x.id].storage.id, mut reads, mut p)
 }
 
+fn flat(s: tensor.Shape, target: tensor.Shape) -> bool {
+    if s.offset != 0 || s.count != target.count || s.dims != target.dims {
+        return false
+    }
+    let mut stride = 1u64
+    let mut i = list.len(s.dims)
+    while i != 0 {
+        i -= 1
+        if s.dims[i] > 1 && s.strides[i] != stride {
+            return false
+        }
+        stride *= s.dims[i]
+    }
+    true
+}
+
 // Order sign/magnitude encodings as unsigned integers. Canonicalize zero only
 // in the key. Integer selection preserves the actual winning payload.
 fn ordered(word: V, magnitude: V, mut p: P) -> V {
@@ -138,6 +154,8 @@ fn expression(
     index: u64,
     inline_nodes: List[bool],
     c: List[V],
+    linear: V,
+    target: tensor.Shape,
     mut reads: List[u64],
     mut cache_ids: List[u64],
     mut cache: List[shader.Local],
@@ -152,6 +170,8 @@ fn expression(
                     x.id,
                     inline_nodes,
                     c,
+                    linear,
+                    target,
                     mut reads,
                     mut cache_ids,
                     mut cache,
@@ -175,6 +195,8 @@ fn expression(
                     x.id,
                     inline_nodes,
                     c,
+                    linear,
+                    target,
                     mut reads,
                     mut cache_ids,
                     mut cache,
@@ -185,6 +207,8 @@ fn expression(
                     y.id,
                     inline_nodes,
                     c,
+                    linear,
+                    target,
                     mut reads,
                     mut cache_ids,
                     mut cache,
@@ -228,7 +252,11 @@ fn expression(
             return shader.get(cache[i], mut p)
         }
     }
-    let value = read_word(buffer(node.storage.id, mut reads, mut p), node.shape, c, mut p)
+    let value = if flat(node.shape, target) {
+        shader.load(buffer(node.storage.id, mut reads, mut p), linear, mut p)
+    } else {
+        read_word(buffer(node.storage.id, mut reads, mut p), node.shape, c, mut p)
+    }
     let local = shader.local(value, mut p)
     list.push(mut cache_ids, index)
     list.push(mut cache, local)

@@ -177,7 +177,18 @@ fn point(
             | tensor.Expand(..) => {
             let mut cache_ids: List[u64] = []
             let mut cache: List[shader.Local] = []
-            expression(g, index, inline_nodes, c, mut reads, mut cache_ids, mut cache, mut p)
+            expression(
+                g,
+                index,
+                inline_nodes,
+                c,
+                linear,
+                node.shape,
+                mut reads,
+                mut cache_ids,
+                mut cache,
+                mut p,
+            )
         },
     }
 }
