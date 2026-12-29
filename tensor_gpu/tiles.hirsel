@@ -387,6 +387,151 @@ fn row_stride(s: tensor.Shape, inner: List[u64]) -> Option[u64] {
     step
 }
 
+fn aligned_rows(s: tensor.Shape, outer: List[u64]) -> bool {
+    if s.offset % 4 != 0 {
+        return false
+    }
+    for i in 0u64 .. list.len(outer) {
+        if outer[i] > 1 && s.strides[i] % 4 != 0 {
+            return false
+        }
+    }
+    true
+}
+
+fn tiled_reduction4(
+    src: V,
+    s: tensor.Shape,
+    outer: List[u64],
+    kind: tensor.Reduction,
+    rows: u64,
+    begin: u64,
+    n: u64,
+    dest: V,
+    mut p: P,
+) -> (u64, u64) {
+    let tile_terms: u64 = 16
+    let quads: u64 = 4
+    let stride4: u64 = 5
+    let rows_per_step: u64 = 16
+    let steps: u64 = 4
+    let lane = shader.input(LocalIndex, shader.U, mut p)
+    let group_base = mul(group(mut p), u(64, mut p), mut p)
+    let my_row = add(group_base, lane, mut p)
+    let masked = rows % 64 != 0
+    let tile = shader.shared_array(shader.U4, int.narrow(64 * stride4), mut p)
+    let sum = shader.local(zero(mut p), mut p)
+    if begin != 0 {
+        if masked {
+            shader.begin_if(lt(my_row, u(rows, mut p), mut p), mut p)
+        }
+        shader.set(sum, real(shader.load(dest, my_row, mut p), mut p), mut p)
+        if masked {
+            shader.end(mut p)
+        }
+    }
+    let row_local = divv(lane, u(quads, mut p), mut p)
+    let q_local = rem(lane, u(quads, mut p), mut p)
+    let mut row_bases: List[V] = []
+    for k in 0u64 .. steps {
+        let r = add(u(k * rows_per_step, mut p), row_local, mut p)
+        let g_row = add(group_base, r, mut p)
+        let b4 = shader.binary(
+            Shr,
+            address(s, coordinates(outer, g_row, mut p), mut p),
+            u(2, mut p),
+            mut p,
+        )
+        list.push(mut row_bases, b4)
+    }
+    let whole = begin + (n - begin) / tile_terms * tile_terms
+    if whole != begin {
+        let start4 = shader.local(u(begin / 4, mut p), mut p)
+        let end4 = u(whole / 4, mut p)
+        let my_tile = mul(lane, u(stride4, mut p), mut p)
+        shader.begin_loop(mut p)
+        let t4 = shader.get(start4, mut p)
+        let tq = add(t4, q_local, mut p)
+        for k in 0u64 .. steps {
+            let r = add(u(k * rows_per_step, mut p), row_local, mut p)
+            if masked {
+                let g_row = add(group_base, r, mut p)
+                shader.begin_if(lt(g_row, u(rows, mut p), mut p), mut p)
+            }
+            let val4 = shader.load4(src, add(row_bases[k], tq, mut p), mut p)
+            let slot = add(mul(r, u(stride4, mut p), mut p), q_local, mut p)
+            shader.shared_store_at(tile, slot, val4, mut p)
+            if masked {
+                shader.end(mut p)
+            }
+        }
+        shader.group_barrier(mut p)
+        if masked {
+            shader.begin_if(lt(my_row, u(rows, mut p), mut p), mut p)
+        }
+        for q in 0u64 .. quads {
+            let v4 = shader.bits(
+                shader.Float,
+                shader.shared_load_at(tile, add(my_tile, u(q, mut p), mut p), mut p),
+                mut p,
+            )
+            for lane_i in 0u32 .. 4u32 {
+                shader.set(
+                    sum,
+                    add(shader.get(sum, mut p), shader.lane(v4, lane_i, mut p), mut p),
+                    mut p,
+                )
+            }
+        }
+        if masked {
+            shader.end(mut p)
+        }
+        shader.group_barrier(mut p)
+        advance(start4, t4, quads, end4, mut p)
+    }
+    if masked {
+        shader.begin_if(lt(my_row, u(rows, mut p), mut p), mut p)
+    }
+    if whole != n {
+        let base = address(s, coordinates(outer, my_row, mut p), mut p)
+        let rem_quads = (n - whole) / 4
+        if rem_quads != 0 {
+            let base4 = shader.binary(Shr, base, u(2, mut p), mut p)
+            for q in 0u64 .. rem_quads {
+                let v4 = shader.bits(
+                    shader.Float,
+                    shader.load4(src, add(base4, u(whole / 4 + q, mut p), mut p), mut p),
+                    mut p,
+                )
+                for lane_i in 0u32 .. 4u32 {
+                    shader.set(
+                        sum,
+                        add(shader.get(sum, mut p), shader.lane(v4, lane_i, mut p), mut p),
+                        mut p,
+                    )
+                }
+            }
+        }
+        let tail_start = whole + rem_quads * 4
+        for j in tail_start .. n {
+            let word = shader.load(src, add(base, u(j, mut p), mut p), mut p)
+            shader.set(sum, add(shader.get(sum, mut p), real(word, mut p), mut p), mut p)
+        }
+    }
+    let value = match kind {
+        tensor.Mean => bits(
+            divv(shader.get(sum, mut p), shader.real(float.from_int(n), mut p), mut p),
+            mut p,
+        ),
+        tensor.Sum | tensor.Max => bits(shader.get(sum, mut p), mut p),
+    }
+    shader.store(dest, my_row, value, mut p)
+    if masked {
+        shader.end(mut p)
+    }
+    ((rows + 63) / 64, std.order.min(rows, 64u64) * (1 + n - begin))
+}
+
 fn reduction(
     g: tensor.Graph,
     x: tensor.Value,
@@ -413,6 +558,16 @@ fn reduction(
         out.count
     }
     let dest = shader.push(1, mut p)
+    let n_clamped = std.order.min(n, begin + MAX_LOOP)
+    if !mask
+        && kind != tensor.Max
+        && n_clamped - begin >= 16
+        && begin % 4 == 0
+        && row_stride(s, inner) == Some(1)
+        && aligned_rows(s, outer) {
+        let src = source(g, x, mut reads, mut p)
+        return tiled_reduction4(src, s, outer, kind, rows, begin, n_clamped, dest, mut p)
+    }
     let row = add(grid(mut p), mul(shader.push(0, mut p), u(64, mut p), mut p), mut p)
     shader.begin_if(lt(row, u(rows, mut p), mut p), mut p)
     let mut c = coordinates(outer, row, mut p)

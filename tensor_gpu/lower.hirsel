@@ -187,6 +187,57 @@ fn kernel(
         return Ok(("first-max", groups, work))
     }
     let (kind, work) = point_work(g, i)?
+    if element(node.op) && node.shape.count >= 4 && can_vec4(g, i, inline_nodes, node.shape) {
+        let quads = node.shape.count / 4
+        let tail = node.shape.count % 4
+        let q = add(grid(mut p), mul(shader.push(0, mut p), u(64, mut p), mut p), mut p)
+        let exact = tail == 0 && quads % 64 == 0
+        if !exact {
+            shader.begin_if(lt(q, u(quads, mut p), mut p), mut p)
+        }
+        let c: List[V] = if needs_coords4(g, i, inline_nodes, node.shape) {
+            coordinates(node.shape.dims, shader.binary(Shl, q, u(2, mut p), mut p), mut p)
+        } else {
+            []
+        }
+        let mut cache_ids: List[u64] = []
+        let mut cache: List[V] = []
+        let value4 = expression4(
+            g,
+            i,
+            inline_nodes,
+            c,
+            q,
+            node.shape,
+            mut reads,
+            mut cache_ids,
+            mut cache,
+            mut p,
+        )
+        shader.store4(shader.push(1, mut p), q, value4, mut p)
+        if !exact {
+            if tail != 0 {
+                shader.otherwise(mut p)
+                shader.begin_if(eq(q, u(quads, mut p), mut p), mut p)
+                for rem_i in 0u64 .. tail {
+                    let at = u(quads * 4 + rem_i, mut p)
+                    let value = point(g, i, inline_nodes, at, mut reads, mut p)
+                    shader.store(shader.push(1, mut p), at, value, mut p)
+                }
+                shader.end(mut p)
+            }
+            shader.end(mut p)
+        }
+        let total_lanes = quads
+            + (
+                if tail != 0 {
+                    1u64
+                } else {
+                    0u64
+                }
+            )
+        return Ok((take kind, (total_lanes + 63) / 64, 256 * (work + size)))
+    }
     let at = add(grid(mut p), mul(shader.push(0, mut p), u(64, mut p), mut p), mut p)
     shader.begin_if(lt(at, u(node.shape.count, mut p), mut p), mut p)
     let value = point(g, i, inline_nodes, at, mut reads, mut p)

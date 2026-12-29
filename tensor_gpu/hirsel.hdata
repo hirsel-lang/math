@@ -9,10 +9,10 @@ pkg_v1.Package(
         ("tensor", Path(package: "hirsel.ai/tensor", major: 1, path: "../tensor", authority: [])),
         ("gfx", Published(
             package: "hirsel.ai/gfx", major: 1,
-            root: "sha256:a86215bbe756a4b11980d016bf6153625cf335ee5a7b2d233318d58bf32598be",
+            root: "sha256:5b57dfb058b221b266ba9cd52e0bf0c6ebfe5ddd380c781af4f66cd61a735de6",
             locator: Git(
                 url: "https://github.com/hirsel-lang/gfx",
-                rev: "5078b530bb9edee2e5f5a3ec783508ef6d03f9df",
+                rev: "9dd5e7579eb20f54887b9dd44ac816ba81e20775",
                 reference: None,
                 dir: None,
             ),
@@ -20,10 +20,10 @@ pkg_v1.Package(
         )),
         ("shader", Published(
             package: "hirsel.ai/gfx/shader", major: 1,
-            root: "sha256:d0cfc369aba02d7323237c564c102eeeec48ef988cf0cb5f75fc1631f23904ee",
+            root: "sha256:c6afe3846098d221a2a77c4fc447887b15b97a0338817ea955d7fb564f5c5fe8",
             locator: Git(
                 url: "https://github.com/hirsel-lang/gfx",
-                rev: "5078b530bb9edee2e5f5a3ec783508ef6d03f9df",
+                rev: "9dd5e7579eb20f54887b9dd44ac816ba81e20775",
                 reference: None,
                 dir: Some("shader"),
             ),

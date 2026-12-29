@@ -262,3 +262,261 @@ fn expression(
     list.push(mut cache, local)
     shader.get(local, mut p)
 }
+
+fn scalar_leaf(s: tensor.Shape) -> bool {
+    for i in 0u64 .. list.len(s.dims) {
+        if s.dims[i] > 1 && s.strides[i] != 0 {
+            return false
+        }
+    }
+    true
+}
+
+fn last_non_unit(dims: List[u64]) -> Option[u64] {
+    let mut i = list.len(dims)
+    while i != 0 {
+        i -= 1
+        if dims[i] > 1 {
+            return Some(i)
+        }
+    }
+    None
+}
+
+// Returns 0 = not vec4-safe, 1 = flat, 2 = scalar broadcast, 3 = inner-axis broadcast, 4 = aligned quad load
+fn leaf_vec4_kind(s: tensor.Shape, target: tensor.Shape) -> u64 {
+    if flat(s, target) {
+        return 1
+    }
+    if scalar_leaf(s) {
+        return 2
+    }
+    let Some(last) = last_non_unit(target.dims) else {
+        return 0
+    }
+    if target.dims[last] % 4 != 0 {
+        return 0
+    }
+    let skip = list.len(target.dims) - list.len(s.dims)
+    if last < skip {
+        return 3
+    }
+    let si = last - skip
+    if s.dims[si] <= 1 || s.strides[si] == 0 {
+        return 3
+    }
+    if s.strides[si] != 1 || s.dims[si] != target.dims[last] || s.offset % 4 != 0 {
+        return 0
+    }
+    for j in 0u64 .. list.len(s.dims) {
+        if j != si && s.dims[j] > 1 && s.strides[j] % 4 != 0 {
+            return 0
+        }
+    }
+    4
+}
+
+fn can_vec4(g: tensor.Graph, index: u64, inline_nodes: List[bool], target: tensor.Shape) -> bool {
+    let node = tensor.nodes(g)[index]
+    if inline_nodes[index] {
+        match node.op {
+            tensor.Map(_, x) => return can_vec4(g, x.id, inline_nodes, target),
+            tensor.Zip(_, x, y) => {
+                return can_vec4(g, x.id, inline_nodes, target)
+                    && can_vec4(g, y.id, inline_nodes, target)
+            },
+            tensor.Input(..)
+                | tensor.Constant(..)
+                | tensor.Reduce(..)
+                | tensor.FirstMax(..)
+                | tensor.Concat(..)
+                | tensor.Gather(..)
+                | tensor.IndexAdd(..)
+                | tensor.Matmul(..)
+                | tensor.Slice(..)
+                | tensor.Scatter(..)
+                | tensor.Permute(..)
+                | tensor.Reshape(..)
+                | tensor.Copy(..)
+                | tensor.Expand(..)
+                | tensor.Windows(..)
+                | tensor.FoldWindows(..) => {},
+        }
+    }
+    leaf_vec4_kind(node.shape, target) != 0
+}
+
+fn needs_coords4(
+    g: tensor.Graph,
+    index: u64,
+    inline_nodes: List[bool],
+    target: tensor.Shape,
+) -> bool {
+    let node = tensor.nodes(g)[index]
+    if inline_nodes[index] {
+        match node.op {
+            tensor.Map(_, x) => return needs_coords4(g, x.id, inline_nodes, target),
+            tensor.Zip(_, x, y) => {
+                return needs_coords4(g, x.id, inline_nodes, target)
+                    || needs_coords4(g, y.id, inline_nodes, target)
+            },
+            tensor.Input(..)
+                | tensor.Constant(..)
+                | tensor.Reduce(..)
+                | tensor.FirstMax(..)
+                | tensor.Concat(..)
+                | tensor.Gather(..)
+                | tensor.IndexAdd(..)
+                | tensor.Matmul(..)
+                | tensor.Slice(..)
+                | tensor.Scatter(..)
+                | tensor.Permute(..)
+                | tensor.Reshape(..)
+                | tensor.Copy(..)
+                | tensor.Expand(..)
+                | tensor.Windows(..)
+                | tensor.FoldWindows(..) => {},
+        }
+    }
+    leaf_vec4_kind(node.shape, target) >= 3
+}
+
+fn expression4(
+    g: tensor.Graph,
+    index: u64,
+    inline_nodes: List[bool],
+    c: List[V],
+    quad: V,
+    target: tensor.Shape,
+    mut reads: List[u64],
+    mut cache_ids: List[u64],
+    mut cache: List[V],
+    mut p: P,
+) -> V {
+    let node = tensor.nodes(g)[index]
+    if inline_nodes[index] {
+        match node.op {
+            tensor.Map(op, x) => {
+                let v = expression4(
+                    g,
+                    x.id,
+                    inline_nodes,
+                    c,
+                    quad,
+                    target,
+                    mut reads,
+                    mut cache_ids,
+                    mut cache,
+                    mut p,
+                )
+                if op == tensor.Neg {
+                    return shader.binary(
+                        Xor,
+                        v,
+                        shader.splat(u(0x80000000, mut p), 4, mut p),
+                        mut p,
+                    )
+                }
+                let code = match op {
+                    tensor.Exp => shader.Exp,
+                    tensor.Ln => shader.Log,
+                    tensor.Sqrt => shader.Sqrt,
+                    tensor.Tanh => shader.Tanh,
+                    tensor.Neg => shader.Neg
+                }
+                return bits(shader.unary(code, real(v, mut p), mut p), mut p)
+            },
+            tensor.Zip(op, x, y) => {
+                let a = expression4(
+                    g,
+                    x.id,
+                    inline_nodes,
+                    c,
+                    quad,
+                    target,
+                    mut reads,
+                    mut cache_ids,
+                    mut cache,
+                    mut p,
+                )
+                let b = expression4(
+                    g,
+                    y.id,
+                    inline_nodes,
+                    c,
+                    quad,
+                    target,
+                    mut reads,
+                    mut cache_ids,
+                    mut cache,
+                    mut p,
+                )
+                if op == tensor.Maximum {
+                    let mut lanes: List[V] = []
+                    for k in 0u32 .. 4u32 {
+                        let ak = shader.lane(a, k, mut p)
+                        let bk = shader.lane(b, k, mut p)
+                        list.push(mut lanes, choose(wins(ak, bk, mut p), ak, bk, mut p))
+                    }
+                    return shader.vec4(lanes[0], lanes[1], lanes[2], lanes[3], mut p)
+                }
+                if op == tensor.LeftWins {
+                    let mut lanes: List[V] = []
+                    for k in 0u32 .. 4u32 {
+                        let ak = shader.lane(a, k, mut p)
+                        let bk = shader.lane(b, k, mut p)
+                        list.push(
+                            mut lanes,
+                            choose(wins(ak, bk, mut p), u(0x3f800000, mut p), u(0, mut p), mut p),
+                        )
+                    }
+                    return shader.vec4(lanes[0], lanes[1], lanes[2], lanes[3], mut p)
+                }
+                let code = match op {
+                    tensor.Add => shader.Add,
+                    tensor.Sub => shader.Sub,
+                    tensor.Div => shader.Div,
+                    tensor.Mul => shader.Mul,
+                    tensor.Maximum | tensor.LeftWins => shader.Max
+                }
+                return bits(shader.binary(code, real(a, mut p), real(b, mut p), mut p), mut p)
+            },
+            tensor.Input(..)
+                | tensor.Constant(..)
+                | tensor.Reduce(..)
+                | tensor.FirstMax(..)
+                | tensor.Concat(..)
+                | tensor.Gather(..)
+                | tensor.IndexAdd(..)
+                | tensor.Matmul(..)
+                | tensor.Slice(..)
+                | tensor.Scatter(..)
+                | tensor.Permute(..)
+                | tensor.Reshape(..)
+                | tensor.Copy(..)
+                | tensor.Expand(..)
+                | tensor.Windows(..)
+                | tensor.FoldWindows(..) => {},
+        }
+    }
+    for i in 0u64 .. list.len(cache_ids) {
+        if cache_ids[i] == index {
+            return cache[i]
+        }
+    }
+    let kind = leaf_vec4_kind(node.shape, target)
+    let buf = buffer(node.storage.id, mut reads, mut p)
+    let value = if kind == 1 {
+        shader.load4(buf, quad, mut p)
+    } else if kind == 2 {
+        shader.splat(shader.load(buf, u(node.shape.offset, mut p), mut p), 4, mut p)
+    } else if kind == 3 {
+        shader.splat(shader.load(buf, address(node.shape, c, mut p), mut p), 4, mut p)
+    } else {
+        let addr4 = shader.binary(Shr, address(node.shape, c, mut p), u(2, mut p), mut p)
+        shader.load4(buf, addr4, mut p)
+    }
+    list.push(mut cache_ids, index)
+    list.push(mut cache, value)
+    value
+}
