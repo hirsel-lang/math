@@ -11,7 +11,10 @@ type Source {
 type Step {
     op: Op,
     args: List[Source],
-    out: Source
+    out: Source,
+    aligned_a: List[u64],
+    aligned_b: List[u64],
+    group: Shape
 }
 
 type Port {
@@ -122,7 +125,35 @@ pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
         if let FirstMax(_, axes) = n.op {
             groups_needed = std.order.max(groups_needed, groups(args[0].shape, axes).count)
         }
-        list.push(mut p.steps, Step(op: clone(n.op), args: take args, out: take out))
+        let rank = list.len(n.shape.dims)
+        let mut aligned_a: List[u64] = []
+        let mut aligned_b: List[u64] = []
+        let mut group = Shape(dims: [], strides: [], offset: 0, count: 0)
+        if let Zip(_, _, _) = n.op {
+            aligned_a = aligned(args[0].shape, rank)
+            aligned_b = aligned(args[1].shape, rank)
+        }
+        if let Matmul(_, _) = n.op {
+            aligned_a = aligned(args[0].shape, rank)
+            aligned_b = aligned(args[1].shape, rank)
+        }
+        if let Reduce(_, _, axes, _) = n.op {
+            group = groups(args[0].shape, axes)
+        }
+        if let FirstMax(_, axes) = n.op {
+            group = groups(args[0].shape, axes)
+        }
+        list.push(
+            mut p.steps,
+            Step(
+                op: clone(n.op),
+                args: take args,
+                out: take out,
+                aligned_a: take aligned_a,
+                aligned_b: take aligned_b,
+                group: take group,
+            ),
+        )
         list.push(mut p.buffers, list.filled(n.shape.count, 0.0f32))
     }
     p.scratch.numbers = list.filled(std.order.max(numeric, groups_needed), 0.0f32)

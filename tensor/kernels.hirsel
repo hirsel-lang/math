@@ -326,6 +326,8 @@ fn apply_binary(
     x: List[f32],
     b: Shape,
     y: List[f32],
+    sa: List[u64],
+    sb: List[u64],
 ) {
     if (a.count == 1 && contiguous(b))
         || (b.count == 1 && contiguous(a))
@@ -336,8 +338,6 @@ fn apply_binary(
     if binary_rows(mut out, op, s, a, x, b, y) {
         return
     }
-    let sa = aligned(a, list.len(s.dims))
-    let sb = aligned(b, list.len(s.dims))
     let mut w = start_at(s.dims, a.offset, b.offset)
     for k in 0u64 .. s.count {
         let u = x[w.i]
@@ -457,12 +457,12 @@ fn maxima(
     data: List[f32],
     axes: List[u64],
     mask: bool,
+    group: Shape,
     mut scratch: Scratch,
 ) {
     if maxima_suffix(mut out, s, data, axes, mask) {
         return
     }
-    let group = groups(s, axes)
     list.fill_slice(mut scratch.winners, 0, group.count, s.count)
     let mut w = start_at(s.dims, s.offset, 0)
     for k in 0u64 .. s.count {
@@ -485,11 +485,10 @@ fn maxima(
     }
 }
 
-fn sums(mut out: List[f32], s: Shape, data: List[f32], axes: List[u64], mean: bool) {
+fn sums(mut out: List[f32], s: Shape, data: List[f32], axes: List[u64], mean: bool, group: Shape) {
     if sums_suffix(mut out, s, data, axes, mean) {
         return
     }
-    let group = groups(s, axes)
     list.fill_slice(mut out, 0, group.count, 0.0f32)
     let mut w = start_at(s.dims, s.offset, 0)
     for _ in 0u64 .. s.count {
@@ -512,6 +511,8 @@ fn product(
     x: List[f32],
     b: Shape,
     y: List[f32],
+    sa: List[u64],
+    sb: List[u64],
 ) {
     list.fill_slice(mut out, 0, s.count, 0.0f32)
     let r = list.len(s.dims)
@@ -521,8 +522,6 @@ fn product(
     if s.count == 0 || k == 0 {
         return
     }
-    let sa = aligned(a, r)
-    let sb = aligned(b, r)
     let batch = list.slice(s.dims, 0, r - 2)
     let mut shared_right = true
     for axis in 0u64 .. r - 2 {
@@ -577,15 +576,25 @@ fn execute(step: Step, buffers: List[List[f32]], mut out: List[f32], mut scratch
             kind,
             _,
             _,
-        ) => apply_binary(mut out, kind, s, a, x, step.args[1].shape, buffers[step.args[1].slot]),
+        ) => apply_binary(
+            mut out,
+            kind,
+            s,
+            a,
+            x,
+            step.args[1].shape,
+            buffers[step.args[1].slot],
+            step.aligned_a,
+            step.aligned_b,
+        ),
         Reduce(kind, _, axes, _) => {
             if kind == Max {
-                maxima(mut out, a, x, axes, false, mut scratch)
+                maxima(mut out, a, x, axes, false, step.group, mut scratch)
             } else {
-                sums(mut out, a, x, axes, kind == Mean)
+                sums(mut out, a, x, axes, kind == Mean, step.group)
             }
         },
-        FirstMax(_, axes) => maxima(mut out, a, x, axes, true, mut scratch),
+        FirstMax(_, axes) => maxima(mut out, a, x, axes, true, step.group, mut scratch),
         Matmul(
             _,
             _,
@@ -597,6 +606,8 @@ fn execute(step: Step, buffers: List[List[f32]], mut out: List[f32], mut scratch
             x,
             step.args[1].shape,
             buffers[step.args[1].slot],
+            step.aligned_a,
+            step.aligned_b,
         ),
         Concat(_, _, axis) => {
             copy_to(mut out, 0, s.strides, a, x)
