@@ -303,3 +303,22 @@ pub fn strict_order_survives_panel_boundaries() -> Result[(), String] {
     list.fill(mut expected, 17, 0.0f32)
     exact(p, 1, expected)
 }
+
+/// Splits every step whose parts have an effort of at least `least`.
+pub fn run_split(mut p: Plan, tasks: Tasks, workers: u64, least: u64) -> Result[(), String] waits {
+    begin(mut p)?
+    share_out(mut p, workers, least)
+    run_shares(
+        mut p,
+        fn(take parts) waits {
+            task.map(
+                workers,
+                take parts,
+                fn(take q) {
+                    task.spawn_unit(tasks, bytes part_bytes(q), take q, run_part)
+                },
+            )
+        },
+    )
+    Ok(())
+}

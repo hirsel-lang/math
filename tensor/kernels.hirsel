@@ -1,3 +1,26 @@
+// Workers read a buffer through `Lent`. No holder can write it, so the next writer of such a
+// buffer makes a new one.
+type Buffer = Own(List[f32]) | Lent(Shared[List[f32]])
+
+fn data(b: Buffer) -> View[List[f32]] in b {
+    match b {
+        Own(xs) => xs,
+        Lent(h) => h,
+    }
+}
+
+// Takes a buffer out to write it, with its present elements if `keep`.
+fn owned(mut b: Buffer, keep: bool) -> List[f32] {
+    match replace(mut b, Own([])) {
+        Own(take xs) => take xs,
+        Lent(take h) => if keep {
+            clone(h)
+        } else {
+            list.filled(list.len(h), 0.0f32)
+        },
+    }
+}
+
 type Scratch {
     numbers: List[f32],
     winners: List[u64],
@@ -56,7 +79,7 @@ fn groups(s: Shape, axes: List[u64]) -> Shape {
     take layout
 }
 
-fn run_kernel(k: Kernel, own: u64, buffers: List[List[f32]], mut out: List[f32], mut s: Scratch) {
+fn run_kernel(k: Kernel, own: u64, buffers: List[Buffer], mut out: List[f32], mut s: Scratch) {
     let n = list.len(k.loads)
     for i in 0u64 .. n {
         s.at[i] = k.loads[i].at
@@ -85,16 +108,14 @@ fn run_kernel(k: Kernel, own: u64, buffers: List[List[f32]], mut out: List[f32],
             x -= 1
             if s.pos[x] + 1 < k.outer[x] {
                 s.pos[x] += 1
-                for i in 0u64 .. n {
-                    s.at[i] += k.loads[i].outer[x]
+                for i in 0u64 .. n + 1 {
+                    s.at[i] += k.steps[x * (n + 1) + i]
                 }
-                s.at[n] += k.out.outer[x]
                 break
             }
-            for i in 0u64 .. n {
-                s.at[i] -= s.pos[x] * k.loads[i].outer[x]
+            for i in 0u64 .. n + 1 {
+                s.at[i] -= s.pos[x] * k.steps[x * (n + 1) + i]
             }
-            s.at[n] -= s.pos[x] * k.out.outer[x]
             s.pos[x] = 0
         }
     }
@@ -105,7 +126,7 @@ fn fetch(
     k: Kernel,
     i: u64,
     own: u64,
-    buffers: List[List[f32]],
+    buffers: List[Buffer],
     out: List[f32],
     mut s: Scratch,
     at: u64,
@@ -116,7 +137,7 @@ fn fetch(
     if p.col == 1
         && p.slot != own
         && (rows == 1 || p.row == cols)
-        && at + rounded(rows * cols) <= list.len(buffers[p.slot]) {
+        && at + rounded(rows * cols) <= list.len(data(buffers[p.slot])) {
         s.from[i] = at
         return
     }
@@ -130,7 +151,7 @@ fn fetch(
     let x = if p.slot == own {
         out
     } else {
-        buffers[p.slot]
+        data(buffers[p.slot])
     }
     let to = Region(at: 0, row: cols, col: 1)
     move_region(mut reg, to, x, Region(at: at, row: p.row, col: p.col), rows, cols)
@@ -140,7 +161,7 @@ fn fetch(
 fn compute(
     k: Kernel,
     act: Act,
-    buffers: List[List[f32]],
+    buffers: List[Buffer],
     s: Scratch,
     mut out: List[f32],
     to: u64,
@@ -155,7 +176,7 @@ fn compute(
                 From(i) => if s.from[i] == NONE {
                     list.slice(s.regs[k.loads[i].reg], 0, m)
                 } else {
-                    list.slice(buffers[k.loads[i].slot], s.from[i], s.from[i] + m)
+                    list.slice(data(buffers[k.loads[i].slot]), s.from[i], s.from[i] + m)
                 },
             }
             transform(mut out, to, op, x, n)
@@ -166,7 +187,7 @@ fn compute(
                 From(i) => if s.from[i] == NONE {
                     list.slice(s.regs[k.loads[i].reg], 0, m)
                 } else {
-                    list.slice(buffers[k.loads[i].slot], s.from[i], s.from[i] + m)
+                    list.slice(data(buffers[k.loads[i].slot]), s.from[i], s.from[i] + m)
                 },
             }
             let y = match b {
@@ -174,7 +195,7 @@ fn compute(
                 From(i) => if s.from[i] == NONE {
                     list.slice(s.regs[k.loads[i].reg], 0, m)
                 } else {
-                    list.slice(buffers[k.loads[i].slot], s.from[i], s.from[i] + m)
+                    list.slice(data(buffers[k.loads[i].slot]), s.from[i], s.from[i] + m)
                 },
             }
             combine(mut out, to, op, x, y, n)
@@ -185,7 +206,7 @@ fn compute(
 fn run_tile(
     k: Kernel,
     own: u64,
-    buffers: List[List[f32]],
+    buffers: List[Buffer],
     mut out: List[f32],
     mut s: Scratch,
     r: u64,
@@ -241,7 +262,18 @@ fn run_tile(
         NONE
     }
     if slot != NONE {
-        finish(k, buffers[slot], from, mut out, to, mut s.numbers, mut s.winners, mark, rows, cols)
+        finish(
+            k,
+            data(buffers[slot]),
+            from,
+            mut out,
+            to,
+            mut s.numbers,
+            mut s.winners,
+            mark,
+            rows,
+            cols,
+        )
     } else {
         finish(k, s.regs[reg], from, mut out, to, mut s.numbers, mut s.winners, mark, rows, cols)
     }
@@ -318,9 +350,11 @@ fn repeat_edges(mut out: List[f32], images: u64, w: Window) {
 
 // Adds every patch into its image in patch order. Lanes outside the image are dropped, or
 // clamped to its border.
-fn fold(mut out: List[f32], s: Path, data: List[f32], dims: List[u64], w: Window) {
+fn fold(mut out: List[f32], s: Patches, data: List[f32]) {
+    let w = s.window
     let pad = w.padding
-    let a: View[List[u64]] = s.outer
+    let dims: View[List[u64]] = s.dims
+    let a: View[List[u64]] = s.strides
     let clamp = w.replicate && pad != 0
     for n in 0u64 .. dims[0] {
         for r in 0u64 .. dims[1] {
@@ -388,12 +422,12 @@ fn take_slices(mut out: List[f32], x: List[f32], q: Slices, mut s: Scratch) {
             a -= 1
             if s.pos[a] + 1 < q.outer[a] {
                 s.pos[a] += 1
-                at += q.x.outer[a]
-                to += q.out.outer[a]
+                at += q.steps[2 * a]
+                to += q.steps[2 * a + 1]
                 break
             }
-            at -= s.pos[a] * q.x.outer[a]
-            to -= s.pos[a] * q.out.outer[a]
+            at -= s.pos[a] * q.steps[2 * a]
+            to -= s.pos[a] * q.steps[2 * a + 1]
             s.pos[a] = 0
         }
     }
@@ -488,28 +522,12 @@ fn send(mut out: List[f32], q: Route, x: List[f32], g: List[f32], mut picks: Lis
     }
 }
 
-fn execute(step: Step, buffers: List[List[f32]], mut out: List[f32], mut s: Scratch) {
+fn execute(step: Step, buffers: List[Buffer], mut out: List[f32], mut s: Scratch) {
     if let Some(v) = step.start {
         list.fill_slice(mut out, 0, step.count, v)
     }
-    match step.work {
-        Nests(kernels) => for k in kernels {
-            run_kernel(k, step.own, buffers, mut out, mut s)
-        },
-        FirstOf(k, count) => {
-            list.fill_slice(mut s.winners, 0, count, NONE)
-            run_kernel(k, NONE, buffers, mut out, mut s)
-            for i in 0u64 .. count {
-                out[s.winners[i]] = 1.0f32
-            }
-        },
-        Fold(p, dims, w) => fold(mut out, p, buffers[p.slot], dims, w),
-        Take(q) => take_slices(mut out, buffers[q.x.slot], q, mut s),
-        Multiply(q) => {
-            let (x, y) = (q.a.slot, q.b.slot)
-            multiply(mut out, mut s.numbers, mut s.room, q, buffers[x], buffers[y])
-        },
-        Send(q) => send(mut out, q, buffers[q.x.slot], buffers[q.g.slot], mut s.picks),
+    for w in step.works {
+        perform(w, step.own, buffers, mut out, mut s)
     }
     if let Some(w) = step.edges {
         let image = (w.width + 2 * w.padding) * (w.height + 2 * w.padding)
@@ -517,5 +535,29 @@ fn execute(step: Step, buffers: List[List[f32]], mut out: List[f32], mut s: Scra
     }
     if let Some(by) = step.divide {
         divide(mut out, step.count, by)
+    }
+}
+
+fn perform(w: Work, own: u64, buffers: List[Buffer], mut out: List[f32], mut s: Scratch) {
+    match w {
+        Nest(k) => run_kernel(k, own, buffers, mut out, mut s),
+        FirstOf(k, count) => {
+            list.fill_slice(mut s.winners, 0, count, NONE)
+            run_kernel(k, NONE, buffers, mut out, mut s)
+            for i in 0u64 .. count {
+                out[s.winners[i]] = 1.0f32
+            }
+        },
+        Fold(q) => fold(mut out, q, data(buffers[q.slot])),
+        Take(q) => take_slices(mut out, data(buffers[q.x.slot]), q, mut s),
+        Multiply(q) => {
+            let x = data(buffers[q.a.slot])
+            let y = data(buffers[q.b.slot])
+            multiply(mut out, mut s.numbers, mut s.room, q, x, y)
+        },
+        Send(q) => {
+            let x = data(buffers[q.x.slot])
+            send(mut out, q, x, data(buffers[q.g.slot]), mut s.picks)
+        },
     }
 }

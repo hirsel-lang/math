@@ -1,0 +1,363 @@
+// A worker's share of a step: a contiguous part of the result, starting at `from`. It covers
+// whole output groups or rows, so no sum is split and every worker count gives the same bits.
+type Job: shareable + cross {
+    work: Work,
+    start: Option[f32],
+    divide: Option[f32],
+    from: u64,
+    count: u64,
+    numbers: u64,
+    regs: u64
+}
+
+// The jobs of a step, empty when one worker does it all. They name buffers by their place in
+// `slots`. With `packs`, the caller first packs the right operand for all of them.
+type Share {
+    jobs: List[Shared[Job]],
+    slots: List[u64],
+    packs: bool
+}
+
+/// One worker's part of a step, to be run once by `run_part`.
+pub opaque type Part: shareable + cross {
+    job: Shared[Job],
+    inputs: Shared[Chain]
+}
+
+type Chain: shareable + cross = End | Link(Shared[List[f32]], Shared[Chain])
+
+// Some 30 to 100 us of work, several times what starting a worker and taking its result cost.
+const LEAST: u64 = 262144
+
+// A rough count of the elements a work touches, more where they lie apart.
+fn effort(w: Work) -> u64 {
+    match w {
+        Nest(k) => {
+            let mut turns = 1u64
+            for n in k.outer {
+                turns *= n
+            }
+            let mut near = true
+            for p in k.loads {
+                near = near && p.col <= 1
+            }
+            let each = list.len(k.loads) + list.len(k.acts)
+            let tiles = turns * (k.rows / k.high + 1) * (k.cols / k.wide + 1)
+            let touched = turns * k.rows * k.cols * each
+            tiles * 64
+                + if near {
+                    touched / 4
+                } else {
+                    touched
+                }
+        },
+        Multiply(
+            q,
+        ) => list.len(q.a.at) * list.len(q.a.rows) * list.len(q.a.cols) * list.len(q.b.cols),
+        Send(q) => list.len(q.x.at) * (64 + 4 * q.groups * list.len(q.near)),
+        Fold(q) => option.unwrap(count_of(q.dims)) * 4,
+        FirstOf(_, _) | Take(_) => 0,
+    }
+}
+
+// Splits the slowest axis of the result into `units`, each of `size` indices and `each`
+// elements.
+type Grain {
+    axis: u64,
+    units: u64,
+    size: u64,
+    each: u64
+}
+
+const ROWS: u64 = NONE - 1
+
+const COLS: u64 = NONE - 2
+
+fn grain(w: Work, count: u64, parts: u64) -> Option[Grain] {
+    match w {
+        Nest(k) => {
+            let n = list.len(k.loads)
+            let mut axis = COLS
+            let mut apart = k.out.col
+            let mut extent = k.cols
+            if k.out.row > apart {
+                axis = ROWS
+                apart = k.out.row
+                extent = k.rows
+            }
+            for x in 0u64 .. list.len(k.outer) {
+                let step = k.steps[x * (n + 1) + n]
+                if step > apart {
+                    axis = x
+                    apart = step
+                    extent = k.outer[x]
+                }
+            }
+            if apart * extent != count {
+                return None
+            }
+            let size = if apart == 1 {
+                GROUP
+            } else {
+                1
+            }
+            Some(Grain(
+                axis: axis,
+                units: int.div_ceil(extent, size),
+                size: size,
+                each: apart * size,
+            ))
+        },
+        Multiply(q) => {
+            let batches = list.len(q.a.at)
+            let rows = list.len(q.a.rows)
+            let n = list.len(q.b.cols)
+            if batches != 1 {
+                return Some(Grain(axis: COLS, units: batches, size: 1, each: rows * n))
+            }
+            let size = if rows < 8 * parts {
+                1u64
+            } else {
+                4
+            }
+            let units = int.div_ceil(rows, size)
+            Some(Grain(axis: ROWS, units: units, size: size, each: size * n))
+        },
+        Send(q) => {
+            let runs = list.len(q.out.at) / q.lead
+            let each = count / q.lead
+            if q.lead == 1 || q.out.at[0] != 0 || q.out.at[runs] != each {
+                return None
+            }
+            Some(Grain(axis: 0, units: q.lead, size: runs, each: each))
+        },
+        Fold(q) => Some(Grain(axis: 0, units: q.dims[0], size: 1, each: count / q.dims[0])),
+        FirstOf(_, _) | Take(_) => None,
+    }
+}
+
+fn portion(w: Work, g: Grain, a: u64, b: u64) -> Work {
+    let from = a * g.size
+    let mut out = clone(w)
+    match out {
+        Nest(mut k) => {
+            let n = list.len(k.loads)
+            for i in 0u64 .. n {
+                let step = if g.axis == ROWS {
+                    k.loads[i].row
+                } else if g.axis == COLS {
+                    k.loads[i].col
+                } else {
+                    k.steps[g.axis * (n + 1) + i]
+                }
+                k.loads[i].at += from * step
+            }
+            if g.axis == ROWS {
+                k.rows = std.order.min(b * g.size, k.rows) - from
+            } else if g.axis == COLS {
+                k.cols = std.order.min(b * g.size, k.cols) - from
+            } else {
+                k.outer[g.axis] = b - a
+            }
+        },
+        Multiply(mut q) => if g.axis == ROWS {
+            let to = std.order.min(b * g.size, list.len(q.a.rows))
+            q.a.rows = clone(list.slice(q.a.rows, from, to))
+        } else {
+            q.a.at = clone(list.slice(q.a.at, a, b))
+            q.b.at = clone(list.slice(q.b.at, a, b))
+        },
+        Send(mut q) => {
+            let to = b * g.size
+            q.lead = b - a
+            q.x.at = clone(list.slice(q.x.at, from, to))
+            q.g.at = clone(list.slice(q.g.at, from, to))
+            q.out.at = clone(list.slice(q.out.at, from, to))
+            for i in 0u64 .. to - from {
+                q.out.at[i] -= a * g.each
+            }
+        },
+        Fold(mut q) => {
+            q.at += a * q.strides[0]
+            q.dims[0] = b - a
+        },
+        FirstOf(_, _) | Take(_) => {},
+    }
+    take out
+}
+
+fn share_step(step: Step, workers: u64, least: u64, buffers: u64) -> Share {
+    let mut out = Share(jobs: [], slots: [], packs: false)
+    if list.len(step.works) != 1 || option.is_some(step.edges) || step.count == 0 {
+        return take out
+    }
+    let w = step.works[0]
+    let most = std.order.min(workers, effort(w) / least)
+    let Some(g) = grain(w, step.count, most) else {
+        return take out
+    }
+    let parts = std.order.min(most, g.units)
+    if parts < 2 {
+        return take out
+    }
+    let mut names = list.filled(buffers, 0u64)
+    for slot in reads([clone(w)]) {
+        if !list.contains(out.slots, slot) {
+            names[slot] = list.len(out.slots)
+            list.push(mut out.slots, slot)
+        }
+    }
+    let mut named = clone(w)
+    place(mut named, names)
+    if let Multiply(mut q) = named {
+        if g.axis == ROWS && !q.packed {
+            out.packs = true
+            out.slots = [out.slots[q.a.slot]]
+            q.a.slot = 0
+            q.b.slot = 1
+            q.b.at = [0]
+            q.b.rows = []
+            q.packed = true
+        }
+    }
+    for i in 0u64 .. parts {
+        let (a, b) = std.task.part_range(g.units, parts, i)
+        let work = portion(named, g, a, b)
+        let from = a * g.each
+        let numbers = room_for(work)
+        let regs = held(work)
+        list.push(
+            mut out.jobs,
+            shared
+                .new(Job(
+                work: take work,
+                start: step.start,
+                divide: step.divide,
+                from: from,
+                count: std.order.min(b * g.each, step.count) - from,
+                numbers: numbers,
+                regs: regs,
+            )),
+        )
+    }
+    take out
+}
+
+fn share_out(mut p: Plan, workers: u64, least: u64) {
+    if p.workers == workers && p.least == least {
+        return
+    }
+    p.workers = workers
+    p.least = least
+    list.clear(mut p.shares)
+    for step in p.steps {
+        list.push(mut p.shares, share_step(step, workers, least, list.len(p.buffers)))
+    }
+}
+
+fn perform_job(j: Job, inputs: Chain, mut out: List[f32], mut s: Scratch) {
+    let mut buffers: List[Buffer] = []
+    collect(inputs, mut buffers)
+    if let Some(v) = j.start {
+        list.fill_slice(mut out, 0, j.count, v)
+    }
+    perform(j.work, NONE, buffers, mut out, mut s)
+    if let Some(by) = j.divide {
+        divide(mut out, j.count, by)
+    }
+}
+
+fn collect(c: Chain, mut buffers: List[Buffer]) {
+    if let Link(h, rest) = c {
+        list.push(mut buffers, Lent(shared.share(h)))
+        collect(rest, mut buffers)
+    }
+}
+
+/// The memory limit `run_part` needs for this part.
+pub fn part_bytes(p: Part) -> u64 {
+    4 * (2 * p.job.count + p.job.numbers + p.job.regs * BLOCK) + 1048576
+}
+
+pub fn run_part(take p: Part) -> List[f32] {
+    let mut out = room(p.job.count)
+    let mut s = scratch(p.job.numbers, 0, p.job.regs)
+    perform_job(p.job, p.inputs, mut out, mut s)
+    take out
+}
+
+fn lend(mut b: Buffer) -> Shared[List[f32]] {
+    let h = match replace(mut b, Own([])) {
+        Own(take xs) => shared.new(take xs),
+        Lent(take h) => take h,
+    }
+    let out = shared.share(h)
+    b = Lent(take h)
+    take out
+}
+
+fn packed_right(step: Step, buffers: List[Buffer]) -> Shared[List[f32]] {
+    let Multiply(q) = step.works[0] else {
+        fail("only products are packed")
+    }
+    let mut panels = list.filled(room_for(step.works[0]), 0.0f32)
+    let y = data(buffers[q.b.slot])
+    math.dense_f32.pack_gathered(mut panels, 0, y, q.b.at[0], q.b.rows, q.b.cols)
+    shared.new(take panels)
+}
+
+fn run_share(mut p: Plan, i: u64, each: scoped fn(take List[Part]) -> List[List[f32]] waits) waits {
+    let slot = p.steps[i].out
+    let mut out = if list.contains(p.shares[i].slots, slot) {
+        list.filled(list.len(data(p.buffers[slot])), 0.0f32)
+    } else {
+        owned(mut p.buffers[slot], false)
+    }
+    let mut inputs = shared.new(End)
+    if p.shares[i].packs {
+        inputs = shared.new(Link(packed_right(p.steps[i], p.buffers), take inputs))
+    }
+    let mut n = list.len(p.shares[i].slots)
+    while n != 0 {
+        n -= 1
+        let q = p.shares[i].slots[n]
+        inputs = shared.new(Link(lend(mut p.buffers[q]), take inputs))
+    }
+    let mut parts: List[Part] = list.with_capacity(list.len(p.shares[i].jobs))
+    for j in p.shares[i].jobs {
+        list.push(mut parts, Part(job: shared.share(j), inputs: shared.share(inputs)))
+    }
+    let done = each(take parts)
+    for k in 0u64 .. list.len(p.shares[i].jobs) {
+        let j = p.shares[i].jobs[k]
+        list.copy_from_slice(mut out, j.from, list.slice(done[k], 0, j.count))
+    }
+    p.buffers[slot] = Own(take out)
+}
+
+/// Like `run`, with large steps split into up to `workers` parts. `each` runs the parts of one
+/// step, in tasks of its choice, and returns their results in the same order:
+/// `fn(take parts) waits { task.map(workers, take parts, fn(take p) {
+/// task.spawn_unit(tasks, bytes tensor.part_bytes(p), take p, tensor.run_part) }) }`.
+/// The outputs are the same to the bit for every number of workers.
+pub fn run_with(
+    mut p: Plan,
+    workers: u64,
+    each: scoped fn(take List[Part]) -> List[List[f32]] waits,
+) -> Result[(), String] waits {
+    begin(mut p)?
+    share_out(mut p, workers, LEAST)
+    run_shares(mut p, each)
+    Ok(())
+}
+
+fn run_shares(mut p: Plan, each: scoped fn(take List[Part]) -> List[List[f32]] waits) waits {
+    for i in 0u64 .. list.len(p.steps) {
+        if list.len(p.shares[i].jobs) == 0 {
+            run_step(mut p, i)
+        } else {
+            run_share(mut p, i, each)
+        }
+    }
+    p.ready = true
+}

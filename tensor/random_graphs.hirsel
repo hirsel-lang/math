@@ -106,13 +106,15 @@ fn check_graph(
 }
 
 /// A plan with few outputs fuses steps and reuses buffers; one that returns every node cannot.
-/// Both must agree to the bit on repeated runs, and the plain one with FP64.
+/// Both must agree to the bit on repeated runs: alone, with all or only the larger steps split
+/// among workers, and alone again. The plain one must agree with FP64.
 fn check_plans(
     mut g: tensor.Graph,
     loss: tensor.Value,
     feeds: List[Feed],
     mut rng: std.rand.Pcg,
-) -> Result[(), String] {
+    tasks: Tasks,
+) -> Result[(), String] waits {
     let mut few: List[tensor.Value] = [loss, tensor.Value(id: std.rand.below(mut rng, loss.id + 1))]
     let mut inputs: List[tensor.Value] = []
     for i in 0u64 .. list.len(tensor.nodes(g)) {
@@ -147,8 +149,13 @@ fn check_plans(
             }
         }
     }
-    for round in 0u64 .. 2 {
-        tensor.run(mut fused)?
+    let workers = 2 + std.rand.below(mut rng, 4)
+    for round in 0u64 .. 5 {
+        if round < 2 || round == 4 {
+            tensor.run(mut fused)?
+        } else {
+            tensor.run_split(mut fused, tasks, workers, 1 + round % 2 * 400)?
+        }
         for i in 0u64 .. list.len(few) {
             let want = tensor.output(plain, few[i].id)?
             let got = tensor.output(fused, i)?
@@ -167,7 +174,9 @@ fn check_plans(
 }
 
 @test
-pub fn random_programs_match_fp64_and_central_differences() -> Result[(), String] {
+pub fn random_programs_match_fp64_and_central_differences(
+    tasks: Tasks,
+) -> Result[(), String] waits {
     let mut rng = std.rand.new(94813, 3327)
     let mut coverage = Coverage(forward: [], reverse: [], ranks: [])
     let mut programs: List[cases.Case] = []
@@ -188,16 +197,17 @@ pub fn random_programs_match_fp64_and_central_differences() -> Result[(), String
         let mut graph = clone(program.graph)
         check_graph(mut graph, program.loss, program.feeds, mut coverage)?
         let mut again = clone(program.graph)
-        check_plans(mut again, program.loss, program.feeds, mut rng)?
+        check_plans(mut again, program.loss, program.feeds, mut rng, tasks)?
     }
     let mut larger: List[cases.Case] = []
     for i in 0u64 .. 36 {
         cases.large_chain(mut rng, 1 + i % 5, mut larger)?
         cases.pooled_maxima(mut rng, mut larger)?
+        cases.replaced_factor(mut rng, mut larger)?
     }
     for program in larger {
         let mut graph = clone(program.graph)
-        check_plans(mut graph, program.loss, program.feeds, mut rng)?
+        check_plans(mut graph, program.loss, program.feeds, mut rng, tasks)?
     }
     for rank in 0u64 .. 9 {
         if !list.contains(coverage.ranks, rank) {
@@ -238,6 +248,188 @@ pub fn random_programs_match_fp64_and_central_differences() -> Result[(), String
         if !list.contains(coverage.forward, label) || !list.contains(coverage.reverse, label) {
             return Error("no nonempty forward or active reverse observation of \(label)")
         }
+    }
+    Ok(())
+}
+
+type Seen {
+    value: tensor.Value,
+    values: List[f32]
+}
+
+// Zeros of either sign and magnitudes so far apart that another order of a sum rounds
+// differently; with `odd` also infinities and NaN.
+fn rough(mut rng: std.rand.Pcg, odd: bool) -> f32 {
+    let bits: u32 = int.truncate(std.rand.next(mut rng))
+    let kind = std.rand.below(mut rng, 64)
+    if odd && kind < 5 {
+        return float.from_bits32(
+            [0u32, 0x80000000u32, 0x7f800000u32, 0xff800000u32, 0x7fc00000u32][kind],
+        )
+    }
+    if kind < 24 {
+        return float.from_bits32(bits & 0x80000000)
+    }
+    let power = 120u32 + int.truncate(std.rand.below(mut rng, 16))
+    float.from_bits32((bits & 0x807fffff) | (power << 23))
+}
+
+/// A view of `dims` over fresh storage whose axes lie in random order with gaps, and its
+/// elements by coordinate, found without the library's strides.
+fn seen(
+    mut g: tensor.Graph,
+    dims: List[u64],
+    odd: bool,
+    mut rng: std.rand.Pcg,
+) -> Result[Seen, String] {
+    let rank = list.len(dims)
+    let plain = std.rand.below(mut rng, 3) == 0
+    let mut order: List[u64] = []
+    let mut start: List[u64] = []
+    let mut step: List[u64] = []
+    let mut spread: List[bool] = []
+    for i in 0u64 .. rank {
+        let to = if plain {
+            i
+        } else {
+            std.rand.below(mut rng, i + 1)
+        }
+        list.insert(mut order, to, i)
+        let gap = !plain && std.rand.below(mut rng, 3) == 0
+        list.push(
+            mut start,
+            if gap {
+                std.rand.below(mut rng, 3)
+            } else {
+                0
+            },
+        )
+        list.push(
+            mut step,
+            if gap {
+                1 + std.rand.below(mut rng, 3)
+            } else {
+                1
+            },
+        )
+        list.push(mut spread, std.rand.below(mut rng, 4) == 0)
+    }
+    let mut stored: List[u64] = []
+    let mut back = list.filled(rank, 0u64)
+    for k in 0u64 .. rank {
+        let i = order[k]
+        back[i] = k
+        list.push(
+            mut stored,
+            if spread[i] {
+                1
+            } else {
+                start[i] + dims[i] * step[i]
+            },
+        )
+    }
+    let mut data: List[f32] = []
+    for _ in 0u64 .. length(stored) {
+        list.push(mut data, rough(mut rng, odd))
+    }
+    let mut x = tensor.constant(mut g, stored, clone(data))?
+    for k in 0u64 .. rank {
+        let i = order[k]
+        if !spread[i] {
+            x = tensor.slice(mut g, x, k, start[i], stored[k], step[i])?
+        }
+    }
+    x = tensor.permute(mut g, x, back)?
+    x = tensor.expand(mut g, x, dims)?
+    let mut values: List[f32] = []
+    for at in 0u64 .. length(dims) {
+        let c = coordinate(dims, at)
+        let mut q = list.filled(rank, 0u64)
+        for k in 0u64 .. rank {
+            let i = order[k]
+            if !spread[i] {
+                q[k] = start[i] + c[i] * step[i]
+            }
+        }
+        list.push(mut values, data[flat(stored, q)])
+    }
+    Ok(Seen(value: x, values: take values))
+}
+
+fn same(label: String, got: List[f32], want: List[f32]) -> Result[(), String] {
+    if list.len(got) != list.len(want) {
+        return Error("\(label): \(list.len(got)) elements for \(list.len(want))")
+    }
+    for i in 0u64 .. list.len(want) {
+        if float.to_bits32(got[i]) != float.to_bits32(want[i])
+            && (float.eq(got[i], got[i]) || float.eq(want[i], want[i])) {
+            return Error("\(label)[\(i)]: \(got[i]) vs \(want[i])")
+        }
+    }
+    Ok(())
+}
+
+/// Loops over views that disagree about which axes are contiguous give the bits of plain FP32
+/// loops in logical order, element by element and summed over any axes.
+@test
+pub fn strict_loops_over_random_views_keep_order_and_zeros() -> Result[(), String] {
+    let mut rng = std.rand.new(40961, 77)
+    for round in 0u64 .. 600 {
+        let rank = 1 + std.rand.below(mut rng, 4)
+        let mut dims: List[u64] = []
+        for _ in 0u64 .. rank {
+            list.push(
+                mut dims,
+                match std.rand.below(mut rng, 6) {
+                    0 => 1u64,
+                    1 => 8 + std.rand.below(mut rng, [600u64, 60u64, 18u64, 10u64][rank - 1]),
+                    _ => 2 + std.rand.below(mut rng, 6),
+                },
+            )
+        }
+        let odd = round % 3 == 0
+        let mut g = tensor.new()
+        let a = seen(mut g, dims, odd, mut rng)?
+        let b = seen(mut g, dims, odd, mut rng)?
+        let c = seen(mut g, dims, odd, mut rng)?
+        let m = tensor.binary(mut g, tensor.Mul, a.value, b.value)?
+        let t = tensor.binary(mut g, tensor.Add, m, c.value)?
+        let mut axes: List[u64] = []
+        for i in 0u64 .. rank {
+            if std.rand.below(mut rng, 2) == 0 {
+                list.push(mut axes, i)
+            }
+        }
+        let mut kept: List[u64] = []
+        for i in 0u64 .. rank {
+            list.push(
+                mut kept,
+                if list.contains(axes, i) {
+                    1
+                } else {
+                    dims[i]
+                },
+            )
+        }
+        let pure = tensor.reduce(mut g, tensor.Sum, a.value, axes, false)?
+        let fused = tensor.reduce(mut g, tensor.Sum, t, axes, false)?
+        let mut each: List[f32] = []
+        let mut one = list.filled(length(kept), 0.0f32)
+        let mut all = list.filled(length(kept), 0.0f32)
+        for at in 0u64 .. length(dims) {
+            let v = a.values[at] * b.values[at] + c.values[at]
+            list.push(mut each, v)
+            let k = flat(kept, coordinate(dims, at))
+            one[k] += a.values[at]
+            all[k] += v
+        }
+        let mut sums = tensor.plan(g, [pure, fused])?
+        tensor.run(mut sums)?
+        same("sum \(round)", tensor.output(sums, 0)?, one)?
+        same("fused sum \(round)", tensor.output(sums, 1)?, all)?
+        let mut cells = tensor.plan(g, [t])?
+        tensor.run(mut cells)?
+        same("cells \(round)", tensor.output(cells, 0)?, each)?
     }
     Ok(())
 }

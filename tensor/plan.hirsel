@@ -5,17 +5,18 @@ type Source {
 }
 
 // Slices along one axis: `row` steps the axis and `col` the last joined other axis.
-type Slices {
+type Slices: shareable + cross {
     ids: List[u64],
     add: bool,
     outer: List[u64],
+    steps: List[u64],
     cols: u64,
     x: Path,
     out: Path
 }
 
 // A matrix operand as offsets: element (i, j) of matrix q lies at at[q] + rows[i] + cols[j].
-type Factor {
+type Factor: shareable + cross {
     slot: u64,
     at: List[u64],
     rows: List[u64],
@@ -23,22 +24,24 @@ type Factor {
 }
 
 // `packed` when the right operand already lies as the kernel reads it.
-type Product {
+type Product: shareable + cross {
     a: Factor,
     b: Factor,
     packed: bool
 }
 
 // One operand of a route: where run o of the groups starts and how far its groups lie apart.
-type Side {
+type Side: shareable + cross {
     slot: u64,
     at: List[u64],
     step: u64
 }
 
 // Adds element i of `g` where the first greatest element of group i of `x` lies in the
-// result. Element e of a group is `near[e]` into x and `far[e]` into the result.
-type Route {
+// result. Element e of a group is `near[e]` into x and `far[e]` into the result. The runs
+// are equally many for each of the `lead` indices of the outermost axis.
+type Route: shareable + cross {
+    lead: u64,
     x: Side,
     g: Side,
     out: Side,
@@ -47,19 +50,28 @@ type Route {
     far: List[u64]
 }
 
-type Work =
-    Nests(List[Kernel])
+// Patches over [images, rows, columns, channels, height, width].
+type Patches: shareable + cross {
+    slot: u64,
+    at: u64,
+    dims: List[u64],
+    strides: List[u64],
+    window: Window
+}
+
+type Work: shareable + cross =
+    Nest(Kernel)
     | FirstOf(Kernel, u64)
-    | Fold(Path, List[u64], Window)
+    | Fold(Patches)
     | Take(Slices)
     | Multiply(Product)
     | Send(Route)
 
-// Writes `count` elements of buffer `out`. `own` is that buffer when an operand is replaced
+// Writes `count` elements of buffer `out` by one work or by several that do not overlap. `own` is that buffer when an operand is replaced
 // in place. While planning, buffers are named by node, or by node count plus node for the
 // padded image of a window.
 type Step {
-    work: Work,
+    works: List[Work],
     start: Option[f32],
     edges: Option[Window],
     divide: Option[f32],
@@ -83,7 +95,10 @@ pub opaque type Plan {
     inputs: List[Port],
     steps: List[Step],
     outputs: List[Source],
-    buffers: List[List[f32]],
+    buffers: List[Buffer],
+    workers: u64,
+    least: u64,
+    shares: List[Share],
     ran: bool,
     ready: bool
 }
@@ -108,8 +123,16 @@ fn parents(op: Op) -> List[Value] {
     }
 }
 
-fn step(take work: Work, count: u64, out: u64) -> Step {
-    Step(work: take work, start: None, edges: None, divide: None, count: count, out: out, own: NONE)
+fn step(take works: List[Work], count: u64, out: u64) -> Step {
+    Step(
+        works: take works,
+        start: None,
+        edges: None,
+        divide: None,
+        count: count,
+        out: out,
+        own: NONE,
+    )
 }
 
 fn computed(op: Op) -> bool {
@@ -129,7 +152,7 @@ fn row_major(dims: List[u64], key: u64) -> Track {
 
 // The nest storing or folding one operand over `dims` into `result`.
 fn nest(
-    mut ks: List[Kernel],
+    mut ks: List[Work],
     g: Graph,
     u: Usage,
     dims: List[u64],
@@ -143,7 +166,7 @@ fn nest(
     }
     let mut d = draft(dims, take result, take x)
     grow(g, u, mut d, Some(owner))
-    list.push(mut ks, settle(take d, sink))
+    list.push(mut ks, Nest(settle(take d, sink)))
 }
 
 // Offsets of the elements over some axes, the last one fastest.
@@ -307,7 +330,13 @@ fn route(g: Graph, u: Usage, key: u64, v: Value, w: Window) -> Option[Route] {
             k != run
         },
     )
+    let lead = if list.len(outer) == 0 {
+        1u64
+    } else {
+        e.dims[outer[0]]
+    }
     Some(Route(
+        lead: lead,
         x: side(e, from, e.nodes[0], outer, run),
         g: side(e, by, e.nodes[1], outer, run),
         out: side(e, 0, NONE, outer, run),
@@ -347,7 +376,7 @@ fn slices(g: Graph, x: Value, out: Shape, axis: u64, ids: List[u64], add: bool) 
     let _ = list.remove(mut dims, axis)
     let _ = list.remove(mut a.strides, axis)
     let _ = list.remove(mut b.strides, axis)
-    let mut tracks: List[Track] = [take a, take b]
+    let mut tracks: List[Track] = [take b, take a]
     joined(mut dims, mut tracks)
     let last = if list.len(dims) == 0 {
         NONE
@@ -356,8 +385,8 @@ fn slices(g: Graph, x: Value, out: Shape, axis: u64, ids: List[u64], add: bool) 
     }
     let outer = indices(rank - 1 - (rank - 1 - list.len(dims)) - std.order.min(list.len(dims), 1))
     let tile = Tile(row: NONE, col: last, high: 1, wide: 1, across: false)
-    let mut from = path(tracks[0], outer, tile)
-    let mut to = path(tracks[1], outer, tile)
+    let mut from = path(tracks[1], tile)
+    let mut to = path(tracks[0], tile)
     from.row = across.0
     to.row = across.1
     Slices(
@@ -365,6 +394,7 @@ fn slices(g: Graph, x: Value, out: Shape, axis: u64, ids: List[u64], add: bool) 
         add: add,
         cols: extent(dims, last),
         outer: clone(list.slice(dims, 0, list.len(outer))),
+        steps: walk(tracks, outer),
         x: take from,
         out: take to,
     )
@@ -383,9 +413,9 @@ fn compile(g: Graph, u: Usage, key: u64) -> Step {
         Copy(_) | Windows(_, _) | Map(_, _) | Zip(_, _, _) => {
             let result = row_major(s.dims, NONE)
             let x = row_major(s.dims, key)
-            let mut ks: List[Kernel] = []
+            let mut ks: List[Work] = []
             nest(mut ks, g, u, s.dims, take result, take x, key, Store)
-            step(Nests(take ks), s.count, key)
+            step(take ks, s.count, key)
         },
         Reduce(kind, x, axes, _) => {
             let a = g.nodes[x.id].shape
@@ -396,9 +426,9 @@ fn compile(g: Graph, u: Usage, key: u64) -> Step {
             } else {
                 (Total, 0.0f32)
             }
-            let mut ks: List[Kernel] = []
+            let mut ks: List[Work] = []
             nest(mut ks, g, u, a.dims, take result, take from, key, sink)
-            let mut out = step(Nests(take ks), s.count, key)
+            let mut out = step(take ks, s.count, key)
             out.start = Some(start)
             if kind == Mean {
                 out.divide = Some(divisor(a.dims, axes))
@@ -408,7 +438,7 @@ fn compile(g: Graph, u: Usage, key: u64) -> Step {
         FirstMax(x, axes) => {
             let a = g.nodes[x.id].shape
             let layout = groups(a, axes)
-            let mut out = step(Nests([]), s.count, key)
+            let mut out = step([], s.count, key)
             out.start = Some(0.0f32)
             if a.count != 0 {
                 let result = Track(key: NONE, offset: 0, strides: clone(layout.strides))
@@ -417,12 +447,12 @@ fn compile(g: Graph, u: Usage, key: u64) -> Step {
                 list.push(mut d.nodes, NONE)
                 list.push(mut d.tracks, row_major(a.dims, NONE))
                 grow(g, u, mut d, None)
-                out.work = FirstOf(settle(take d, Marks), layout.count)
+                list.push(mut out.works, FirstOf(settle(take d, Marks), layout.count))
             }
             take out
         },
         Concat(x, y, axis) => {
-            let mut ks: List[Kernel] = []
+            let mut ks: List[Work] = []
             let mut at = 0u64
             for v in [x, y] {
                 let dims = g.nodes[v.id].shape.dims
@@ -431,7 +461,7 @@ fn compile(g: Graph, u: Usage, key: u64) -> Step {
                 nest(mut ks, g, u, dims, take result, take from, key, Store)
                 at += dims[axis] * s.strides[axis]
             }
-            step(Nests(take ks), s.count, key)
+            step(take ks, s.count, key)
         },
         Scatter(x, axis, lo, _, by) => {
             let dims = g.nodes[x.id].shape.dims
@@ -442,22 +472,24 @@ fn compile(g: Graph, u: Usage, key: u64) -> Step {
             )
             result.strides[axis] *= by
             let from = viewed(g, x, list.len(dims))
-            let mut ks: List[Kernel] = []
+            let mut ks: List[Work] = []
             nest(mut ks, g, u, dims, take result, take from, key, Store)
             for i in 0u64 .. list.len(ks) {
                 // The lanes behind this part are zeros of the result, not free room.
-                ks[i].tight = false
+                if let Nest(mut k) = ks[i] {
+                    k.tight = false
+                }
             }
-            let mut out = step(Nests(take ks), s.count, key)
+            let mut out = step(take ks, s.count, key)
             out.start = Some(0.0f32)
             take out
         },
         Gather(x, axis, ids) => {
             step(
                 if s.count == 0 {
-                    Nests([])
+                    []
                 } else {
-                    Take(slices(g, x, s, axis, ids, false))
+                    [Take(slices(g, x, s, axis, ids, false))]
                 },
                 s.count,
                 key,
@@ -466,9 +498,9 @@ fn compile(g: Graph, u: Usage, key: u64) -> Step {
         IndexAdd(x, axis, ids) => {
             let mut out = step(
                 if g.nodes[x.id].shape.count == 0 {
-                    Nests([])
+                    []
                 } else {
-                    Take(slices(g, x, s, axis, ids, true))
+                    [Take(slices(g, x, s, axis, ids, true))]
                 },
                 s.count,
                 key,
@@ -480,18 +512,25 @@ fn compile(g: Graph, u: Usage, key: u64) -> Step {
             let a = g.nodes[x.id].shape
             if a.count != 0 {
                 if let Some(q) = route(g, u, key, x, w) {
-                    let mut out = step(Send(take q), s.count, key)
+                    let mut out = step([Send(take q)], s.count, key)
                     out.start = Some(0.0f32)
                     return take out
                 }
             }
-            let tile = Tile(row: NONE, col: NONE, high: 1, wide: 1, across: false)
-            let p = path(viewed(g, x, 6), indices(6), tile)
+            let p = viewed(g, x, 6)
             let mut out = step(
                 if a.count == 0 {
-                    Nests([])
+                    []
                 } else {
-                    Fold(take p, clone(a.dims), w)
+                    [
+                        Fold(Patches(
+                            slot: p.key,
+                            at: p.offset,
+                            dims: clone(a.dims),
+                            strides: clone(p.strides),
+                            window: w,
+                        )),
+                    ]
                 },
                 s.count,
                 key,
@@ -505,7 +544,7 @@ fn compile(g: Graph, u: Usage, key: u64) -> Step {
             let m = s.dims[r - 2]
             let n = s.dims[r - 1]
             let k = a[list.len(a) - 1]
-            let mut out = step(Nests([]), s.count, key)
+            let mut out = step([], s.count, key)
             out.start = Some(0.0f32)
             if s.count != 0 && k != 0 {
                 let batch = list.slice(s.dims, 0, r - 2)
@@ -515,7 +554,8 @@ fn compile(g: Graph, u: Usage, key: u64) -> Step {
                 list.extend(mut right, [k, n])
                 let b = factor(g, u, y, right)
                 let packed = laid(b)
-                out.work = Multiply(Product(a: factor(g, u, x, left), b: take b, packed: packed))
+                let q = Product(a: factor(g, u, x, left), b: take b, packed: packed)
+                list.push(mut out.works, Multiply(take q))
             }
             take out
         },
@@ -532,9 +572,9 @@ fn frame(g: Graph, u: Usage, key: u64) -> Step {
     let mut result = row_major(image, NONE)
     result.offset = w.padding * (image[3] + 1)
     let count = option.unwrap(count_of(image))
-    let mut ks: List[Kernel] = []
+    let mut ks: List[Work] = []
     nest(mut ks, g, u, dims, take result, viewed(g, x, 4), key, Store)
-    let mut out = step(Nests(take ks), count, list.len(g.nodes) + key)
+    let mut out = step(take ks, count, list.len(g.nodes) + key)
     out.start = Some(0.0f32)
     if w.replicate && count != 0 {
         out.edges = Some(w)
@@ -542,42 +582,40 @@ fn frame(g: Graph, u: Usage, key: u64) -> Step {
     take out
 }
 
-fn reads(s: Step) -> List[u64] {
+fn reads(works: List[Work]) -> List[u64] {
     let mut out: List[u64] = []
-    match s.work {
-        Nests(ks) => for k in ks {
-            for p in k.loads {
-                list.push(mut out, p.slot)
-            }
-        },
-        FirstOf(k, _) => list.push(mut out, k.loads[0].slot),
-        Fold(p, _, _) => list.push(mut out, p.slot),
-        Take(q) => list.push(mut out, q.x.slot),
-        Multiply(q) => {
-            list.push(mut out, q.a.slot)
-            list.push(mut out, q.b.slot)
-        },
-        Send(q) => {
-            list.push(mut out, q.x.slot)
-            list.push(mut out, q.g.slot)
-        },
+    for w in works {
+        match w {
+            Nest(k) | FirstOf(k, _) => for p in k.loads {
+                if p.slot != NONE {
+                    list.push(mut out, p.slot)
+                }
+            },
+            Fold(q) => list.push(mut out, q.slot),
+            Take(q) => list.push(mut out, q.x.slot),
+            Multiply(q) => {
+                list.push(mut out, q.a.slot)
+                list.push(mut out, q.b.slot)
+            },
+            Send(q) => {
+                list.push(mut out, q.x.slot)
+                list.push(mut out, q.g.slot)
+            },
+        }
     }
     take out
 }
 
-// Replaces node names by buffer numbers.
-fn place(mut s: Step, slots: List[u64]) {
-    match s.work {
-        Nests(mut ks) => for i in 0u64 .. list.len(ks) {
-            for j in 0u64 .. list.len(ks[i].loads) {
-                ks[i].loads[j].slot = slots[ks[i].loads[j].slot]
+// Renames the buffers a work reads.
+fn place(mut w: Work, slots: List[u64]) {
+    match w {
+        Nest(mut k) | FirstOf(mut k, _) => for i in 0u64 .. list.len(k.loads) {
+            if k.loads[i].slot != NONE {
+                k.loads[i].slot = slots[k.loads[i].slot]
             }
         },
-        FirstOf(mut k, _) => {
-            k.loads[0].slot = slots[k.loads[0].slot]
-        },
-        Fold(mut p, _, _) => {
-            p.slot = slots[p.slot]
+        Fold(mut q) => {
+            q.slot = slots[q.slot]
         },
         Take(mut q) => {
             q.x.slot = slots[q.x.slot]
@@ -596,21 +634,27 @@ fn place(mut s: Step, slots: List[u64]) {
 // An operand this step may overwrite: read once, at the element being written, and never
 // again after it.
 fn replaceable(s: Step, last: List[u64], now: u64) -> u64 {
-    let Nests(ks) = s.work else {
+    if list.len(s.works) != 1 || option.is_some(s.start) {
         return NONE
     }
-    if list.len(ks) != 1 || option.is_some(s.start) || list.len(ks[0].acts) == 0 || !ks[0].tight {
+    let Nest(k) = s.works[0] else {
         return NONE
     }
-    let out = ks[0].out
-    for p in ks[0].loads {
-        if last[p.slot] == now
-            && p.at == out.at
-            && p.row == out.row
-            && p.col == out.col
-            && p.outer == out.outer {
+    if list.len(k.acts) == 0 || !k.tight {
+        return NONE
+    }
+    let out = k.out
+    let count = list.len(k.loads)
+    for i in 0u64 .. count {
+        let p = k.loads[i]
+        let mut same = p.at == out.at && p.row == out.row && p.col == out.col
+        for x in 0u64 .. list.len(k.outer) {
+            let at = x * (count + 1)
+            same = same && k.steps[at + i] == k.steps[at + count]
+        }
+        if same && last[p.slot] == now {
             let mut n = 0u64
-            for q in ks[0].loads {
+            for q in k.loads {
                 if q.slot == p.slot {
                     n += 1
                 }
@@ -621,6 +665,26 @@ fn replaceable(s: Step, last: List[u64], now: u64) -> u64 {
         }
     }
     NONE
+}
+
+fn held(w: Work) -> u64 {
+    match w {
+        Nest(k) => registers(k),
+        FirstOf(_, _) | Fold(_) | Take(_) | Multiply(_) | Send(_) => 0,
+    }
+}
+
+// How many scratch numbers a work needs: best values so far, or a packed right operand.
+fn room_for(w: Work) -> u64 {
+    match w {
+        FirstOf(_, count) => count,
+        Multiply(q) => if q.packed {
+            0
+        } else {
+            math.dense_f32.panel_len(list.len(q.b.rows), list.len(q.b.cols))
+        },
+        Nest(_) | Fold(_) | Take(_) | Send(_) => 0,
+    }
 }
 
 fn room(count: u64) -> List[f32] {
@@ -662,13 +726,13 @@ pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
         i -= 1
         if computed(g.nodes[i].op) && (u.wanted[i] || u.needed[i]) {
             list.push(mut steps, compile(g, u, i))
-            for key in reads(steps[list.len(steps) - 1]) {
+            for key in reads(steps[list.len(steps) - 1].works) {
                 u.needed[key] = true
             }
         }
         if u.needed[total + i] {
             list.push(mut steps, frame(g, u, i))
-            for key in reads(steps[list.len(steps) - 1]) {
+            for key in reads(steps[list.len(steps) - 1].works) {
                 u.needed[key] = true
             }
         }
@@ -680,13 +744,16 @@ pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
         steps: [],
         outputs: [],
         buffers: [],
+        workers: 1,
+        least: 0,
+        shares: [],
         ran: false,
         ready: false,
     )
     let mut slots = list.filled(2 * total, NONE)
     let mut last = list.filled(2 * total, NONE)
     for j in 0u64 .. list.len(steps) {
-        for key in reads(steps[j]) {
+        for key in reads(steps[j].works) {
             last[key] = j
         }
     }
@@ -711,7 +778,7 @@ pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
                         fresh: false,
                     ),
                 )
-                list.push(mut p.buffers, room(count))
+                list.push(mut p.buffers, Own(room(count)))
             }
         }
         if let Constant(data) = g.nodes[j].op {
@@ -720,7 +787,7 @@ pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
                 slots[j] = list.len(p.buffers)
                 let mut held = room(list.len(data))
                 list.copy_from_slice(mut held, 0, data)
-                list.push(mut p.buffers, take held)
+                list.push(mut p.buffers, Own(take held))
             }
         }
     }
@@ -730,25 +797,25 @@ pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
     let mut free: List[u64] = []
     for j in 0u64 .. list.len(steps) {
         let key = steps[j].out
-        let used = reads(steps[j])
+        let used = reads(steps[j].works)
         let size = steps[j].count + GROUP
         let old = replaceable(steps[j], last, j)
         let mut slot = NONE
-        if old != NONE && list.len(p.buffers[slots[old]]) == size {
+        if old != NONE && list.len(data(p.buffers[slots[old]])) == size {
             slot = slots[old]
             steps[j].own = slot
         } else {
             for f in free {
-                let n = list.len(p.buffers[f])
+                let n = list.len(data(p.buffers[f]))
                 if n == size || (n > size && !u.wanted[key]) {
-                    if slot == NONE || n < list.len(p.buffers[slot]) {
+                    if slot == NONE || n < list.len(data(p.buffers[slot])) {
                         slot = f
                     }
                 }
             }
             if slot == NONE {
                 slot = list.len(p.buffers)
-                list.push(mut p.buffers, room(steps[j].count))
+                list.push(mut p.buffers, Own(room(steps[j].count)))
             } else {
                 list.retain(
                     mut free,
@@ -764,21 +831,16 @@ pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
                 list.push(mut free, slots[q])
             }
         }
-        place(mut steps[j], slots)
+        for i in 0u64 .. list.len(steps[j].works) {
+            place(mut steps[j].works[i], slots)
+        }
         steps[j].out = slot
-        match steps[j].work {
-            Nests(ks) => for k in ks {
-                regs = std.order.max(regs, registers(k))
-            },
-            FirstOf(k, count) => {
-                numbers = std.order.max(numbers, count)
+        for w in steps[j].works {
+            regs = std.order.max(regs, held(w))
+            numbers = std.order.max(numbers, room_for(w))
+            if let FirstOf(_, count) = w {
                 winners = std.order.max(winners, count)
-            },
-            Multiply(q) => if !q.packed {
-                let size = math.dense_f32.panel_len(list.len(q.b.rows), list.len(q.b.cols))
-                numbers = std.order.max(numbers, size)
-            },
-            Fold(_, _, _) | Take(_) | Send(_) => {},
+            }
         }
     }
     p.steps = take steps
@@ -833,20 +895,23 @@ pub fn carry(mut p: Plan, name: String, index: u64) -> Result[(), String] {
 
 /// Copies row-major data into an input for the next run, which ends reading the outputs of
 /// the last one. A carried input takes this value instead of its computed successor.
-pub fn feed(mut p: Plan, name: String, data: List[f32]) -> Result[(), String] {
+pub fn feed(mut p: Plan, name: String, xs: List[f32]) -> Result[(), String] {
     let i = port(p, name)?
     let s = p.inputs[i].input.shape
-    if s.count != list.len(data) {
-        return Error(issue("feed", s.dims, [list.len(data)], "wrong length for \(name)"))
+    if s.count != list.len(xs) {
+        return Error(issue("feed", s.dims, [list.len(xs)], "wrong length for \(name)"))
     }
-    list.copy_from_slice(mut p.buffers[p.inputs[i].input.slot], 0, data)
+    let slot = p.inputs[i].input.slot
+    let mut held = owned(mut p.buffers[slot], false)
+    list.copy_from_slice(mut held, 0, xs)
+    p.buffers[slot] = Own(take held)
     p.inputs[i].bound = true
     p.inputs[i].fresh = true
     p.ready = false
     Ok(())
 }
 
-pub fn run(mut p: Plan) -> Result[(), String] {
+fn begin(mut p: Plan) -> Result[(), String] {
     for q in p.inputs {
         if !q.bound {
             return Error("run: missing input \(q.name)")
@@ -860,12 +925,23 @@ pub fn run(mut p: Plan) -> Result[(), String] {
         }
         p.inputs[i].fresh = false
     }
-    for step in p.steps {
-        let mut out = list.set(mut p.buffers, step.out, [])
-        execute(step, p.buffers, mut out, mut p.scratch)
-        p.buffers[step.out] = take out
-    }
     p.ran = true
+    p.ready = false
+    Ok(())
+}
+
+fn run_step(mut p: Plan, i: u64) {
+    let slot = p.steps[i].out
+    let mut out = owned(mut p.buffers[slot], p.steps[i].own != NONE)
+    execute(p.steps[i], p.buffers, mut out, mut p.scratch)
+    p.buffers[slot] = Own(take out)
+}
+
+pub fn run(mut p: Plan) -> Result[(), String] {
+    begin(mut p)?
+    for i in 0u64 .. list.len(p.steps) {
+        run_step(mut p, i)
+    }
     p.ready = true
     Ok(())
 }
@@ -898,5 +974,5 @@ pub fn output_view(p: Plan, index: u64) -> Result[View[List[f32]] in p, String] 
     if src.shape.offset != 0 || !contiguous(src.shape) || src.shape.count != src.stored {
         return Error("output_view: output is not a dense stored view")
     }
-    Ok(list.slice(p.buffers[src.slot], 0, src.shape.count))
+    Ok(list.slice(data(p.buffers[src.slot]), 0, src.shape.count))
 }

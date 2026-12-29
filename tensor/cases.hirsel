@@ -232,6 +232,24 @@ pub fn random_maxima(mut rng: std.rand.Pcg, mut programs: List[Case]) -> Result[
     record(take g, loss, [Feed(name: "x", data: take data)], mut programs)
 }
 
+/// A product reads a buffer which a cheap step then replaces in place for the next product.
+pub fn replaced_factor(mut rng: std.rand.Pcg, mut programs: List[Case]) -> Result[(), String] {
+    let mut g = tensor.new()
+    let m = 10 + std.rand.below(mut rng, 10)
+    let k = 20 + std.rand.below(mut rng, 20)
+    let x = tensor.input(mut g, "x", [m, k])?
+    let row = tensor.constant(mut g, [k], draw(mut rng, k))?
+    let a = tensor.constant(mut g, [k, 9], draw(mut rng, 9 * k))?
+    let b = tensor.constant(mut g, [k, 9], draw(mut rng, 9 * k))?
+    let first = tensor.binary(mut g, tensor.Sub, x, row)?
+    let y = tensor.matmul(mut g, first, a)?
+    let second = tensor.binary(mut g, tensor.Mul, first, row)?
+    let z = tensor.matmul(mut g, second, b)?
+    let sum = tensor.binary(mut g, tensor.Add, y, z)?
+    let loss = weighted(mut g, sum, mut rng)?
+    record(take g, loss, [Feed(name: "x", data: draw(mut rng, m * k))], mut programs)
+}
+
 /// Pooled maxima with ties, over images stored channels first or last. A weight that is not
 /// finite gives the losers of its window a NaN gradient.
 pub fn pooled_maxima(mut rng: std.rand.Pcg, mut programs: List[Case]) -> Result[(), String] {
@@ -341,7 +359,7 @@ pub fn spatial_graphs(
     mut programs: List[Case],
 ) -> Result[(), String] {
     let mut g = tensor.new()
-    let a = tensor.input(mut g, "a", [1, 3, 4, 2])?
+    let a = tensor.input(mut g, "a", [2, 3, 4, 2])?
     let x = tensor.permute(mut g, a, [0, 3, 1, 2])?
     let w = tensor.constant(mut g, [2, 2, 2, 2], draw(mut rng, 16))?
     let b = tensor.constant(mut g, [2], draw(mut rng, 2))?
@@ -353,7 +371,7 @@ pub fn spatial_graphs(
     let dx = tensor.gradients(mut g, loss, [a])?[0]
     let probe = weighted(mut g, dx, mut rng)?
     let both = tensor.binary(mut g, tensor.Add, loss, probe)?
-    record(take g, both, [Feed(name: "a", data: draw(mut rng, 24))], mut programs)?
+    record(take g, both, [Feed(name: "a", data: draw(mut rng, 48))], mut programs)?
     let mut h = tensor.new()
     let input = tensor.input(mut h, "x", [1, 1, 3, 4])?
     let biggest = tensor.max_pool2d(mut h, input, 2, stride, 0)?

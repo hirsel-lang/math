@@ -260,19 +260,42 @@ pub fn supply(mut t: Training, name: String, data: List[f32]) -> Result[(), Stri
     feed(mut t.plan, name, data)
 }
 
-pub fn train(mut t: Training) -> Result[(), String] {
+fn set_number(mut p: Plan, slot: u64, v: f32) {
+    let mut held = owned(mut p.buffers[slot], true)
+    held[0] = v
+    p.buffers[slot] = Own(take held)
+}
+
+fn prepare(mut t: Training) -> Result[(), String] {
     let (first, second) = corrections(t.updates, t.completed)?
     for i in 0u64 .. list.len(t.plan.inputs) {
         let slot = t.plan.inputs[i].input.slot
         if t.plan.inputs[i].name == "@tensor/bc1" {
-            t.plan.buffers[slot][0] = first
+            set_number(mut t.plan, slot, first)
             t.plan.inputs[i].bound = true
         } else if t.plan.inputs[i].name == "@tensor/bc2" {
-            t.plan.buffers[slot][0] = second
+            set_number(mut t.plan, slot, second)
             t.plan.inputs[i].bound = true
         }
     }
+    Ok(())
+}
+
+pub fn train(mut t: Training) -> Result[(), String] {
+    prepare(mut t)?
     run(mut t.plan)?
+    t.completed += 1
+    Ok(())
+}
+
+/// Like `train`, with large steps split among workers as `run_with` does.
+pub fn train_with(
+    mut t: Training,
+    workers: u64,
+    each: scoped fn(take List[Part]) -> List[List[f32]] waits,
+) -> Result[(), String] waits {
+    prepare(mut t)?
+    run_with(mut t.plan, workers, each)?
     t.completed += 1
     Ok(())
 }
@@ -301,7 +324,7 @@ fn current(t: Training, name: String) -> Result[View[List[f32]] in t, String] {
     } else {
         q.input.slot
     }
-    Ok(list.slice(t.plan.buffers[slot], 0, q.input.stored))
+    Ok(list.slice(data(t.plan.buffers[slot]), 0, q.input.stored))
 }
 
 pub fn state(t: Training, name: String) -> Result[List[f32], String] {

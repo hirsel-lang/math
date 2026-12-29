@@ -177,8 +177,32 @@ loop nest. Adjacent axes with matching strides merge, and an elementwise result
 with a single reader joins that reader's nest, which computes it in blocks that
 stay in the first-level cache. Reductions read permuted, sliced and broadcast
 views in place and vectorize across output groups, never inside one sum. A step
-may write over an operand it reads for the last time. Steps run in order on the
-calling thread.
+may write over an operand it reads for the last time. Steps run one after
+another, and after the first run `run` allocates nothing.
+
+`run(mut p)` stays on the calling thread. `run_with(mut p, workers, each)` cuts
+each large step into at most `workers` parts along whole output groups or rows,
+never inside a sum, so any number of workers gives the same bits. Small steps
+stay on the caller. The package holds no authority to start tasks: `each` gets
+the parts of one step, runs them, and returns their results in the same order.
+
+```hirsel
+tensor.run_with(
+    mut p,
+    4,
+    fn(take parts) waits {
+        task.map(
+            4,
+            take parts,
+            fn(take part) {
+                task.spawn_unit(tasks, bytes tensor.part_bytes(part), take part, tensor.run_part)
+            },
+        )
+    },
+)?
+```
+
+Every part returns a fresh list, which the caller copies into the plan.
 
 ## Numeric contract
 
@@ -195,9 +219,8 @@ calling thread.
   including equal infinities and signed-zero ties. An all-negative-infinity
   group returns negative infinity. First means logical row-major order.
 * Equal input bits and graph order specify equal result bits for strict CPU
-  execution, including the sign of zero. NaN payloads are unspecified. Only
-  serial CPU execution is implemented. No fast-math or GPU equivalence is
-  implied.
+  execution, alone or split among workers, including the sign of zero. NaN
+  payloads are unspecified. No fast-math or GPU equivalence is implied.
 
 The differential law checks every intermediate and its gradient with an
 independent FP64 coordinate interpreter. It uses central differences with
@@ -205,7 +228,9 @@ step 10⁻⁵ and distinct maxima separated by at least 1/16. The absolute bound
 are 2 × 10⁻⁵ × (1 + |reference|) forward and 10⁻⁴ × (1 + |reference|) in reverse.
 They allow FP32 rounding through short chains, with more room for accumulated
 gradient contributions and cancellation. Hand-derived dyadic, tie and skipped
-element cases compare bits.
+element cases compare bits. A second differential compares elementwise results
+and sums over random permuted, stepped, offset and broadcast views with plain FP32
+loops in logical order, to the bit, with signed zeros, infinities and NaN.
 
 ## Training and checkpoints
 
@@ -221,7 +246,8 @@ your data loader or sampling strategy consumes random draws.
 2. Call `training_plan(g, updates, outputs)` once. It binds zero moments
    and carries every parameter and moment to its next use. Copy the initial
    parameters and the batch in with `supply(mut t, name, data)`, then call
-   `train(mut t)`. After that supply just the batch. Omitted batch inputs
+   `train(mut t)`, or `train_with(mut t, workers, each)` to split large steps
+   as `run_with` does. After that supply just the batch. Omitted batch inputs
    retain their previous values.
 3. `observation(t, i)` returns the requested forward or backward result for
    that step. `state(t, name)` copies a carried value **after** the update.

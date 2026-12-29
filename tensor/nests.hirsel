@@ -403,12 +403,11 @@ fn grow(g: Graph, u: Usage, mut d: Draft, owner: Option[u64]) {
 
 type Sink: key = Store | Total | Greatest | Marks
 
-// A row-major tile has `row` and `col` strides; `outer` steps every other axis. A `still`
-// operand is the same for every tile and keeps a register of its own.
+// A row-major tile has `row` and `col` strides. A `still` operand is the same for every tile
+// and keeps a register of its own.
 type Path {
     slot: u64,
     at: u64,
-    outer: List[u64],
     row: u64,
     col: u64,
     reg: u64,
@@ -420,9 +419,11 @@ type Ref = Held(u64) | From(u64)
 type Act = Fetch(u64) | Alone(Unary, Ref, u64) | Both(Binary, Ref, Ref, u64)
 
 // `across` puts the groups of a reduction in columns. `tight` results are dense and written
-// in ascending order.
-type Kernel {
+// in ascending order. Along outer axis x, operand i steps by `steps[x * (n + 1) + i]` and the
+// result, as operand n, by the last of them.
+type Kernel: shareable + cross {
     outer: List[u64],
+    steps: List[u64],
     rows: u64,
     cols: u64,
     high: u64,
@@ -604,15 +605,22 @@ fn fold_tile(dims: List[u64], tracks: List[Track], pure: bool, near: u64) -> Til
     Tile(row: group, col: along, high: high, wide: wide, across: false)
 }
 
-fn path(t: Track, outer: List[u64], tile: Tile) -> Path {
+// The strides of every operand and then of the result, axis by axis.
+fn walk(tracks: List[Track], outer: List[u64]) -> List[u64] {
     let mut steps: List[u64] = []
     for i in outer {
-        list.push(mut steps, t.strides[i])
+        for q in 1u64 .. list.len(tracks) {
+            list.push(mut steps, tracks[q].strides[i])
+        }
+        list.push(mut steps, tracks[0].strides[i])
     }
+    take steps
+}
+
+fn path(t: Track, tile: Tile) -> Path {
     Path(
         slot: t.key,
         at: t.offset,
-        outer: take steps,
         row: stride(t, tile.row),
         col: stride(t, tile.col),
         reg: NONE,
@@ -703,10 +711,10 @@ fn settle(take d: Draft, sink: Sink) -> Kernel {
     let cols = extent(dims, tile.col)
     let mut loads: List[Path] = []
     for q in 1u64 .. list.len(tracks) {
-        let mut p = path(tracks[q], outer, tile)
+        let mut p = path(tracks[q], tile)
         p.still = (p.row == 0 || tile.high == rows) && (p.col == 0 || tile.wide == cols)
-        for x in p.outer {
-            if x != 0 {
+        for x in outer {
+            if tracks[q].strides[x] != 0 {
                 p.still = false
             }
         }
@@ -775,10 +783,11 @@ fn settle(take d: Draft, sink: Sink) -> Kernel {
         loads[0].reg = 0
         list.push(mut acts, Fetch(0))
     }
-    let out = path(tracks[0], outer, tile)
+    let out = path(tracks[0], tile)
     let result = dense(dims, 0).strides
     Kernel(
         outer: take lens,
+        steps: walk(tracks, outer),
         rows: rows,
         cols: cols,
         high: tile.high,

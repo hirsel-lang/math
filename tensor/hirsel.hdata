@@ -17,6 +17,7 @@ pkg_v1.Package(
         ("nests.hirsel", "tensor"),
         ("lanes.hirsel", "tensor"),
         ("kernels.hirsel", "tensor"),
+        ("workers.hirsel", "tensor"),
     ],
     dependencies: [
         ("math", Path(package: "hirsel.ai/math", major: 1, path: "..", authority: [])),
