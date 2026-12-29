@@ -210,20 +210,20 @@ fn correction(beta: f64, step: u64) -> f32 {
     float.narrow(-std.float.expm1(t * std.float.ln(beta)))
 }
 
-pub fn bias_feeds(u: Updates, completed: u64) -> Result[List[Feed], String] {
+/// The two Adam corrections for the run after `completed` steps, one for SGD.
+pub fn corrections(u: Updates, completed: u64) -> Result[(f32, f32), String] {
     if completed == int.U64_MAX {
         return Error("training: step count exhausted")
     }
-    match u.algorithm {
-        Sgd(..) => Ok([]),
-        Adam(cfg)
-            | AdamW(
-                cfg,
-            ) => Ok([
-            Feed(name: "@tensor/bc1", data: [correction(cfg.beta1, completed + 1)]),
-            Feed(name: "@tensor/bc2", data: [correction(cfg.beta2, completed + 1)]),
-        ]),
-    }
+    Ok(
+        match u.algorithm {
+            Sgd(..) => (1.0f32, 1.0f32),
+            Adam(cfg)
+                | AdamW(
+                    cfg,
+                ) => (correction(cfg.beta1, completed + 1), correction(cfg.beta2, completed + 1)),
+        },
+    )
 }
 
 pub opaque type Training {
@@ -244,28 +244,35 @@ pub fn training_plan(g: Graph, u: Updates, outputs: List[Value]) -> Result[Train
         carry(mut p, c.name, list.len(outputs) + i)?
         if !c.parameter {
             let at = port(p, c.name)?
-            let source = p.inputs[at].input
-            p.buffers[source.slot] = list.filled(source.shape.count, 0.0f32)
             p.inputs[at].bound = true
         }
     }
     Ok(Training(plan: take p, updates: clone(u), observations: list.len(outputs), completed: 0))
 }
 
-pub fn train(mut t: Training, take feeds: List[Feed]) -> Result[(), String] {
-    for feed in feeds {
-        let i = port(t.plan, feed.name)?
-        if std.string.starts_with(feed.name, "@tensor/")
-            || (t.completed != 0 && t.plan.inputs[i].next != None) {
-            return Error("train: unexpected state feed \(feed.name)")
+/// Copies a batch input, or an initial parameter before the first step, into the plan.
+pub fn supply(mut t: Training, name: String, data: List[f32]) -> Result[(), String] {
+    let i = port(t.plan, name)?
+    if std.string.starts_with(name, "@tensor/")
+        || (t.completed != 0 && t.plan.inputs[i].next != None) {
+        return Error("supply: unexpected state \(name)")
+    }
+    feed(mut t.plan, name, data)
+}
+
+pub fn train(mut t: Training) -> Result[(), String] {
+    let (first, second) = corrections(t.updates, t.completed)?
+    for i in 0u64 .. list.len(t.plan.inputs) {
+        let slot = t.plan.inputs[i].input.slot
+        if t.plan.inputs[i].name == "@tensor/bc1" {
+            t.plan.buffers[slot][0] = first
+            t.plan.inputs[i].bound = true
+        } else if t.plan.inputs[i].name == "@tensor/bc2" {
+            t.plan.buffers[slot][0] = second
+            t.plan.inputs[i].bound = true
         }
     }
-    let mut batch = take feeds
-    let biases = bias_feeds(t.updates, t.completed)?
-    for v in biases {
-        list.push(mut batch, clone(v))
-    }
-    run(mut t.plan, take batch)?
+    run(mut t.plan)?
     t.completed += 1
     Ok(())
 }
@@ -291,7 +298,7 @@ fn current(t: Training, name: String) -> Result[u64, String] {
         return Error("training: missing initial value")
     }
     Ok(
-        if t.plan.ready {
+        if t.plan.ran && !q.fresh {
             slot
         } else {
             q.input.slot

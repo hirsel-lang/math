@@ -1,8 +1,3 @@
-pub type Feed {
-    name: String,
-    data: List[f32]
-}
-
 type Source {
     shape: Shape,
     slot: u64
@@ -22,7 +17,8 @@ type Port {
     name: String,
     input: Source,
     next: Option[u64],
-    bound: bool
+    bound: bool,
+    fresh: bool
 }
 
 type Scratch {
@@ -36,6 +32,7 @@ pub opaque type Plan {
     steps: List[Step],
     outputs: List[Source],
     buffers: List[List[f32]],
+    ran: bool,
     ready: bool
 }
 
@@ -87,6 +84,7 @@ pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
         steps: [],
         outputs: [],
         buffers: [],
+        ran: false,
         ready: false,
     )
     let mut slots = list.filled(list.len(live), 0u64)
@@ -100,9 +98,9 @@ pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
         if let Input(name) = n.op {
             list.push(
                 mut p.inputs,
-                Port(name: clone(name), input: take out, next: None, bound: false),
+                Port(name: clone(name), input: take out, next: None, bound: false, fresh: false),
             )
-            list.push(mut p.buffers, [])
+            list.push(mut p.buffers, list.filled(n.shape.count, 0.0f32))
             continue
         }
         if let Constant(data) = n.op {
@@ -182,7 +180,7 @@ fn port(p: Plan, name: String) -> Result[u64, String] {
 /// Before the first run, connect a dense computed output to an input for the next run.
 pub fn carry(mut p: Plan, name: String, index: u64) -> Result[(), String] {
     let i = port(p, name)?
-    if p.ready || index >= list.len(p.outputs) || p.inputs[i].next != None {
+    if p.ran || index >= list.len(p.outputs) || p.inputs[i].next != None {
         return Error("carry: late, duplicate or invalid output")
     }
     let src = p.outputs[index]
@@ -207,40 +205,34 @@ pub fn carry(mut p: Plan, name: String, index: u64) -> Result[(), String] {
     Error("carry: expected a dense computed output")
 }
 
-pub fn run(mut p: Plan, take feeds: List[Feed]) -> Result[(), String] {
-    let mut present = list.filled(list.len(p.inputs), false)
-    let mut ids: List[u64] = []
-    for feed in feeds {
-        let i = port(p, feed.name)?
-        let s = p.inputs[i].input.shape
-        if present[i] || s.count != list.len(feed.data) {
-            return Error(issue(
-                "run",
-                s.dims,
-                [list.len(feed.data)], "duplicate or wrong length for \(feed.name)",
-            ))
+/// Copies row-major data into an input for the next run, which ends reading the outputs of
+/// the last one. A carried input takes this value instead of its computed successor.
+pub fn feed(mut p: Plan, name: String, data: List[f32]) -> Result[(), String] {
+    let i = port(p, name)?
+    let s = p.inputs[i].input.shape
+    if s.count != list.len(data) {
+        return Error(issue("feed", s.dims, [list.len(data)], "wrong length for \(name)"))
+    }
+    list.copy_from_slice(mut p.buffers[p.inputs[i].input.slot], 0, data)
+    p.inputs[i].bound = true
+    p.inputs[i].fresh = true
+    p.ready = false
+    Ok(())
+}
+
+pub fn run(mut p: Plan) -> Result[(), String] {
+    for q in p.inputs {
+        if !q.bound {
+            return Error("run: missing input \(q.name)")
         }
-        present[i] = true
-        list.push(mut ids, i)
     }
     for i in 0u64 .. list.len(p.inputs) {
-        if !p.inputs[i].bound && !present[i] {
-            return Error("run: missing input \(p.inputs[i].name)")
-        }
-    }
-    if p.ready {
-        for q in p.inputs {
-            if let Some(slot) = q.next {
-                list.swap(mut p.buffers, q.input.slot, slot)
+        if let Some(slot) = p.inputs[i].next {
+            if p.ran && !p.inputs[i].fresh {
+                list.swap(mut p.buffers, p.inputs[i].input.slot, slot)
             }
         }
-    }
-    while let Some(take feed) = list.pop(mut feeds) {
-        let i = option.unwrap(list.pop(mut ids))
-        let slot = p.inputs[i].input.slot
-        let Feed(data: take data, ..) = take feed
-        p.buffers[slot] = take data
-        p.inputs[i].bound = true
+        p.inputs[i].fresh = false
     }
     for step in p.steps {
         let slot = step.out.slot
@@ -248,6 +240,7 @@ pub fn run(mut p: Plan, take feeds: List[Feed]) -> Result[(), String] {
         execute(step, p.buffers, mut out, mut p.scratch)
         p.buffers[slot] = take out
     }
+    p.ran = true
     p.ready = true
     Ok(())
 }
@@ -281,17 +274,4 @@ pub fn output_view(p: Plan, index: u64) -> Result[View[List[f32]] in p, String] 
         return Error("output_view: output is not a dense stored view")
     }
     Ok(list.slice(p.buffers[src.slot], 0, src.shape.count))
-}
-
-/// Replaces an input's storage without constructing a Feed wrapper. The caller
-/// owns the supplied list and may refill it between runs.
-pub fn refill(mut p: Plan, name: String, take data: List[f32]) -> Result[(), String] {
-    let i = port(p, name)?
-    let s = p.inputs[i].input.shape
-    if s.count != list.len(data) {
-        return Error(issue("refill", s.dims, [list.len(data)], "wrong length"))
-    }
-    p.buffers[p.inputs[i].input.slot] = take data
-    p.inputs[i].bound = true
-    Ok(())
 }

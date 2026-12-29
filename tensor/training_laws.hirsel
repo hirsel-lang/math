@@ -34,11 +34,11 @@ pub fn checkpoint_resumes_bitwise_and_refuses_damage() -> Result[(), String] {
     }
     for i in 0u64 .. 4 {
         let y = uniform(mut rng, [4], -2.0f32, 2.0f32)?
-        let mut batch: List[Feed] = [Feed(name: "target", data: take y)]
+        supply(mut a, "target", y)?
         if i == 0 {
-            list.push(mut batch, Feed(name: "w", data: clone(w)))
+            supply(mut a, "w", w)?
         }
-        train(mut a, take batch)?
+        train(mut a)?
     }
     let raw = save(a)?
     let mut b = fitting("w", [2, 2], cfg)?
@@ -69,8 +69,10 @@ pub fn checkpoint_resumes_bitwise_and_refuses_damage() -> Result[(), String] {
             }
         }
         let y = uniform(mut rng, [4], -2.0f32, 2.0f32)?
-        train(mut a, [Feed(name: "target", data: clone(y))])?
-        train(mut b, [Feed(name: "target", data: take y)])?
+        supply(mut a, "target", y)?
+        train(mut a)?
+        supply(mut b, "target", y)?
+        train(mut b)?
         if completed(b) != i + 1 || save(a)? != save(b)? {
             return Error("diverged at step \(i+1)")
         }
@@ -80,9 +82,8 @@ pub fn checkpoint_resumes_bitwise_and_refuses_damage() -> Result[(), String] {
     long_run.beta1 = 1.0 - 1.0 / 67108864.0
     long_run.beta2 = 1.0 - 1.0 / 1073741824.0
     let c = fitting("w", [4], Adam(long_run))?
-    let feeds = bias_feeds(c.updates, 16777216)?
-    if float.to_bits32(feeds[0].data[0]) != 0x3e62820d
-        || float.to_bits32(feeds[1].data[0]) != 0x3c7e02a9 {
+    let (first, second) = corrections(c.updates, 16777216)?
+    if float.to_bits32(first) != 0x3e62820d || float.to_bits32(second) != 0x3c7e02a9 {
         return Error("bias correction lost step precision")
     }
     Ok(())

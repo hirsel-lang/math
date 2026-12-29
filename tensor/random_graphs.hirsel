@@ -71,7 +71,7 @@ fn weighted(
 fn check_graph(
     mut g: tensor.Graph,
     loss: tensor.Value,
-    take feeds: List[tensor.Feed],
+    feeds: List[Feed],
     mut coverage: Coverage,
 ) -> Result[(), String] {
     let mut requested: List[tensor.Value] = []
@@ -82,7 +82,10 @@ fn check_graph(
     let ds = tensor.gradients(mut g, loss, requested)?
     list.extend(mut requested, ds)
     let mut p = tensor.plan(g, requested)?
-    tensor.run(mut p, clone(feeds))?
+    for f in feeds {
+        tensor.feed(mut p, f.name, f.data)?
+    }
+    tensor.run(mut p)?
     let program = list.slice(tensor.nodes(g), 0, n)
     let ref = interpret(program, feeds, n, 0, 0.0)
     for i in 0u64 .. n {
@@ -201,12 +204,7 @@ fn random_chain(
         }
     }
     let loss = weighted(mut g, y, mut rng)?
-    check_graph(
-        mut g,
-        loss,
-        [tensor.Feed(name: "x", data: draw(mut rng, length(dims)))],
-        mut coverage,
-    )
+    check_graph(mut g, loss, [Feed(name: "x", data: draw(mut rng, length(dims)))], mut coverage)
 }
 
 fn random_regions(mut rng: std.rand.Pcg, mut coverage: Coverage) -> Result[(), String] {
@@ -227,7 +225,7 @@ fn random_regions(mut rng: std.rand.Pcg, mut coverage: Coverage) -> Result[(), S
     let t = tensor.transpose(mut g, scattered, 1, 2)?
     let copied = tensor.reshape(mut g, t, [2, 6])?
     let loss = weighted(mut g, copied, mut rng)?
-    check_graph(mut g, loss, [tensor.Feed(name: "x", data: draw(mut rng, 2 * size))], mut coverage)
+    check_graph(mut g, loss, [Feed(name: "x", data: draw(mut rng, 2 * size))], mut coverage)
 }
 
 fn random_maxima(mut rng: std.rand.Pcg, mut coverage: Coverage) -> Result[(), String] {
@@ -245,7 +243,7 @@ fn random_maxima(mut rng: std.rand.Pcg, mut coverage: Coverage) -> Result[(), St
     let a = weighted(mut g, maxima, mut rng)?
     let b = weighted(mut g, mask, mut rng)?
     let loss = tensor.binary(mut g, tensor.Add, a, b)?
-    check_graph(mut g, loss, [tensor.Feed(name: "x", data: take data)], mut coverage)
+    check_graph(mut g, loss, [Feed(name: "x", data: take data)], mut coverage)
 }
 
 fn random_products(
@@ -265,12 +263,12 @@ fn random_products(
     let shifted = tensor.binary(mut g, tensor.Add, mm, bias)?
     let loss = weighted(mut g, shifted, mut rng)?
     let feeds: List[
-        tensor.Feed,
+        Feed,
     ] = [
-        tensor.Feed(name: "a", data: draw(mut rng, 4 * m * k)),
-        tensor.Feed(name: "b", data: draw(mut rng, 2 * n * k)),
+        Feed(name: "a", data: draw(mut rng, 4 * m * k)),
+        Feed(name: "b", data: draw(mut rng, 2 * n * k)),
     ]
-    check_graph(mut g, loss, take feeds, mut coverage)
+    check_graph(mut g, loss, feeds, mut coverage)
 }
 
 @test
@@ -351,7 +349,7 @@ fn training_graphs(mut rng: std.rand.Pcg, mut coverage: Coverage) -> Result[(), 
     let ce = tensor.cross_entropy(mut g, s, target)?
     let mse = tensor.mse(mut g, soft, target)?
     let loss = tensor.binary(mut g, tensor.Add, ce, mse)?
-    check_graph(mut g, loss, [tensor.Feed(name: "x", data: draw(mut rng, 9))], mut coverage)?
+    check_graph(mut g, loss, [Feed(name: "x", data: draw(mut rng, 9))], mut coverage)?
     let mut h = tensor.new()
     let u = tensor.input(mut h, "u", [2, 3])?
     let c = tensor.clamp(mut h, u, -0.5f32, 0.5f32)?
@@ -366,7 +364,7 @@ fn training_graphs(mut rng: std.rand.Pcg, mut coverage: Coverage) -> Result[(), 
     check_graph(
         mut h,
         objective,
-        [tensor.Feed(name: "u", data: [-0.8f32, 0.9f32, -0.3f32, -0.2f32, 0.7f32, -0.6f32])],
+        [Feed(name: "u", data: [-0.8f32, 0.9f32, -0.3f32, -0.2f32, 0.7f32, -0.6f32])],
         mut coverage,
     )
 }
@@ -390,7 +388,7 @@ fn spatial_graphs(
     let dx = tensor.gradients(mut g, loss, [a])?[0]
     let probe = weighted(mut g, dx, mut rng)?
     let both = tensor.binary(mut g, tensor.Add, loss, probe)?
-    check_graph(mut g, both, [tensor.Feed(name: "a", data: draw(mut rng, 24))], mut coverage)?
+    check_graph(mut g, both, [Feed(name: "a", data: draw(mut rng, 24))], mut coverage)?
     let mut h = tensor.new()
     let input = tensor.input(mut h, "x", [1, 1, 3, 4])?
     let biggest = tensor.max_pool2d(mut h, input, 2, stride, 0)?
@@ -400,5 +398,5 @@ fn spatial_graphs(
         let v: f32 = float.from_int(i)
         list.insert(mut data, std.rand.below(mut rng, i + 1), v / 16.0f32)
     }
-    check_graph(mut h, objective, [tensor.Feed(name: "x", data: take data)], mut coverage)
+    check_graph(mut h, objective, [Feed(name: "x", data: take data)], mut coverage)
 }

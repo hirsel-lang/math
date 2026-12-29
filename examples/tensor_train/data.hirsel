@@ -82,7 +82,7 @@ fn mnist(d: Dir, images: String, classes: String, count: u64) -> Result[Digits, 
     Ok(Digits(side: 28, pixels: take pixels, labels: take labels))
 }
 
-fn images(data: Digits, rows: List[u64]) -> tensor.Feed {
+fn images(data: Digits, rows: List[u64]) -> List[f32] {
     let size = data.side * data.side
     let mut xs = list.filled(BATCH * size, 0.0f32)
     for i in 0u64 .. list.len(rows) {
@@ -90,17 +90,17 @@ fn images(data: Digits, rows: List[u64]) -> tensor.Feed {
             xs[i * size + j] = data.pixels[rows[i] * size + j]
         }
     }
-    tensor.Feed(name: "images", data: take xs)
+    take xs
 }
 
 // Cross-entropy divides by the fixed graph batch size. Padding gets zero
 // weight, and the real rows sum to one after that division.
-fn targets(data: Digits, rows: List[u64]) -> tensor.Feed {
+fn targets(data: Digits, rows: List[u64]) -> List[f32] {
     let mut ys = list.filled(BATCH * 10, 0.0f32)
     let batch: f32 = float.from_int(BATCH)
     let count: f32 = float.from_int(list.len(rows))
     for i in 0u64 .. list.len(rows) {
         ys[i * 10 + data.labels[rows[i]]] = batch / count
     }
-    tensor.Feed(name: "targets", data: take ys)
+    take ys
 }

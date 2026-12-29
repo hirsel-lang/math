@@ -15,13 +15,13 @@ fn step() -> Result[(), String] {
     let loss = tensor.reduce(mut g, tensor.Sum, y, [0], false)?
     let d = tensor.gradients(mut g, loss, [x, w])?
     let mut p = tensor.plan(g, [loss, d[0], d[1]])?
-    tensor.run(mut p, [
-        tensor.Feed(name: "x", data: [1.0f32, 2.0f32]),
-        tensor.Feed(name: "w", data: [3.0f32, 4.0f32]),
-    ])?
+    tensor.feed(mut p, "x", [1.0f32, 2.0f32])?
+    tensor.feed(mut p, "w", [3.0f32, 4.0f32])?
+    tensor.run(mut p)?
     assert(float.eq(tensor.output(p, 0)?[0], 11.0f32))
     assert(float.eq(tensor.output(p, 1)?[0], 3.0f32))
-    tensor.run(mut p, [tensor.Feed(name: "x", data: [4.0f32, 5.0f32])])?
+    tensor.feed(mut p, "x", [4.0f32, 5.0f32])?
+    tensor.run(mut p)?
     assert(float.eq(tensor.output(p, 0)?[0], 32.0f32))
     assert(float.eq(tensor.output(p, 2)?[1], 5.0f32))
     Ok(())
@@ -154,19 +154,20 @@ at ties. Domain errors and nonfinite arithmetic can propagate nonfinite gradient
   and their ancestors. The plan owns the schedule, live constants, reusable
   result buffers and shared maximum and panel scratch. It can outlive the graph.
   Each live materialized result has its own slot. Views use their owner's slot.
-* `run(mut p, take feeds: List[Feed]) -> Result[(), String]` moves flat input
-  buffers into the plan. A `Feed` contains `name: String` and `data: List[f32]`.
-  Supply every live input on the first run. Subsequent runs retain omitted
-  inputs. Unknown, duplicate, missing or wrong-length feeds fail before changing
-  state. The executor computes all requested outputs in one run.
+* `feed(mut p, name, data: List[f32]) -> Result[(), String]` copies row-major
+  data into a live input's buffer without allocating. An unknown name or a wrong
+  length fails before changing state. Feeding ends reading the outputs of the last
+  run, because an output may be a view of an input.
+* `run(mut p) -> Result[(), String]` computes all requested outputs. Feed every
+  live input before the first run. Later runs retain the inputs not fed again. A
+  missing input fails before changing state.
 * `output(p, index) -> Result[List[f32], String]` returns an owned row-major
   copy of output number `index` in the requested order after a successful run.
 * `output_view(p, index) -> Result[View[List[f32]] in p, String]` borrows a
-  dense stored output without copying. `refill(mut p, name, data)` replaces a
-  live input buffer for the next run after checking its length.
+  dense stored output without copying.
 * `carry(mut p, name, index) -> Result[(), String]` before the first run connects
   a dense computed output to a same-shaped input. At the beginning of each
-  subsequent run their buffers swap, before explicit feeds override inputs.
+  subsequent run their buffers swap, unless the input was fed since the last one.
   Each input and output storage may participate in one such connection.
   This lets a parameter or moment stay in the plan between steps.
 
@@ -215,16 +216,17 @@ your data loader or sampling strategy consumes random draws.
    and coupled weight decay, `Adam` with coupled decay, or `AdamW` with
    decoupled decay. The `@tensor/` prefix is reserved for optimizer inputs.
 2. Call `training_plan(g, updates, outputs)` once. It binds zero moments
-   and carries every parameter and moment to its next use. Supply the
-   initial parameters and batch to `train(mut t, take feeds)`. After that
-   supply just the batch. Omitted batch inputs retain their previous values.
+   and carries every parameter and moment to its next use. Copy the initial
+   parameters and the batch in with `supply(mut t, name, data)`, then call
+   `train(mut t)`. After that supply just the batch. Omitted batch inputs
+   retain their previous values.
 3. `observation(t, i)` returns the requested forward or backward result for
    that step. `state(t, name)` copies a carried value **after** the update.
    `completed(t)` counts successful steps as a `u64`.
 
 For a separate executor, `connections(updates)` gives each state input name
-and its computed successor. `bias_feeds(updates, completed)` supplies the two
-Adam correction scalars for the next run. For each FP64 beta, compute
+and its computed successor. `corrections(updates, completed)` returns the two
+Adam scalars to feed as `@tensor/bc1` and `@tensor/bc2` for the next run. For each FP64 beta, compute
 `-expm1((completed + 1) * ln(beta))` in FP64 (one for beta zero), then round
 once to FP32. This avoids subtraction near one, a running power rounded at
 every step, and an FP32 clock that would stall at 2²⁴. All tensor arithmetic

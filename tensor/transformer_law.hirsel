@@ -110,7 +110,7 @@ pub fn tied_block_matches_gpt2_loss_and_gradients(tasks: Tasks) -> Result[(), St
     let loss = block_loss(mut g, w)?
     let dx = gradients(mut g, loss, [flat])?[0]
     let mut p = plan(g, [loss, dx])?
-    run(mut p, [])?
+    run(mut p)?
     close_to("GPT-2 loss", output(p, 0)?, [expected], 2e-5f32)?
     close_to("GPT-2 gradients", output(p, 1)?, grad, 1e-4f32)
 }
