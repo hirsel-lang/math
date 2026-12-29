@@ -490,10 +490,11 @@ type Tile {
     across: bool
 }
 
-fn neighbours(tracks: List[Track], axis: u64) -> u64 {
+fn neighbours(tracks: List[Track], axis: u64, apart: u64) -> u64 {
     let mut n = 0u64
     for q in 1u64 .. list.len(tracks) {
-        if stride(tracks[q], axis) == 1 {
+        let step = stride(tracks[q], axis)
+        if step != 0 && step <= apart {
             n += 1
         }
     }
@@ -510,7 +511,7 @@ fn store_tile(dims: List[u64], tracks: List[Track], pure: bool) -> Tile {
     let mut i = rank - 1
     while i != 0 {
         i -= 1
-        let n = neighbours(tracks, i)
+        let n = neighbours(tracks, i, 1)
         if row == NONE || n > best {
             row = i
             best = n
@@ -542,7 +543,7 @@ fn store_tile(dims: List[u64], tracks: List[Track], pure: bool) -> Tile {
 }
 
 // Reduced axes keep their order: the last one lies in the tile and the others step outside.
-fn fold_tile(dims: List[u64], tracks: List[Track], pure: bool) -> Tile {
+fn fold_tile(dims: List[u64], tracks: List[Track], pure: bool, near: u64) -> Tile {
     let mut along = NONE
     let mut group = NONE
     let mut best = 0u64
@@ -554,7 +555,7 @@ fn fold_tile(dims: List[u64], tracks: List[Track], pure: bool) -> Tile {
                 along = i
             }
         } else {
-            let n = neighbours(tracks, i)
+            let n = neighbours(tracks, i, near)
             let score = if dims[i] < LANES {
                 1u64
             } else {
@@ -568,8 +569,8 @@ fn fold_tile(dims: List[u64], tracks: List[Track], pure: bool) -> Tile {
     }
     let groups = extent(dims, group)
     let n = extent(dims, along)
-    let up = neighbours(tracks, group)
-    let side = neighbours(tracks, along)
+    let up = neighbours(tracks, group, near)
+    let side = neighbours(tracks, along, near)
     let across = groups >= LANES && up >= side
     if pure && (up != 0 || side != 0 || group == NONE) {
         if across {
@@ -682,7 +683,13 @@ fn settle(take d: Draft, sink: Sink) -> Kernel {
     let tile = if sink == Store {
         store_tile(dims, tracks, pure)
     } else {
-        fold_tile(dims, tracks, pure || sink == Marks)
+        // A maximum also reads every other element eight at a time.
+        let near = if sink == Greatest && pure {
+            2u64
+        } else {
+            1
+        }
+        fold_tile(dims, tracks, pure || sink == Marks, near)
     }
     let mut outer: List[u64] = []
     let mut lens: List[u64] = []

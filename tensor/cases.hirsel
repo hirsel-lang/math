@@ -232,6 +232,45 @@ pub fn random_maxima(mut rng: std.rand.Pcg, mut programs: List[Case]) -> Result[
     record(take g, loss, [Feed(name: "x", data: take data)], mut programs)
 }
 
+/// Pooled maxima with ties, over images stored channels first or last. A weight that is not
+/// finite gives the losers of its window a NaN gradient.
+pub fn pooled_maxima(mut rng: std.rand.Pcg, mut programs: List[Case]) -> Result[(), String] {
+    let mut g = tensor.new()
+    let kernel = 2 + std.rand.below(mut rng, 2)
+    let stride = kernel + std.rand.below(mut rng, 2)
+    let height = kernel + std.rand.below(mut rng, 9)
+    let width = kernel + std.rand.below(mut rng, 40)
+    let channels = 1 + std.rand.below(mut rng, 10)
+    let last = std.rand.below(mut rng, 2) == 0
+    let dims: List[u64] = if last {
+        [2, height, width, channels]
+    } else {
+        [2, channels, height, width]
+    }
+    let mut data: List[f32] = []
+    for _ in 0u64 .. length(dims) {
+        let v: f32 = float.from_int(std.rand.below(mut rng, 6))
+        list.push(mut data, v - 2.0f32)
+    }
+    let x = tensor.input(mut g, "x", dims)?
+    let image = if last {
+        tensor.permute(mut g, x, [0, 3, 1, 2])?
+    } else {
+        x
+    }
+    let y = tensor.max_pool2d(mut g, image, kernel, stride, 0)?
+    let shape = clone(tensor.nodes(g)[y.id].shape.dims)
+    let mut weights = draw(mut rng, length(shape))
+    for special in [std.float.INFINITY, std.float.NAN] {
+        let at = std.rand.below(mut rng, list.len(weights))
+        weights[at] = float.narrow(special)
+    }
+    let w = tensor.constant(mut g, shape, take weights)?
+    let z = tensor.binary(mut g, tensor.Mul, y, w)?
+    let loss = tensor.reduce(mut g, tensor.Sum, z, [0, 1, 2, 3], false)?
+    record(take g, loss, [Feed(name: "x", data: take data)], mut programs)
+}
+
 pub fn random_products(
     mut rng: std.rand.Pcg,
     k: u64,

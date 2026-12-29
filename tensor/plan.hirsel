@@ -29,12 +29,31 @@ type Product {
     packed: bool
 }
 
+// One operand of a route: where run o of the groups starts and how far its groups lie apart.
+type Side {
+    slot: u64,
+    at: List[u64],
+    step: u64
+}
+
+// Adds element i of `g` where the first greatest element of group i of `x` lies in the
+// result. Element e of a group is `near[e]` into x and `far[e]` into the result.
+type Route {
+    x: Side,
+    g: Side,
+    out: Side,
+    groups: u64,
+    near: List[u64],
+    far: List[u64]
+}
+
 type Work =
     Nests(List[Kernel])
     | FirstOf(Kernel, u64)
     | Fold(Path, List[u64], Window)
     | Take(Slices)
     | Multiply(Product)
+    | Send(Route)
 
 // Writes `count` elements of buffer `out`. `own` is that buffer when an operand is replaced
 // in place. While planning, buffers are named by node, or by node count plus node for the
@@ -127,18 +146,26 @@ fn nest(
     list.push(mut ks, settle(take d, sink))
 }
 
-// Offsets of the elements over the axes that came from axes `from` to `to`, in order.
-fn offsets(d: Draft, t: Track, from: u64, to: u64) -> List[u64] {
-    let mut out: List[u64] = [0]
-    for i in 0u64 .. list.len(d.dims) {
-        if d.marks[i] >= from && d.marks[i] < to {
-            let mut next: List[u64] = []
-            for x in out {
-                for j in 0u64 .. d.dims[i] {
-                    list.push(mut next, x + j * t.strides[i])
-                }
+// Offsets of the elements over some axes, the last one fastest.
+fn offsets(start: u64, dims: List[u64], strides: List[u64], axes: List[u64]) -> List[u64] {
+    let mut out: List[u64] = [start]
+    for i in axes {
+        let mut next: List[u64] = []
+        for x in out {
+            for j in 0u64 .. dims[i] {
+                list.push(mut next, x + j * strides[i])
             }
-            out = take next
+        }
+        out = take next
+    }
+    take out
+}
+
+fn parts(d: Draft, mark: u64) -> List[u64] {
+    let mut out: List[u64] = []
+    for i in 0u64 .. list.len(d.dims) {
+        if d.marks[i] == mark {
+            list.push(mut out, i)
         }
     }
     take out
@@ -150,15 +177,15 @@ fn factor(g: Graph, u: Usage, x: Value, dims: List[u64]) -> Factor {
     let mut d = draft(dims, clone(plain), take plain)
     grow(g, u, mut d, None)
     let t = d.tracks[1]
-    let mut at = offsets(d, t, 0, rank - 2)
-    for i in 0u64 .. list.len(at) {
-        at[i] += t.offset
+    let mut batch: List[u64] = []
+    for mark in 0u64 .. rank - 2 {
+        list.extend(mut batch, parts(d, mark))
     }
     Factor(
         slot: d.nodes[0],
-        at: take at,
-        rows: offsets(d, t, rank - 2, rank - 1),
-        cols: offsets(d, t, rank - 1, rank),
+        at: offsets(t.offset, d.dims, t.strides, batch),
+        rows: offsets(0, d.dims, t.strides, parts(d, rank - 2)),
+        cols: offsets(0, d.dims, t.strides, parts(d, rank - 1)),
     )
 }
 
@@ -178,6 +205,136 @@ fn laid(f: Factor) -> bool {
         }
     }
     true
+}
+
+// The reverse of a pooling maximum over windows that do not overlap: every element of the
+// result then receives at most one gradient, and all but the winners a zero.
+fn route(g: Graph, u: Usage, key: u64, v: Value, w: Window) -> Option[Route] {
+    if w.padding != 0 || w.stride < w.kh || w.stride < w.kw {
+        return None
+    }
+    let image = dense(g.nodes[key].shape.dims, 0)
+    let result = Track(key: NONE, offset: 0, strides: window_strides(image.strides, w))
+    let mut d = draft(g.nodes[v.id].shape.dims, take result, viewed(g, v, 6))
+    grow(g, u, mut d, Some(key))
+    let Combine(Mul, i, j) = d.terms[0] else {
+        return None
+    }
+    let mut mask = i
+    let mut other = j
+    if !first_max_term(g, d, mask) {
+        mask = j
+        other = i
+    }
+    if !first_max_term(g, d, mask) {
+        return None
+    }
+    let Load(t) = d.terms[mask] else {
+        return None
+    }
+    let Load(s) = d.terms[other] else {
+        return None
+    }
+    let node = g.nodes[d.nodes[mask]]
+    let FirstMax(x, axes) = node.op else {
+        return None
+    }
+    if !visits_once(d, t, node.shape.count) {
+        return None
+    }
+    let m = mapping(mut d, t, node.shape.dims)?
+    let rank = list.len(d.dims)
+    // The axes of a group in the order in which the maximum visits them.
+    let mut inside: List[u64] = []
+    for axis in 0u64 .. list.len(node.shape.dims) {
+        if list.contains(axes, axis) {
+            let from = list.len(inside)
+            for k in 0u64 .. rank {
+                if m.axis[k] == axis {
+                    if d.tracks[s].strides[k] != 0 {
+                        return None
+                    }
+                    let mut at = list.len(inside)
+                    while at > from && m.step[inside[at - 1]] < m.step[k] {
+                        at -= 1
+                    }
+                    list.insert(mut inside, at, k)
+                }
+            }
+        }
+    }
+    let seen = viewed(g, x, list.len(node.shape.dims))
+    let data = through(m, seen.key, seen.offset, seen.strides)
+    let mut e = Draft(
+        dims: clone(d.dims),
+        marks: indices(rank),
+        nodes: [data.key, d.nodes[other]],
+        tracks: [clone(d.tracks[0]), take data, clone(d.tracks[s])],
+        terms: [Open(1), Open(2)],
+    )
+    grow(g, u, mut e, None)
+    let Load(from) = e.terms[0] else {
+        return None
+    }
+    let Load(by) = e.terms[1] else {
+        return None
+    }
+    let mut group: List[u64] = []
+    for k in inside {
+        list.extend(mut group, parts(e, k))
+    }
+    let mut outer: List[u64] = []
+    let mut run = NONE
+    let mut best = 0u64
+    for k in 0u64 .. list.len(e.dims) {
+        if !list.contains(group, k) && e.dims[k] != 1 {
+            list.push(mut outer, k)
+            let apart = e.tracks[from].strides[k]
+            let score = if e.dims[k] >= LANES && (apart == 1 || apart == 2) {
+                4 - apart
+            } else {
+                1
+            }
+            if score >= best {
+                best = score
+                run = k
+            }
+        }
+    }
+    list.retain(
+        mut outer,
+        fn(k) -> bool {
+            k != run
+        },
+    )
+    Some(Route(
+        x: side(e, from, e.nodes[0], outer, run),
+        g: side(e, by, e.nodes[1], outer, run),
+        out: side(e, 0, NONE, outer, run),
+        groups: extent(e.dims, run),
+        near: offsets(0, e.dims, e.tracks[from].strides, group),
+        far: offsets(0, e.dims, e.tracks[0].strides, group),
+    ))
+}
+
+fn first_max_term(g: Graph, d: Draft, i: u64) -> bool {
+    if let Load(_) = d.terms[i] {
+        if d.nodes[i] < list.len(g.nodes) {
+            if let FirstMax(_, _) = g.nodes[d.nodes[i]].op {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn side(d: Draft, t: u64, key: u64, outer: List[u64], run: u64) -> Side {
+    let track = d.tracks[t]
+    Side(
+        slot: key,
+        at: offsets(track.offset, d.dims, track.strides, outer),
+        step: stride(track, run),
+    )
 }
 
 fn slices(g: Graph, x: Value, out: Shape, axis: u64, ids: List[u64], add: bool) -> Slices {
@@ -321,6 +478,13 @@ fn compile(g: Graph, u: Usage, key: u64) -> Step {
         },
         FoldWindows(x, w) => {
             let a = g.nodes[x.id].shape
+            if a.count != 0 {
+                if let Some(q) = route(g, u, key, x, w) {
+                    let mut out = step(Send(take q), s.count, key)
+                    out.start = Some(0.0f32)
+                    return take out
+                }
+            }
             let tile = Tile(row: NONE, col: NONE, high: 1, wide: 1, across: false)
             let p = path(viewed(g, x, 6), indices(6), tile)
             let mut out = step(
@@ -393,6 +557,10 @@ fn reads(s: Step) -> List[u64] {
             list.push(mut out, q.a.slot)
             list.push(mut out, q.b.slot)
         },
+        Send(q) => {
+            list.push(mut out, q.x.slot)
+            list.push(mut out, q.g.slot)
+        },
     }
     take out
 }
@@ -417,6 +585,10 @@ fn place(mut s: Step, slots: List[u64]) {
         Multiply(mut q) => {
             q.a.slot = slots[q.a.slot]
             q.b.slot = slots[q.b.slot]
+        },
+        Send(mut q) => {
+            q.x.slot = slots[q.x.slot]
+            q.g.slot = slots[q.g.slot]
         },
     }
 }
@@ -606,7 +778,7 @@ pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
                 let size = math.dense_f32.panel_len(list.len(q.b.rows), list.len(q.b.cols))
                 numbers = std.order.max(numbers, size)
             },
-            Fold(_, _, _) | Take(_) => {},
+            Fold(_, _, _) | Take(_) | Send(_) => {},
         }
     }
     p.steps = take steps

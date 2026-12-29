@@ -374,7 +374,45 @@ fn sum_region(
     }
 }
 
-// A NaN stays; a NaN or a greater value replaces.
+// Eight elements one or two apart.
+fn near_eight(x: List[f32], at: u64, apart: u64) -> Simd[f32, 8] {
+    let a: Simd[f32, 8] = list.lanes(x, at)
+    if apart == 1 {
+        return a
+    }
+    simd.shuffle(a, list.lanes(x, at + 7), [0, 2, 4, 6, 9, 11, 13, 15])
+}
+
+// The first greatest or first NaN element of a group whose elements lie at `near`.
+fn winner(x: List[f32], at: u64, near: List[u64]) -> u32 {
+    let mut best = x[at + near[0]]
+    let mut pick = 0u64
+    for e in 1u64 .. list.len(near) {
+        let v = x[at + near[e]]
+        if float.eq(best, best) && (!float.eq(v, v) || v > best) {
+            best = v
+            pick = e
+        }
+    }
+    int.narrow(pick)
+}
+
+fn eight_winners(mut picks: List[u32], x: List[f32], at: u64, apart: u64, near: List[u64]) {
+    let mut best = near_eight(x, at + near[0], apart)
+    let mut pick: Simd[u32, 8] = simd.splat(0)
+    let one: Simd[u32, 8] = simd.splat(1)
+    let mut e = one
+    for i in 1u64 .. list.len(near) {
+        let v = near_eight(x, at + near[i], apart)
+        let keep = simd.le(v, best) | simd.ne(best, best)
+        best = simd.select(keep, best, v)
+        pick = (pick & keep) | (e & ~keep)
+        e = simd.wrapping_add(e, one)
+    }
+    list.set_lanes(mut picks, 0, pick)
+}
+
+// A NaN stays; a NaN or a greater value replaces. Seeing an element twice changes nothing.
 fn max_region(
     mut out: List[f32],
     to: u64,
@@ -385,11 +423,12 @@ fn max_region(
     n: u64,
 ) {
     let mut g = 0u64
-    if s.row == 1 {
-        while g + 8 <= groups {
+    if (s.row == 1 || s.row == 2) && groups >= 8 {
+        while g < groups {
+            g = std.order.min(g, groups - 8)
             let mut best = eight(out, to + g * apart, apart)
             for q in 0u64 .. n {
-                let v: Simd[f32, 8] = list.lanes(x, s.at + g + q * s.col)
+                let v = near_eight(x, s.at + g * s.row + q * s.col, s.row)
                 let next = simd.select(simd.le(v, best), best, v)
                 best = simd.select(simd.ne(best, best), best, next)
             }

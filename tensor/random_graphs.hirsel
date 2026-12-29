@@ -140,7 +140,8 @@ fn check_plans(
         for j in 0u64 .. list.len(got) {
             let want = ref[i].values[j]
             let v = float.widen(got[j])
-            if !(float.abs(v - want) <= 0.00005 * (1.0 + float.abs(want))) {
+            let close = float.abs(v - want) <= 0.00005 * (1.0 + float.abs(want))
+            if !close && !float.eq(v, want) && !(float.is_nan(v) && float.is_nan(want)) {
                 let tag = operation(tensor.nodes(g)[i].op)
                 return Error("plain \(i) \(tag)[\(j)]: \(v) vs \(want)")
             }
@@ -152,7 +153,8 @@ fn check_plans(
             let want = tensor.output(plain, few[i].id)?
             let got = tensor.output(fused, i)?
             for j in 0u64 .. list.len(want) {
-                if float.to_bits32(got[j]) != float.to_bits32(want[j]) {
+                if float.to_bits32(got[j]) != float.to_bits32(want[j])
+                    && (float.eq(got[j], got[j]) || float.eq(want[j], want[j])) {
                     let tag = operation(tensor.nodes(g)[few[i].id].op)
                     return Error(
                         "fused run \(round) \(few[i].id) \(tag)[\(j)]: \(got[j]) vs \(want[j])",
@@ -191,6 +193,7 @@ pub fn random_programs_match_fp64_and_central_differences() -> Result[(), String
     let mut larger: List[cases.Case] = []
     for i in 0u64 .. 36 {
         cases.large_chain(mut rng, 1 + i % 5, mut larger)?
+        cases.pooled_maxima(mut rng, mut larger)?
     }
     for program in larger {
         let mut graph = clone(program.graph)
