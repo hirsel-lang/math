@@ -90,6 +90,9 @@ fn point_work(g: tensor.Graph, index: u64) -> Result[(String, u64), String] {
     let op = nodes[index].op
     if let tensor.FoldWindows(x, w) = op {
         window_limit(w)?
+        if disjoint_tiles(w) {
+            return Ok(("fold", 2))
+        }
         let n = terms(nodes[x.id].shape, [1, 2, 4, 5])?
         return Ok(("fold", n + 1))
     }

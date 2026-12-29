@@ -24,7 +24,30 @@ fn patch(src: V, s: tensor.Shape, c: List[V], w: tensor.Window, mut p: P) -> V {
     }
 }
 
+fn disjoint_tiles(w: tensor.Window) -> bool {
+    w.padding == 0
+        && w.kh == w.stride
+        && w.kw == w.stride
+        && w.height % w.stride == 0
+        && w.width % w.stride == 0
+}
+
 fn fold(src: V, s: tensor.Shape, c: List[V], w: tensor.Window, mut p: P) -> V {
+    if disjoint_tiles(w) {
+        let step = u(w.stride, mut p)
+        let patch: List[
+            V,
+        ] = [
+            c[0],
+            divv(c[2], step, mut p),
+            divv(c[3], step, mut p),
+            c[1],
+            rem(c[2], step, mut p),
+            rem(c[3], step, mut p),
+        ]
+        let word = read_word(src, s, patch, mut p)
+        return bits(add(zero(mut p), real(word, mut p), mut p), mut p)
+    }
     let dims: List[u64] = [s.dims[1], s.dims[2], w.kh, w.kw]
     let end = u(dims[0] * dims[1] * w.kh * w.kw, mut p)
     let counter = shader.local(u(0, mut p), mut p)
