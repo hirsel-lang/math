@@ -6,6 +6,7 @@ pkg_v1.Package(
     charge: ChargeV1,
     sources: [
         ("tensor.hirsel", "tensor"),
+        ("cases.hirsel", "cases"),
         ("nn.hirsel", "tensor"),
         ("optim.hirsel", "tensor"),
         ("checkpoint.hirsel", "tensor"),

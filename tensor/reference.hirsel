@@ -1,10 +1,7 @@
 //! Test interpreter. Every intermediate is a fresh, row-major FP64 array.
 //! Use logical coordinates only, never the graph's strides, offsets or storage ids.
 
-type Feed {
-    name: String,
-    data: List[f32]
-}
+type Feed = cases.Feed
 
 type Array64 {
     dims: List[u64],

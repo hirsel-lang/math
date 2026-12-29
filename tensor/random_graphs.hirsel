@@ -44,30 +44,6 @@ fn operation(op: tensor.Op) -> String {
     }
 }
 
-fn draw(mut rng: std.rand.Pcg, n: u64) -> List[f32] {
-    let mut xs: List[f32] = []
-    for _ in 0u64 .. n {
-        let q: f32 = float.from_int(std.rand.below(mut rng, 97))
-        list.push(mut xs, (q - 48.0f32) / 64.0f32)
-    }
-    take xs
-}
-
-fn weighted(
-    mut g: tensor.Graph,
-    x: tensor.Value,
-    mut rng: std.rand.Pcg,
-) -> Result[tensor.Value, String] {
-    let dims = clone(tensor.nodes(g)[x.id].shape.dims)
-    let w = tensor.constant(mut g, dims, draw(mut rng, length(dims)))?
-    let y = tensor.binary(mut g, tensor.Mul, x, w)?
-    let mut axes: List[u64] = []
-    for a in 0u64 .. list.len(dims) {
-        list.push(mut axes, a)
-    }
-    tensor.reduce(mut g, tensor.Sum, y, axes, false)
-}
-
 fn check_graph(
     mut g: tensor.Graph,
     loss: tensor.Value,
@@ -129,165 +105,28 @@ fn check_graph(
     Ok(())
 }
 
-fn random_chain(
-    mut rng: std.rand.Pcg,
-    rank: u64,
-    empty: bool,
-    mut coverage: Coverage,
-) -> Result[(), String] {
-    let mut g = tensor.new()
-    let mut dims = list.filled(rank, 1u64)
-    if rank != 0 {
-        dims[rank - 1] = if empty {
-            0u64
-        } else {
-            2 + std.rand.below(mut rng, 3)
-        }
-    }
-    if rank >= 2 {
-        dims[std.rand.below(mut rng, rank - 1)] = 2
-    }
-    let x = tensor.input(mut g, "x", dims)?
-    let mut y = x
-    let depth = 4 + std.rand.below(mut rng, 6)
-    for _ in 0u64 .. depth {
-        let shape = clone(tensor.nodes(g)[y.id].shape.dims)
-        let r = list.len(shape)
-        let choice = std.rand.below(mut rng, 12)
-        let a = if r == 0 {
-            0u64
-        } else {
-            std.rand.below(mut rng, r)
-        }
-        if choice == 0 {
-            y = tensor.unary(mut g, tensor.Neg, y)?
-        } else if choice == 1 {
-            y = tensor.unary(mut g, tensor.Tanh, y)?
-        } else if choice == 2 {
-            let t = tensor.unary(mut g, tensor.Tanh, y)?
-            y = tensor.unary(mut g, tensor.Exp, t)?
-        } else if choice == 3 {
-            let sq = tensor.binary(mut g, tensor.Mul, y, y)?
-            let one = tensor.scalar(mut g, 1.0f32)
-            let z = tensor.binary(mut g, tensor.Add, one, sq)?
-            y = tensor.unary(mut g, tensor.Ln, z)?
-        } else if choice == 4 {
-            let t = tensor.unary(mut g, tensor.Tanh, y)?
-            y = tensor.binary(mut g, tensor.Sub, y, t)?
-        } else if choice == 5 {
-            let t = tensor.unary(mut g, tensor.Tanh, y)?
-            let two = tensor.scalar(mut g, 2.0f32)
-            let z = tensor.binary(mut g, tensor.Add, two, t)?
-            y = tensor.binary(mut g, tensor.Div, y, z)?
-        } else if choice == 6 && r > 1 {
-            let mut order: List[u64] = []
-            for j in 0u64 .. r {
-                list.insert(mut order, std.rand.below(mut rng, j + 1), j)
-            }
-            y = tensor.permute(mut g, y, order)?
-        } else if choice == 7 && r > 0 && shape[a] > 0 {
-            let index = std.rand.below(mut rng, shape[a])
-            y = tensor.select(mut g, y, a, index)?
-        } else if choice == 8 && r > 0 && shape[a] > 0 {
-            let keep = std.rand.below(mut rng, 2) == 1
-            y = tensor.reduce(mut g, tensor.Mean, y, [a], keep)?
-        } else if choice == 9 && r > 0 {
-            let lo = std.rand.below(mut rng, shape[a] + 1)
-            y = tensor.slice(mut g, y, a, lo, shape[a], 1 + std.rand.below(mut rng, 3))?
-        } else if choice == 10 && r < 8 && length(shape) < 16 {
-            let mut larger = clone(shape)
-            list.insert(mut larger, 0, 2)
-            y = tensor.expand(mut g, y, larger)?
-        } else {
-            let c = tensor.scalar(mut g, 0.375f32)
-            y = tensor.binary(mut g, tensor.Mul, c, y)?
-        }
-    }
-    let loss = weighted(mut g, y, mut rng)?
-    check_graph(mut g, loss, [Feed(name: "x", data: draw(mut rng, length(dims)))], mut coverage)
-}
-
-fn random_regions(mut rng: std.rand.Pcg, mut coverage: Coverage) -> Result[(), String] {
-    let mut g = tensor.new()
-    let size = 5 + std.rand.below(mut rng, 4)
-    let step = 2 + std.rand.below(mut rng, 2)
-    let lo = std.rand.below(mut rng, 2)
-    let x = tensor.input(mut g, "x", [2, 1, size])?
-    let y = tensor.squeeze(mut g, x, 1)?
-    let left = tensor.slice(mut g, y, 1, lo, size, step)?
-    let restored = tensor.scatter(mut g, left, 1, lo, size, step, size)?
-    let right = tensor.slice(mut g, y, 1, 1, size, 1)?
-    let rest = tensor.slice(mut g, restored, 1, 1, size, 1)?
-    let stacked = tensor.stack(mut g, right, rest, 1)?
-    let v = std.rand.below(mut rng, size - 1)
-    let selected = tensor.gather(mut g, stacked, 2, [v, 0, v, size - 2])?
-    let scattered = tensor.index_add(mut g, selected, 2, [1, 1, 2, 0], 3)?
-    let t = tensor.transpose(mut g, scattered, 1, 2)?
-    let copied = tensor.reshape(mut g, t, [2, 6])?
-    let loss = weighted(mut g, copied, mut rng)?
-    check_graph(mut g, loss, [Feed(name: "x", data: draw(mut rng, 2 * size))], mut coverage)
-}
-
-fn random_maxima(mut rng: std.rand.Pcg, mut coverage: Coverage) -> Result[(), String] {
-    let mut g = tensor.new()
-    let n = 2 + std.rand.below(mut rng, 3)
-    let mut data: List[f32] = []
-    for i in 0u64 .. n * 4 {
-        let v: f32 = float.from_int(i)
-        list.insert(mut data, std.rand.below(mut rng, i + 1), v / 16.0f32)
-    }
-    let x = tensor.input(mut g, "x", [2, n, 2])?
-    let t = tensor.transpose(mut g, x, 0, 1)?
-    let maxima = tensor.reduce(mut g, tensor.Max, t, [2, 0], false)?
-    let mask = tensor.first_max(mut g, t, [0, 2])?
-    let a = weighted(mut g, maxima, mut rng)?
-    let b = weighted(mut g, mask, mut rng)?
-    let loss = tensor.binary(mut g, tensor.Add, a, b)?
-    check_graph(mut g, loss, [Feed(name: "x", data: take data)], mut coverage)
-}
-
-fn random_products(
-    mut rng: std.rand.Pcg,
-    k: u64,
-    n: u64,
-    mut coverage: Coverage,
-) -> Result[(), String] {
-    let mut g = tensor.new()
-    let m = 1 + std.rand.below(mut rng, 3)
-    let a = tensor.input(mut g, "a", [2, 1, m, 2 * k])?
-    let b = tensor.input(mut g, "b", [2, n, k])?
-    let left = tensor.slice(mut g, a, 3, 0, 2 * k, 2)?
-    let right = tensor.transpose(mut g, b, 1, 2)?
-    let mm = tensor.matmul(mut g, left, right)?
-    let bias = tensor.constant(mut g, [1, n], draw(mut rng, n))?
-    let shifted = tensor.binary(mut g, tensor.Add, mm, bias)?
-    let loss = weighted(mut g, shifted, mut rng)?
-    let feeds: List[
-        Feed,
-    ] = [
-        Feed(name: "a", data: draw(mut rng, 4 * m * k)),
-        Feed(name: "b", data: draw(mut rng, 2 * n * k)),
-    ]
-    check_graph(mut g, loss, feeds, mut coverage)
-}
-
 @test
 pub fn random_programs_match_fp64_and_central_differences() -> Result[(), String] {
     let mut rng = std.rand.new(94813, 3327)
     let mut coverage = Coverage(forward: [], reverse: [], ranks: [])
+    let mut programs: List[cases.Case] = []
     for rank in 0u64 .. 9 {
         for j in 0u64 .. 7 {
-            random_chain(mut rng, rank, j == 0, mut coverage)?
+            cases.random_chain(mut rng, rank, j == 0, mut programs)?
         }
-        random_regions(mut rng, mut coverage)?
-        random_maxima(mut rng, mut coverage)?
-        random_products(mut rng, rank % 4, 1 + rank % 3, mut coverage)?
+        cases.random_regions(mut rng, mut programs)?
+        cases.random_maxima(mut rng, mut programs)?
+        cases.random_products(mut rng, rank % 4, 1 + rank % 3, mut programs)?
     }
-    random_products(mut rng, 3, 17, mut coverage)?
-    training_graphs(mut rng, mut coverage)?
-    spatial_graphs(mut rng, 1, 0, mut coverage)?
-    spatial_graphs(mut rng, 2, 1, mut coverage)?
-    spatial_graphs(mut rng, 1, 1, mut coverage)?
+    cases.random_products(mut rng, 3, 17, mut programs)?
+    cases.training_graphs(mut rng, mut programs)?
+    cases.spatial_graphs(mut rng, 1, 0, mut programs)?
+    cases.spatial_graphs(mut rng, 2, 1, mut programs)?
+    cases.spatial_graphs(mut rng, 1, 1, mut programs)?
+    for program in programs {
+        let mut graph = clone(program.graph)
+        check_graph(mut graph, program.loss, program.feeds, mut coverage)?
+    }
     for rank in 0u64 .. 9 {
         if !list.contains(coverage.ranks, rank) {
             return Error("missing rank \(rank)")
@@ -329,74 +168,4 @@ pub fn random_programs_match_fp64_and_central_differences() -> Result[(), String
         }
     }
     Ok(())
-}
-
-fn training_graphs(mut rng: std.rand.Pcg, mut coverage: Coverage) -> Result[(), String] {
-    let mut g = tensor.new()
-    let x = tensor.input(mut g, "x", [3, 3])?
-    let v = tensor.embedding(mut g, x, [2, 0, 2])?
-    let w = tensor.constant(mut g, [3], draw(mut rng, 3))?
-    let b = tensor.constant(mut g, [3], draw(mut rng, 3))?
-    let z = tensor.layer_norm(mut g, v, w, b, [1], 0.01f32)?
-    let a = tensor.gelu(mut g, z)?
-    let s = tensor.sigmoid(mut g, a)?
-    let soft = tensor.softmax(mut g, s, 1)?
-    let target = tensor.constant(
-        mut g,
-        [3, 3],
-        [1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32],
-    )?
-    let ce = tensor.cross_entropy(mut g, s, target)?
-    let mse = tensor.mse(mut g, soft, target)?
-    let loss = tensor.binary(mut g, tensor.Add, ce, mse)?
-    check_graph(mut g, loss, [Feed(name: "x", data: draw(mut rng, 9))], mut coverage)?
-    let mut h = tensor.new()
-    let u = tensor.input(mut h, "u", [2, 3])?
-    let c = tensor.clamp(mut h, u, -0.5f32, 0.5f32)?
-    let m = tensor.abs(mut h, c)?
-    let r = tensor.relu(mut h, u)?
-    let mask = tensor.binary(mut h, tensor.LeftWins, u, m)?
-    let v1 = weighted(mut h, m, mut rng)?
-    let v2 = weighted(mut h, r, mut rng)?
-    let v3 = weighted(mut h, mask, mut rng)?
-    let total = tensor.binary(mut h, tensor.Add, v1, v2)?
-    let objective = tensor.binary(mut h, tensor.Add, total, v3)?
-    check_graph(
-        mut h,
-        objective,
-        [Feed(name: "u", data: [-0.8f32, 0.9f32, -0.3f32, -0.2f32, 0.7f32, -0.6f32])],
-        mut coverage,
-    )
-}
-
-fn spatial_graphs(
-    mut rng: std.rand.Pcg,
-    stride: u64,
-    padding: u64,
-    mut coverage: Coverage,
-) -> Result[(), String] {
-    let mut g = tensor.new()
-    let a = tensor.input(mut g, "a", [1, 3, 4, 2])?
-    let x = tensor.permute(mut g, a, [0, 3, 1, 2])?
-    let w = tensor.constant(mut g, [2, 2, 2, 2], draw(mut rng, 16))?
-    let b = tensor.constant(mut g, [2], draw(mut rng, 2))?
-    let y = tensor.conv2d(mut g, x, w, b, stride, padding)?
-    let avg = tensor.avg_pool2d(mut g, x, 2, stride, padding)?
-    let p = tensor.binary(mut g, tensor.Add, y, avg)?
-    let loss = weighted(mut g, p, mut rng)?
-    // Put the fold in the forward program too, then differentiate it.
-    let dx = tensor.gradients(mut g, loss, [a])?[0]
-    let probe = weighted(mut g, dx, mut rng)?
-    let both = tensor.binary(mut g, tensor.Add, loss, probe)?
-    check_graph(mut g, both, [Feed(name: "a", data: draw(mut rng, 24))], mut coverage)?
-    let mut h = tensor.new()
-    let input = tensor.input(mut h, "x", [1, 1, 3, 4])?
-    let biggest = tensor.max_pool2d(mut h, input, 2, stride, 0)?
-    let objective = weighted(mut h, biggest, mut rng)?
-    let mut data: List[f32] = []
-    for i in 0u64 .. 12 {
-        let v: f32 = float.from_int(i)
-        list.insert(mut data, std.rand.below(mut rng, i + 1), v / 16.0f32)
-    }
-    check_graph(mut h, objective, [Feed(name: "x", data: take data)], mut coverage)
 }
