@@ -157,46 +157,141 @@ fn swap_rows(mut xs: List[f64], p: u64, q: u64, width: u64) {
     }
 }
 
-fn update_four_rows(
+fn update_tile(
     mut c: List[f64],
+    destination: u64,
+    width: u64,
     a: List[f64],
+    left: u64,
+    pitch: u64,
+    count: u64,
     b: List[f64],
-    row_at: u64,
-    out_cols: u64,
+    source: u64,
     stride: u64,
-    j: u64,
-    start: u64,
-    end: u64,
 ) {
-    let c0 = (row_at + 0) * out_cols + j
-    let a0 = list.slice(a, (row_at + 0) * stride + start, (row_at + 0) * stride + end)
-    let mut acc0: Simd[f64, 4] = list.lanes(c, c0)
-    let c1 = (row_at + 1) * out_cols + j
-    let a1 = list.slice(a, (row_at + 1) * stride + start, (row_at + 1) * stride + end)
-    let mut acc1: Simd[f64, 4] = list.lanes(c, c1)
-    let c2 = (row_at + 2) * out_cols + j
-    let a2 = list.slice(a, (row_at + 2) * stride + start, (row_at + 2) * stride + end)
-    let mut acc2: Simd[f64, 4] = list.lanes(c, c2)
-    let c3 = (row_at + 3) * out_cols + j
-    let a3 = list.slice(a, (row_at + 3) * stride + start, (row_at + 3) * stride + end)
-    let mut acc3: Simd[f64, 4] = list.lanes(c, c3)
-    let mut b_at = start * out_cols + j
-    for k in 0u64 .. end - start {
-        let bv: Simd[f64, 4] = list.lanes(b, b_at)
-        let av0: Simd[f64, 4] = simd.splat(a0[k])
-        acc0 = simd.add(acc0, simd.mul(av0, bv))
-        let av1: Simd[f64, 4] = simd.splat(a1[k])
-        acc1 = simd.add(acc1, simd.mul(av1, bv))
-        let av2: Simd[f64, 4] = simd.splat(a2[k])
-        acc2 = simd.add(acc2, simd.mul(av2, bv))
-        let av3: Simd[f64, 4] = simd.splat(a3[k])
-        acc3 = simd.add(acc3, simd.mul(av3, bv))
-        b_at += out_cols
+    let a0 = list.slice(a, left, left + count)
+    let a1 = list.slice(a, left + pitch, left + pitch + count)
+    let a2 = list.slice(a, left + 2 * pitch, left + 2 * pitch + count)
+    let a3 = list.slice(a, left + 3 * pitch, left + 3 * pitch + count)
+    let c0 = destination
+    let mut lo0: Simd[f64, 4] = list.lanes(c, c0)
+    let mut hi0: Simd[f64, 4] = list.lanes(c, c0 + 4)
+    let c1 = destination + width
+    let mut lo1: Simd[f64, 4] = list.lanes(c, c1)
+    let mut hi1: Simd[f64, 4] = list.lanes(c, c1 + 4)
+    let c2 = destination + 2 * width
+    let mut lo2: Simd[f64, 4] = list.lanes(c, c2)
+    let mut hi2: Simd[f64, 4] = list.lanes(c, c2 + 4)
+    let c3 = destination + 3 * width
+    let mut lo3: Simd[f64, 4] = list.lanes(c, c3)
+    let mut hi3: Simd[f64, 4] = list.lanes(c, c3 + 4)
+    let mut at = source
+    let mut k = 0u64
+    while count - k >= 2 {
+        let low: Simd[f64, 4] = list.lanes(b, at)
+        let high: Simd[f64, 4] = list.lanes(b, at + 4)
+        let x0: Simd[f64, 4] = simd.splat(a0[k])
+        lo0 = simd.add(lo0, simd.mul(x0, low))
+        hi0 = simd.add(hi0, simd.mul(x0, high))
+        let x1: Simd[f64, 4] = simd.splat(a1[k])
+        lo1 = simd.add(lo1, simd.mul(x1, low))
+        hi1 = simd.add(hi1, simd.mul(x1, high))
+        let x2: Simd[f64, 4] = simd.splat(a2[k])
+        lo2 = simd.add(lo2, simd.mul(x2, low))
+        hi2 = simd.add(hi2, simd.mul(x2, high))
+        let x3: Simd[f64, 4] = simd.splat(a3[k])
+        lo3 = simd.add(lo3, simd.mul(x3, low))
+        hi3 = simd.add(hi3, simd.mul(x3, high))
+        at += stride
+        let low_next: Simd[f64, 4] = list.lanes(b, at)
+        let high_next: Simd[f64, 4] = list.lanes(b, at + 4)
+        let next_x0: Simd[f64, 4] = simd.splat(a0[k + 1])
+        lo0 = simd.add(lo0, simd.mul(next_x0, low_next))
+        hi0 = simd.add(hi0, simd.mul(next_x0, high_next))
+        let next_x1: Simd[f64, 4] = simd.splat(a1[k + 1])
+        lo1 = simd.add(lo1, simd.mul(next_x1, low_next))
+        hi1 = simd.add(hi1, simd.mul(next_x1, high_next))
+        let next_x2: Simd[f64, 4] = simd.splat(a2[k + 1])
+        lo2 = simd.add(lo2, simd.mul(next_x2, low_next))
+        hi2 = simd.add(hi2, simd.mul(next_x2, high_next))
+        let next_x3: Simd[f64, 4] = simd.splat(a3[k + 1])
+        lo3 = simd.add(lo3, simd.mul(next_x3, low_next))
+        hi3 = simd.add(hi3, simd.mul(next_x3, high_next))
+        at += stride
+        k += 2
     }
-    list.set_lanes(mut c, c0, acc0)
-    list.set_lanes(mut c, c1, acc1)
-    list.set_lanes(mut c, c2, acc2)
-    list.set_lanes(mut c, c3, acc3)
+    if k < count {
+        let low: Simd[f64, 4] = list.lanes(b, at)
+        let high: Simd[f64, 4] = list.lanes(b, at + 4)
+        let x0: Simd[f64, 4] = simd.splat(a0[k])
+        lo0 = simd.add(lo0, simd.mul(x0, low))
+        hi0 = simd.add(hi0, simd.mul(x0, high))
+        let x1: Simd[f64, 4] = simd.splat(a1[k])
+        lo1 = simd.add(lo1, simd.mul(x1, low))
+        hi1 = simd.add(hi1, simd.mul(x1, high))
+        let x2: Simd[f64, 4] = simd.splat(a2[k])
+        lo2 = simd.add(lo2, simd.mul(x2, low))
+        hi2 = simd.add(hi2, simd.mul(x2, high))
+        let x3: Simd[f64, 4] = simd.splat(a3[k])
+        lo3 = simd.add(lo3, simd.mul(x3, low))
+        hi3 = simd.add(hi3, simd.mul(x3, high))
+    }
+    list.set_lanes(mut c, c0, lo0)
+    list.set_lanes(mut c, c0 + 4, hi0)
+    list.set_lanes(mut c, c1, lo1)
+    list.set_lanes(mut c, c1 + 4, hi1)
+    list.set_lanes(mut c, c2, lo2)
+    list.set_lanes(mut c, c2 + 4, hi2)
+    list.set_lanes(mut c, c3, lo3)
+    list.set_lanes(mut c, c3 + 4, hi3)
+}
+
+fn product_strip(
+    mut c: Matrix,
+    a: Matrix,
+    b: List[f64],
+    col: u64,
+    first: u64,
+    last: u64,
+    source: u64,
+    stride: u64,
+    rows: u64,
+) {
+    for tile in 0u64 .. rows / 4 {
+        let i = tile * 4
+        update_tile(
+            mut c.data,
+            i * c.cols + col,
+            c.cols,
+            a.data,
+            i * a.cols + first,
+            a.cols,
+            last - first,
+            b,
+            source,
+            stride,
+        )
+    }
+}
+
+fn packed_product(mut c: Matrix, a: Matrix, b: Matrix, rows: u64, cols: u64) {
+    let mut strip: Inline[f64, 1024] = [0.0; 1024]
+    let mut first = 0u64
+    while first < a.cols {
+        let count = order.min(a.cols - first, 128)
+        for tile in 0u64 .. cols / 8 {
+            let col = 8 * tile
+            for k in 0u64 .. count {
+                let at = (first + k) * b.cols + col
+                let low: Simd[f64, 4] = list.lanes(b.data, at)
+                let high: Simd[f64, 4] = list.lanes(b.data, at + 4)
+                inline.set_lanes(mut strip, 8 * k, low)
+                inline.set_lanes(mut strip, 8 * k + 4, high)
+            }
+            product_strip(mut c, a, inline.as_list(strip), col, first, first + count, 0, 8, rows)
+        }
+        first += count
+    }
 }
 
 // Four consecutive rows in B contribute to a scalar fringe of C.

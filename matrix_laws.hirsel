@@ -48,7 +48,26 @@ pub fn mul_equals_textbook_loop_bitwise() -> Result[(), String] {
             }
         }
     }
-    for n in 5u64 .. 8 {
+    for (
+        m,
+        k,
+        n,
+    ) in [
+        (4u64, 3u64, 8u64),
+        (7u64, 9u64, 17u64),
+        (95u64, 33u64, 15u64),
+        (96u64, 127u64, 16u64),
+        (97u64, 128u64, 9u64),
+        (99u64, 129u64, 25u64),
+        (100u64, 257u64, 19u64),
+    ] {
+        let a = fixture(m, k, 21)
+        let b = fixture(k, n, 22)
+        if !all_bits_equal(mul(a, b), textbook_mul(a, b)) {
+            return Error("product tile or strip boundary differs from ascending-k reference")
+        }
+    }
+    for n in 5u64 .. 13 {
         let mut a = fixture(5, 9, 6)
         let mut b = fixture(9, n, 9)
         a.data[0] = 1e18

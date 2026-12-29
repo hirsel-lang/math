@@ -111,42 +111,23 @@ pub fn mul_into(mut c: Matrix, a: Matrix, b: Matrix) {
         return
     }
     list.fill_slice(mut c.data, 0, list.len(c.data), 0.0)
-    let mut ii = 0u64
-    let full_cols = c.cols - c.cols % 4
-    while c.rows - ii >= 4 {
-        let mut kk = 0u64
-        while kk < a.cols {
-            let k_end = kk + std.order.min(a.cols - kk, 128)
-            for j in 0u64 .. full_cols / 4 {
-                update_four_rows(mut c.data, a.data, b.data, ii, c.cols, a.cols, 4 * j, kk, k_end)
-            }
-            if full_cols != c.cols {
-                for r in ii .. ii + 4 {
-                    gemm_fringe(
-                        mut c.data,
-                        a.data,
-                        b.data,
-                        r,
-                        c.cols,
-                        a.cols,
-                        full_cols,
-                        c.cols,
-                        kk,
-                        k_end,
-                    )
-                }
-            }
-            kk = k_end
+    let rows = c.rows - c.rows % 4
+    let cols = c.cols - c.cols % 8
+    if rows >= 96 && a.cols > 32 {
+        packed_product(mut c, a, b, rows, cols)
+    } else {
+        for tile in 0u64 .. cols / 8 {
+            let col = tile * 8
+            product_strip(mut c, a, b.data, col, 0, a.cols, col, b.cols, rows)
         }
-        ii += 4
     }
-    for r in ii .. c.rows {
-        let mut j = 0u64
-        while j < c.cols {
-            let stop = j + std.order.min(c.cols - j, 128)
-            gemm_fringe(mut c.data, a.data, b.data, r, c.cols, a.cols, j, stop, 0, a.cols)
-            j = stop
+    if cols != c.cols {
+        for r in 0u64 .. rows {
+            gemm_fringe(mut c.data, a.data, b.data, r, c.cols, a.cols, cols, c.cols, 0, a.cols)
         }
+    }
+    for r in rows .. c.rows {
+        gemm_fringe(mut c.data, a.data, b.data, r, c.cols, a.cols, 0, c.cols, 0, a.cols)
     }
 }
 
