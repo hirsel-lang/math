@@ -161,15 +161,20 @@ at ties. Domain errors and nonfinite arithmetic can propagate nonfinite gradient
   state. The executor computes all requested outputs in one run.
 * `output(p, index) -> Result[List[f32], String]` returns an owned row-major
   copy of output number `index` in the requested order after a successful run.
+* `output_view(p, index) -> Result[View[List[f32]] in p, String]` borrows a
+  dense stored output without copying. `refill(mut p, name, data)` replaces a
+  live input buffer for the next run after checking its length.
 * `carry(mut p, name, index) -> Result[(), String]` before the first run connects
   a dense computed output to a same-shaped input. At the beginning of each
   subsequent run their buffers swap, before explicit feeds override inputs.
   Each input and output storage may participate in one such connection.
   This lets a parameter or moment stay in the plan between steps.
 
-The current executor is serial. Per-run stride metadata, matrix microkernel
-workspace and explicit output copies can allocate. There is no fusion or worker
-scheduling yet.
+The current executor is serial. Loop metadata for aligned operands, reduction
+groups and batched products is normalized while building the plan. Contiguous
+maps, copies, binary rows, strict suffix reductions and broadcast right panels
+use direct loops. Fusion, lifetime-based temporary reuse and worker scheduling
+remain future work.
 
 ## Numeric contract
 
