@@ -40,7 +40,7 @@ fn checked_plan(
         string.push_base64(mut line, shader.bytes_le(module))
         report(out, line)
     }
-    allocate(f, g, outputs, config, s)
+    allocate(f, g, outputs, config, s, 1)
 }
 
 @test
@@ -391,5 +391,51 @@ pub fn padded_pool_and_deadline(
             report(out, "fence timed out, lost plan refused output, feed and run")
         }
     }
+    Ok(())
+}
+
+@test
+pub fn staged_updates(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    device: Dir,
+    out: Stdout,
+) -> Result[(), String] waits {
+    let cfg = mode(f, device, out)?
+    let mut g = tensor.new()
+    let w = tensor.input(mut g, "w", [1])?
+    let x = tensor.input(mut g, "x", [1])?
+    let z = tensor.binary(mut g, tensor.Mul, w, x)?
+    let loss = tensor.reduce(mut g, tensor.Sum, z, [0], false)?
+    let gradients = tensor.gradients(mut g, loss, [w])?
+    let updates = tensor.updates(
+        mut g,
+        [w],
+        gradients,
+        tensor.Sgd(rate: 0.125f32, momentum: 0.0f32, decay: 0.0f32),
+    )?
+    let mut p = training_window(f, g, updates, [loss], cfg, 3)?
+    feed(mut p, "w", [8.0f32])?
+    let batches: List[Feeds] = [[("x", [2.0f32])], [("x", [4.0f32])], [("x", [8.0f32])]]
+    run_steps(mut p, clock, batches)?
+    assert(submissions(p) == 1)
+    assert(float.eq(output(mut p, clock, 0)?[0], 58.0f32))
+    assert(float.eq(output(mut p, clock, 1)?[0], 6.25f32))
+    feed(mut p, "x", [2.0f32])?
+    run(mut p, clock)?
+    assert(float.eq(output(mut p, clock, 0)?[0], 12.5f32))
+    let mut again = clone(batches)
+    list.push(mut again, [("x", [4.0f32])])
+    list.push(mut again, [("x", [2.0f32])])
+    list.push(mut again, [("x", [1.0f32])])
+    run_steps(mut p, clock, again)?
+    assert(float.eq(output(mut p, clock, 0)?[0], 3.5f32))
+    assert(float.eq(output(mut p, clock, 1)?[0], 3.375f32))
+    p.budget = 1
+    let bad: List[Feeds] = [[("x", [2.0f32])], [("x", [])]]
+    assert(!result.is_ok(run_steps(mut p, clock, bad)))
+    assert(!result.is_ok(output(mut p, clock, 1)))
+    assert(!result.is_ok(feed(mut p, "x", [1.0f32])))
+    assert(!result.is_ok(run(mut p, clock)))
     Ok(())
 }

@@ -142,9 +142,10 @@ jobs:
         hirsel.ai/tensor_gpu@1/tensor_gpu/momentum_and_split_batches
         hirsel.ai/tensor_gpu@1/tensor_gpu/padded_pool_and_deadline
         hirsel.ai/tensor_gpu@1/tensor_gpu/random_forward_and_reverse
+        hirsel.ai/tensor_gpu@1/tensor_gpu/staged_updates
         hirsel.ai/tensor_gpu@1/tensor_gpu/tiles_tail_and_carry
         hirsel.ai/tensor_gpu@1/tensor_gpu/word_spans_and_loop_limits
-      floors: '{".": 61, "gpt2 --grant Tasks": 1, "tensor --grant Tasks --grant Fs --fixture vectors=tensor/vectors": 15, "tensor_gpu --grant Stdout --grant Clock --grant Fs --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --fixture device=examples/tensor_train": 7}'
+      floors: '{".": 61, "gpt2 --grant Tasks": 1, "tensor --grant Tasks --grant Fs --fixture vectors=tensor/vectors": 15, "tensor_gpu --grant Stdout --grant Clock --grant Fs --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --fixture device=examples/tensor_train": 8}'
 
   consumer:
     runs-on: ubuntu-24.04
