@@ -2,28 +2,29 @@ fn complex_mul(ar: f64, ai: f64, br: f64, bi: f64) -> (f64, f64) noalloc {
     (ar * br - ai * bi, ar * bi + ai * br)
 }
 
-// Compute a first-octant sin/cos and reflect it across the diagonal or the axes.
+// Compute a first-octant sin/cos and reflect it across the diagonal or the axes. Angles are in
+// parts of 4 * n, of which a quarter turn has n.
 fn unit_root(n: u64, k: u64) -> (f64, f64) {
-    let quarter = n / 4
     if k == 0 {
         return (1.0, 0.0)
     }
-    let offset = k % quarter
-    let swapped = offset > quarter / 2
+    let quarter = 4 * k / n
+    let offset = 4 * k % n
+    let swapped = 2 * offset > n
     let octant = if swapped {
-        quarter - offset
+        n - offset
     } else {
         offset
     }
     let numerator: f64 = float.from_int(octant)
-    let denominator: f64 = float.from_int(n)
+    let denominator: f64 = float.from_int(4 * n)
     let (sine, cosine) = std.float.sin_cos(math.TAU * (numerator / denominator))
     let (c, s) = if swapped {
         (sine, cosine)
     } else {
         (cosine, sine)
     }
-    match k / quarter {
+    match quarter {
         0 => (c, -s),
         1 => (-s, -c),
         2 => (-c, s),

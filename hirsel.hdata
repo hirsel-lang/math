@@ -30,6 +30,7 @@ pkg_v1.Workspace(
             ("elementary_f32.hirsel", "elementary_f32"),
             ("fft.hirsel", "fft"),
             ("fft_radix.hirsel", "fft"),
+            ("fft_smooth.hirsel", "fft"),
             ("fft_bluestein.hirsel", "fft"),
             ("stats.hirsel", "stats"),
             ("stats_order.hirsel", "stats"),
