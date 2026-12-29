@@ -5,7 +5,7 @@ Differentiate and construct optimizer updates with the tensor package before pla
 
 ## Numerical contract
 
-The shader builder emits strict binary arithmetic with SPIR-V NoContraction.
+By default the shader builder emits strict binary arithmetic with SPIR-V NoContraction.
 Matrix products and reductions visit terms in logical row-major order. Vulkan
 [precision rules](https://docs.vulkan.org/spec/latest/appendices/spirvenv.html)
 allow implementation-dependent rounding and flushing subnormals. Add, subtract
@@ -15,6 +15,15 @@ error below 2^-21 inside. Square root inherits reciprocal inverse square root
 (2 ulps for the latter), tanh inherits sinh / cosh. Exceptional *arithmetic*
 has no general bitwise promise. Views and extrema move integer words, including
 signed zero, infinities and the first NaN. Ties go to the first argument.
+
+`plan_fast_products` permits multiply-add contraction in matrix products.
+It retains the same input precision, term order and reduction shaders.
+`plan`, `training_plan` and `lower` always use strict arithmetic. For a dot
+product of length k with round-to-nearest binary32 and no overflow or
+underflow, the absolute rounding error is bounded by
+`(2k / (2^24 - 2k)) * sum(abs(a[i] * b[i]))`. This counts up to two
+roundings per term and includes implementations that leave the operations
+separate. The law checks this bound against a binary64 sum.
 
 The comparison laws fix their budgets in advance. Exact probes include masks,
 views over exact inputs, integer and exactly representable dyadic workloads.
@@ -49,9 +58,12 @@ requested output is copied into the readback buffer in the final submission,
 so the usual loss read does not submit a second command stream.
 
 The plan checks complete strided spans, immutable index tables (checked by
-the graph), 32-bit coordinates and device limits. A workgroup uses 64 lanes,
-at most two arrays of 64 words and at most 65536 sequential terms per
-dispatch. Matrix contractions and sums along a single non-broadcast axis
+the graph), 32-bit coordinates and device limits. Workgroups use 64 lanes, or eight
+for small outputs with long contractions. Large products stage two panels
+of 128 and 256 words and accumulate 32 independent cells per lane. Panels
+use at most 4096 terms and charge the submission budget for the input and
+output words transferred. Other products and ordered reductions use at
+most 65536 sequential terms per dispatch. Matrix contractions and sums along a single non-broadcast axis
 can continue in a second dispatch up to 131072 terms. The second pass
 resumes from the first accumulator in the original order. Empty outputs
 skip dispatch. Fold visits patch positions for one channel and image.
@@ -64,7 +76,9 @@ The law fixture selects a **software device** by default. For hardware, bind
 the device fixture to a directory with a file named `mode` containing exactly
 `gpu` (no newline). This requires a hardware adapter through FLAG_GPU_REQUIRED.
 The laws report the selected adapter, generate Metal source, and emit the
-SPIR-V for validation. No native Metal execution is assumed.
+SPIR-V for validation. The macOS job requires
+a Metal adapter and calls the same laws from a program with a read-only
+directory. Darwin test fixtures cannot supply this directory on the CI seed.
 
 For training, call `training_plan(f, graph, updates, observations, config)`
 with the result of `tensor.updates`. It connects each parameter, velocity
@@ -81,4 +95,4 @@ Bind `device=examples/tensor_train` to run the ten-batch comparison on
 software Vulkan. For a full run, copy that file into a fixture directory and
 write `software-full` or `gpu` to `mode` without a newline. Both settings train
 for 20 epochs and evaluate on the selected device. Steps 1–10 compare losses
-and all parameters to the CPU, and steps 11–20 collect device timestamps.
+and all parameters to the CPU, and steps 11–20 collect device timestamps where supported.

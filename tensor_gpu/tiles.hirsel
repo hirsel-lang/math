@@ -1,5 +1,4 @@
-//! All workgroup barriers are uniform. Each thread owns one or two matrix cells.
-//! Each reduction lane visits a complete logical row in order.
+//! Strict matrix products and reductions keep a separate ordered sum per result.
 fn advance(counter: shader.Local, current: V, step: u64, limit: V, mut p: P) {
     let next = add(current, u(step, mut p), mut p)
     shader.set(counter, next, mut p)
@@ -7,14 +6,144 @@ fn advance(counter: shader.Local, current: V, step: u64, limit: V, mut p: P) {
     shader.end(mut p)
 }
 
-fn tile_load(tile: shader.Tile, lane: V, active: V, src: V, s: tensor.Shape, c: List[V], mut p: P) {
-    shader.begin_if(active, mut p)
-    shader.shared_store_at(tile, lane, real(read_word(src, s, c, mut p), mut p), mut p)
-    shader.otherwise(mut p)
-    shader.shared_store_at(tile, lane, zero(mut p), mut p)
-    shader.end(mut p)
+// A workgroup covers 32 rows by 64 columns. Its 4 by 16 lanes each keep
+// eight rows by four adjacent columns in registers. The cooperative loads
+// cover one 32 by 4 and one 4 by 64 panel. Only stores and loads need masks.
+fn panel_word(
+    tile: shader.Tile,
+    at: V,
+    src: V,
+    s: tensor.Shape,
+    c: List[V],
+    axis: u64,
+    limit: u64,
+    mut p: P,
+) {
+    if limit != 0 {
+        shader.begin_if(lt(c[axis], u(limit, mut p), mut p), mut p)
+    }
+    shader.shared_store_at(tile, at, real(read_word(src, s, c, mut p), mut p), mut p)
+    if limit != 0 {
+        shader.otherwise(mut p)
+        shader.shared_store_at(tile, at, zero(mut p), mut p)
+        shader.end(mut p)
+    }
 }
 
+fn panel_product(
+    a: tensor.Shape,
+    b: tensor.Shape,
+    out: tensor.Shape,
+    left: V,
+    right: V,
+    k: u64,
+    mut p: P,
+) -> (u64, u64) {
+    let r = list.len(out.dims)
+    let m = out.dims[r - 2]
+    let n = out.dims[r - 1]
+    let mut tiles = clone(out.dims)
+    tiles[r - 2] = (m + 31) / 32
+    tiles[r - 1] = (n + 63) / 64
+    let mut c = coordinates(tiles, group(mut p), mut p)
+    let row = mul(c[r - 2], u(32, mut p), mut p)
+    let col = mul(c[r - 1], u(64, mut p), mut p)
+    let lane = shader.input(LocalIndex, shader.U, mut p)
+    let i = divv(lane, u(16, mut p), mut p)
+    let j = mul(rem(lane, u(16, mut p), mut p), u(4, mut p), mut p)
+    let row_limit = if m % 32 == 0 {
+        0u64
+    } else {
+        m
+    }
+    let col_limit = if n % 64 == 0 {
+        0u64
+    } else {
+        n
+    }
+    let ta = shader.shared_array(shader.F, 128, mut p)
+    let tb = shader.shared_array(shader.F, 256, mut p)
+    let mut sums: List[shader.Local] = []
+    for _ in 0u64 .. 32 {
+        list.push(mut sums, shader.local(zero(mut p), mut p))
+    }
+    let end = u(k, mut p)
+    let start = shader.local(u(0, mut p), mut p)
+    shader.begin_loop(mut p)
+    let t = shader.get(start, mut p)
+    for h in 0u64 .. 2 {
+        let at = add(lane, u(h * 64, mut p), mut p)
+        c[r - 2] = add(row, divv(at, u(4, mut p), mut p), mut p)
+        c[r - 1] = add(t, rem(at, u(4, mut p), mut p), mut p)
+        panel_word(ta, at, left, a, c, r - 2, row_limit, mut p)
+    }
+    for h in 0u64 .. 4 {
+        let at = add(lane, u(h * 64, mut p), mut p)
+        c[r - 2] = add(t, u(h, mut p), mut p)
+        c[r - 1] = add(col, lane, mut p)
+        panel_word(tb, at, right, b, c, r - 1, col_limit, mut p)
+    }
+    shader.group_barrier(mut p)
+    let mut av: List[V] = []
+    let mut bv: List[V] = []
+    for h in 0u64 .. 4 {
+        for y in 0u64 .. 8 {
+            let at = add(mul(i, u(4, mut p), mut p), u(16 * y + h, mut p), mut p)
+            list.push(mut av, shader.shared_load_at(ta, at, mut p))
+        }
+        for x in 0u64 .. 4 {
+            let at = add(j, u(h * 64 + x, mut p), mut p)
+            list.push(mut bv, shader.shared_load_at(tb, at, mut p))
+        }
+    }
+    for h in 0u64 .. 4 {
+        for y in 0u64 .. 8 {
+            for x in 0u64 .. 4 {
+                let acc = sums[y * 4 + x]
+                let term = mul(av[h * 8 + y], bv[h * 4 + x], mut p)
+                shader.set(acc, add(shader.get(acc, mut p), term, mut p), mut p)
+            }
+        }
+    }
+    shader.group_barrier(mut p)
+    advance(start, t, 4, end, mut p)
+    let dest = shader.push(1, mut p)
+    for y in 0u64 .. 8 {
+        c[r - 2] = add(row, add(i, u(y * 4, mut p), mut p), mut p)
+        for x in 0u64 .. 4 {
+            c[r - 1] = add(col, add(j, u(x, mut p), mut p), mut p)
+            if row_limit != 0 || col_limit != 0 {
+                shader.begin_if(
+                    both(lt(c[r - 2], u(m, mut p), mut p), lt(c[r - 1], u(n, mut p), mut p), mut p),
+                    mut p,
+                )
+            }
+            shader.store(
+                dest,
+                address(out, c, mut p),
+                bits(shader.get(sums[y * 4 + x], mut p), mut p),
+                mut p,
+            )
+            if row_limit != 0 || col_limit != 0 {
+                shader.end(mut p)
+            }
+        }
+    }
+    // Charge global words transferred. Each input word supports at most
+    // 64 products and the panel path caps the contraction at 4096 terms.
+    (out.count / m / n * tiles[r - 2] * tiles[r - 1], 96 * k + 2048)
+}
+
+fn product_lanes(k: u64, out: tensor.Shape) -> u64 {
+    if k >= 512 && out.count < 1024 {
+        8
+    } else {
+        64
+    }
+}
+
+// Narrow and long products need no shared storage or workgroup barriers.
+// Flatten independent outputs, including leading broadcast dimensions.
 fn product(
     g: tensor.Graph,
     x: tensor.Value,
@@ -27,113 +156,79 @@ fn product(
     let a = tensor.nodes(g)[x.id].shape
     let b = tensor.nodes(g)[y.id].shape
     let r = list.len(out.dims)
-    let m = out.dims[r - 2]
-    let n = out.dims[r - 1]
-    let k = std.order.min(a.dims[list.len(a.dims) - 1], begin + MAX_LOOP)
-    let mut tiles = clone(out.dims)
-    tiles[r - 2] = (m + 7) / 8
-    tiles[r - 1] = (n + 15) / 16
-    let mut c = coordinates(tiles, group(mut p), mut p)
-    let lane = shader.input(LocalIndex, shader.U, mut p)
-    let eight = u(8, mut p)
-    let sixteen = u(16, mut p)
-    let i = divv(lane, eight, mut p)
-    let j = rem(lane, eight, mut p)
-    let row = add(mul(c[r - 2], eight, mut p), i, mut p)
-    let col = add(mul(c[r - 1], sixteen, mut p), j, mut p)
-    let other_col = add(col, eight, mut p)
-    let valid_row = lt(row, u(m, mut p), mut p)
-    let valid_col = lt(col, u(n, mut p), mut p)
-    let valid_other_col = lt(other_col, u(n, mut p), mut p)
-    let acc = shader.local(zero(mut p), mut p)
-    let other_acc = shader.local(zero(mut p), mut p)
-    if begin != 0 {
-        c[r - 2] = row
-        c[r - 1] = col
-        shader.begin_if(both(valid_row, valid_col, mut p), mut p)
-        let old = read_word(shader.push(1, mut p), out, c, mut p)
-        shader.set(acc, real(old, mut p), mut p)
-        shader.end(mut p)
-        c[r - 1] = other_col
-        shader.begin_if(both(valid_row, valid_other_col, mut p), mut p)
-        let old = read_word(shader.push(1, mut p), out, c, mut p)
-        shader.set(other_acc, real(old, mut p), mut p)
-        shader.end(mut p)
+    let k = a.dims[list.len(a.dims) - 1]
+    if k != 0 && k <= 4096 && k % 4 == 0 && out.dims[r - 2] >= 32 && out.dims[r - 1] >= 64 {
+        let left = source(g, x, mut reads, mut p)
+        let right = source(g, y, mut reads, mut p)
+        return panel_product(a, b, out, left, right, k, mut p)
     }
+    let lanes = product_lanes(k, out)
+    let dest = shader.push(1, mut p)
+    let id = add(grid(mut p), mul(shader.push(0, mut p), u(lanes, mut p), mut p), mut p)
+    let limit = std.order.min(k, begin + MAX_LOOP)
+    shader.begin_if(lt(id, u(out.count, mut p), mut p), mut p)
+    let initial = if begin == 0 {
+        zero(mut p)
+    } else {
+        real(shader.load(dest, id, mut p), mut p)
+    }
+    let acc = shader.local(initial, mut p)
     if k != 0 {
         let left = source(g, x, mut reads, mut p)
         let right = source(g, y, mut reads, mut p)
-        let ta = shader.shared_array(shader.F, 64, mut p)
-        let tb = shader.shared_array(shader.F, 128, mut p)
-        let end = u(k, mut p)
+        let mut c = coordinates(out.dims, id, mut p)
+        let col = c[r - 1]
+        let end = u(limit, mut p)
         let start = shader.local(u(begin, mut p), mut p)
+        let width = if (limit - begin) % 8 == 0 {
+            8u64
+        } else {
+            1u64
+        }
         shader.begin_loop(mut p)
         let t = shader.get(start, mut p)
-        let v = add(t, j, mut p)
-        let w = add(t, i, mut p)
-        let tile = add(mul(i, sixteen, mut p), j, mut p)
-        let other_tile = add(tile, eight, mut p)
-        c[r - 2] = row
-        c[r - 1] = v
-        tile_load(ta, lane, both(valid_row, lt(v, end, mut p), mut p), left, a, c, mut p)
-        c[r - 2] = w
-        c[r - 1] = col
-        tile_load(tb, tile, both(valid_col, lt(w, end, mut p), mut p), right, b, c, mut p)
-        c[r - 1] = other_col
-        tile_load(
-            tb,
-            other_tile,
-            both(valid_other_col, lt(w, end, mut p), mut p),
-            right,
-            b,
-            c,
-            mut p,
-        )
-        c[r - 1] = v
-        shader.group_barrier(mut p)
-        for h in 0u64 .. 8 {
-            if k % 8 != 0 {
-                shader.begin_if(lt(add(t, u(h, mut p), mut p), end, mut p), mut p)
-            }
-            let ai = add(mul(i, eight, mut p), u(h, mut p), mut p)
-            let bi = add(u(h * 16, mut p), j, mut p)
-            let other_bi = add(bi, eight, mut p)
-            let av = shader.shared_load_at(ta, ai, mut p)
-            let bv = shader.shared_load_at(tb, bi, mut p)
-            let other_bv = shader.shared_load_at(tb, other_bi, mut p)
-            shader.set(acc, add(shader.get(acc, mut p), mul(av, bv, mut p), mut p), mut p)
-            shader.set(
-                other_acc,
-                add(shader.get(other_acc, mut p), mul(av, other_bv, mut p), mut p),
-                mut p,
-            )
-            if k % 8 != 0 {
-                shader.end(mut p)
-            }
+        let row = c[r - 2]
+        let mut terms: List[V] = []
+        for h in 0u64 .. width {
+            let ix = add(t, u(h, mut p), mut p)
+            c[r - 2] = row
+            c[r - 1] = ix
+            let av = real(read_word(left, a, c, mut p), mut p)
+            c[r - 2] = ix
+            c[r - 1] = col
+            let bv = real(read_word(right, b, c, mut p), mut p)
+            list.push(mut terms, mul(av, bv, mut p))
         }
-        shader.group_barrier(mut p)
-        advance(start, t, 8, end, mut p)
+        for term in terms {
+            shader.set(acc, add(shader.get(acc, mut p), term, mut p), mut p)
+        }
+        advance(start, t, width, end, mut p)
     }
-    c[r - 2] = row
-    c[r - 1] = col
-    shader.begin_if(both(valid_row, valid_col, mut p), mut p)
-    shader.store(
-        shader.push(1, mut p),
-        address(out, c, mut p),
-        bits(shader.get(acc, mut p), mut p),
-        mut p,
-    )
+    shader.store(dest, id, bits(shader.get(acc, mut p), mut p), mut p)
     shader.end(mut p)
-    c[r - 1] = other_col
-    shader.begin_if(both(valid_row, valid_other_col, mut p), mut p)
-    shader.store(
-        shader.push(1, mut p),
-        address(out, c, mut p),
-        bits(shader.get(other_acc, mut p), mut p),
-        mut p,
-    )
-    shader.end(mut p)
-    (out.count / m / n * tiles[r - 2] * tiles[r - 1], 128 * (k - begin + 8))
+    ((out.count + lanes - 1) / lanes, lanes * (limit - begin + 8))
+}
+
+// Logical row-major iteration is a single arithmetic progression when
+// successive reduced dimensions have exactly the corresponding strides.
+fn row_stride(s: tensor.Shape, inner: List[u64]) -> Option[u64] {
+    let mut i = list.len(inner)
+    let mut step: Option[u64] = None
+    let mut count = 1u64
+    while i != 0 {
+        i -= 1
+        if inner[i] > 1 {
+            if let Some(delta) = step {
+                if s.strides[i] != count * delta {
+                    return None
+                }
+            } else {
+                step = Some(s.strides[i])
+            }
+            count *= inner[i]
+        }
+    }
+    step
 }
 
 fn reduction(
@@ -176,7 +271,15 @@ fn reduction(
         let src = source(g, x, mut reads, mut p)
         let end = u(n, mut p)
         let start = shader.local(u(begin, mut p), mut p)
-        let width = if (n - begin) % 4 == 0 {
+        let stride: Option[u64] = if kind == tensor.Max {
+            None
+        } else {
+            row_stride(s, inner)
+        }
+        let base = address(s, c, mut p)
+        let width = if stride != None && n - begin >= 512 && (n - begin) % 64 == 0 {
+            64u64
+        } else if (n - begin) % 4 == 0 {
             4u64
         } else {
             1u64
@@ -185,11 +288,16 @@ fn reduction(
         let t = shader.get(start, mut p)
         for h in 0u64 .. width {
             let at = add(t, u(h, mut p), mut p)
-            let v = coordinates(inner, at, mut p)
-            for a in axes {
-                c[a] = v[a]
+            let word = if let Some(delta) = stride {
+                let index = add(base, mul(at, u(delta, mut p), mut p), mut p)
+                shader.load(src, index, mut p)
+            } else {
+                let v = coordinates(inner, at, mut p)
+                for a in axes {
+                    c[a] = v[a]
+                }
+                read_word(src, s, c, mut p)
             }
-            let word = read_word(src, s, c, mut p)
             if kind == tensor.Max {
                 let first = eq(at, u(0, mut p), mut p)
                 let old = shader.get(best, mut p)

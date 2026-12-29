@@ -43,6 +43,58 @@ fn checked_plan(
     allocate(f, g, outputs, config, s)
 }
 
+// Both inputs are transposed. The right operand broadcasts over batches.
+// Compare every word, including the partially populated boundary panels.
+fn product_words(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    out: Stdout,
+    cfg: Config,
+    m: u64,
+    n: u64,
+    k: u64,
+) -> Result[(), String] waits {
+    let mut g = tensor.new()
+    let mut rng = std.rand.new(77, 13)
+    let a = tensor.uniform(mut rng, [2, k, m], -1.0f32, 1.0f32)?
+    let b = tensor.uniform(mut rng, [n, k], -1.0f32, 1.0f32)?
+    let x = tensor.constant(mut g, [2, k, m], clone(a))?
+    let y = tensor.constant(mut g, [n, k], clone(b))?
+    let left = tensor.transpose(mut g, x, 1, 2)?
+    let right = tensor.transpose(mut g, y, 0, 1)?
+    let z = tensor.matmul(mut g, left, right)?
+    let mut cpu = tensor.plan(g, [z])?
+    tensor.run(mut cpu)?
+    let expected = tensor.output(cpu, 0)?
+    let mut strict = checked_plan(f, out, g, [z], cfg)?
+    run(mut strict, clock)?
+    let actual = output(mut strict, clock, 0)?
+    let mut fast = plan_fast_products(f, g, [z], cfg)?
+    run(mut fast, clock)?
+    let approximate = output(mut fast, clock, 0)?
+    let rounds: f64 = float.from_int(2 * k)
+    let gamma = rounds / (16777216.0 - rounds)
+    for index in 0u64 .. 2 * m * n {
+        if float.to_bits32(actual[index]) != float.to_bits32(expected[index]) {
+            return Error(
+                "strict product [\(m),\(k),\(n)] word \(index): \(actual[index]) vs \(expected[index])",
+            )
+        }
+        let batch = index / m / n
+        let row = (index / n) % m
+        let col = index % n
+        let mut total = 0.0f64
+        let mut magnitude = 0.0f64
+        for h in 0u64 .. k {
+            let term = float.widen(a[(batch * k + h) * m + row]) * float.widen(b[col * k + h])
+            total += term
+            magnitude += float.abs(term)
+        }
+        assert(float.abs(float.widen(approximate[index]) - total) <= gamma * magnitude)
+    }
+    Ok(())
+}
+
 @test
 pub fn tiles_tail_and_carry(
     f: Foreign[gfx.Gfx],
@@ -51,6 +103,10 @@ pub fn tiles_tail_and_carry(
     out: Stdout,
 ) -> Result[(), String] waits {
     let cfg = mode(f, device, out)?
+    product_words(f, clock, out, cfg, 35, 67, 20)?
+    product_words(f, clock, out, cfg, 32, 64, 32)?
+    product_words(f, clock, out, cfg, 3, 5, 7)?
+    product_words(f, clock, out, cfg, 2, 3, 512)?
     let mut g = tensor.new()
     let x = tensor.input(mut g, "x", [1, 65])?
     let inc = tensor.scalar(mut g, 1.0f32)

@@ -193,6 +193,14 @@ fn kernel(
 }
 
 fn schedule(g: tensor.Graph, outputs: List[tensor.Value]) -> Result[Schedule, String] {
+    build_schedule(g, outputs, false)
+}
+
+fn build_schedule(
+    g: tensor.Graph,
+    outputs: List[tensor.Value],
+    fast_products: bool,
+) -> Result[Schedule, String] {
     let nodes = tensor.nodes(g)
     let n = list.len(nodes)
     if list.is_empty(outputs) {
@@ -265,8 +273,18 @@ fn schedule(g: tensor.Graph, outputs: List[tensor.Value]) -> Result[Schedule, St
         if let tensor.IndexAdd(_, _, ids) = node.op {
             spans[n + i] = list.len(ids)
         }
+        let (lanes, contract) = if let tensor.Matmul(x, _) = node.op {
+            let dims = tensor.nodes(g)[x.id].shape.dims
+            (product_lanes(dims[list.len(dims) - 1], node.shape), fast_products)
+        } else {
+            (64u64, false)
+        }
         for pass in 0u64 .. passes(g, node.op)? {
-            let mut p = shader.program("tensor_\(i)_\(pass)", shader.Compute(x: 64, y: 1, z: 1), 32)
+            let mut p = shader.program(
+                "tensor_\(i)_\(pass)",
+                shader.Compute(x: int.narrow(lanes), y: 1, z: 1),
+                32,
+            )
             let mut reads: List[u64] = []
             fused[i] = element(node.op)
             let (
@@ -291,7 +309,12 @@ fn schedule(g: tensor.Graph, outputs: List[tensor.Value]) -> Result[Schedule, St
                 list.fill_slice(mut pending, 0, 2 * n, false)
             }
             pending[i] = true
-            let module = match shader.compile(shader.strict(p)) {
+            let program = if contract {
+                shader.fast(p)
+            } else {
+                shader.strict(p)
+            }
+            let module = match shader.compile(program) {
                 Ok(take compiled) => take compiled,
                 Error(e) => return Error("tensor_gpu: \(kind) shader rejected at \(e.instruction)")
             }

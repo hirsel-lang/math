@@ -255,6 +255,18 @@ pub fn plan(
     allocate(f, g, outputs, config, s)
 }
 
+/// Permit multiply-add contraction only in matrix products. All other
+/// operations, including reductions, retain the ordinary plan's arithmetic.
+pub fn plan_fast_products(
+    f: Foreign[gfx.Gfx],
+    g: tensor.Graph,
+    outputs: List[tensor.Value],
+    config: Config,
+) -> Result[Plan, String] waits {
+    let s = build_schedule(g, outputs, true)?
+    allocate(f, g, outputs, config, s)
+}
+
 fn port(p: Plan, name: String) -> Result[u64, String] {
     for i in 0u64 .. list.len(p.inputs) {
         if p.inputs[i].name == name {
