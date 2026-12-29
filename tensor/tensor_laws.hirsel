@@ -296,12 +296,46 @@ pub fn strict_order_survives_panel_boundaries() -> Result[(), String] {
     let b = transpose(mut g, rows, 0, 1)?
     let dot = matmul(mut g, a, b)?
     let sum = reduce(mut g, Sum, a, [1], false)?
-    let mut p = plan(g, [sum, dot])?
+
+    // Two full panels and eight runs. The unit between the two large terms must round away.
+    let mut dense = list.filled(8 * 259, 0.0f32)
+    let mut spaced = list.filled(8 * 518, -1.0f32)
+    let mut weights = list.filled(259 * 32, 1.0f32)
+    let mut sums: List[f32] = []
+    let mut products: List[f32] = []
+    for i in 0u64 .. 8 {
+        let start = i * 259
+        dense[start + 255] = 16777216.0f32
+        dense[start + 256] = 1.0f32
+        dense[start + 257] = -16777216.0f32
+        dense[start + 258] = float.from_int(i + 1)
+        list.push(mut sums, float.from_int(i + 1))
+        for j in 0u64 .. 32 {
+            list.push(mut products, float.from_int((i + 1) * (j + 1)))
+        }
+    }
+    for i in 0u64 .. list.len(dense) {
+        spaced[2 * i] = dense[i]
+    }
+    for j in 0u64 .. 32 {
+        weights[258 * 32 + j] = float.from_int(j + 1)
+    }
+    let left = constant(mut g, [8, 259], take dense)?
+    let right = constant(mut g, [259, 32], take weights)?
+    let wide = matmul(mut g, left, right)?
+    let alternating = constant(mut g, [8, 518], take spaced)?
+    let evens = slice(mut g, alternating, 1, 0, 518, 2)?
+    let full_sum = reduce(mut g, Sum, left, [1], false)?
+    let even_sum = reduce(mut g, Sum, evens, [1], false)?
+    let mut p = plan(g, [sum, dot, wide, full_sum, even_sum])?
     run(mut p)?
     exact(p, 0, [1.0f32, epsilon])?
     let mut expected = list.filled(17, 1.0f32)
     list.fill(mut expected, 17, 0.0f32)
-    exact(p, 1, expected)
+    exact(p, 1, expected)?
+    exact(p, 2, products)?
+    exact(p, 3, sums)?
+    exact(p, 4, sums)
 }
 
 /// Splits every step whose parts have an effort of at least `least`, with 0 every step that can be.

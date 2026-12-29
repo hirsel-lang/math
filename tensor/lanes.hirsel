@@ -265,7 +265,7 @@ fn serial(v: f32, x: List[f32], s: Region, rows: u64, n: u64) -> f32 {
     acc
 }
 
-// Eight sums at once, each over its own run of n elements `step` apart, runs `row` apart.
+// Accumulate columns of eight runs in order. With step two only even columns contribute.
 fn eight_runs(
     start: Simd[f32, 8],
     x: List[f32],
@@ -276,52 +276,49 @@ fn eight_runs(
 ) -> Simd[f32, 8] {
     let len = (n - 1) * step + 1
     let x0 = list.slice(x, at, at + len)
-    let x1 = list.slice(x, at + row, at + row + len)
-    let x2 = list.slice(x, at + 2 * row, at + 2 * row + len)
-    let x3 = list.slice(x, at + 3 * row, at + 3 * row + len)
-    let x4 = list.slice(x, at + 4 * row, at + 4 * row + len)
-    let x5 = list.slice(x, at + 5 * row, at + 5 * row + len)
-    let x6 = list.slice(x, at + 6 * row, at + 6 * row + len)
-    let x7 = list.slice(x, at + 7 * row, at + 7 * row + len)
+    let p1 = at + row
+    let x1 = list.slice(x, p1, p1 + len)
+    let p2 = p1 + row
+    let x2 = list.slice(x, p2, p2 + len)
+    let p3 = p2 + row
+    let x3 = list.slice(x, p3, p3 + len)
+    let p4 = p3 + row
+    let x4 = list.slice(x, p4, p4 + len)
+    let p5 = p4 + row
+    let x5 = list.slice(x, p5, p5 + len)
+    let p6 = p5 + row
+    let x6 = list.slice(x, p6, p6 + len)
+    let p7 = p6 + row
+    let x7 = list.slice(x, p7, p7 + len)
     let mut acc = start
-    // Of runs with step two the even columns count.
-    let wide = if step == 1 || step == 2 {
-        len / 8
-    } else {
-        0
-    }
-    for q in 0u64 .. wide {
-        let j = q * 8
-        let r0: Simd[f32, 8] = list.lanes(x0, j)
-        let r1: Simd[f32, 8] = list.lanes(x1, j)
-        let r2: Simd[f32, 8] = list.lanes(x2, j)
-        let r3: Simd[f32, 8] = list.lanes(x3, j)
-        let r4: Simd[f32, 8] = list.lanes(x4, j)
-        let r5: Simd[f32, 8] = list.lanes(x5, j)
-        let r6: Simd[f32, 8] = list.lanes(x6, j)
-        let r7: Simd[f32, 8] = list.lanes(x7, j)
-        let a0 = simd.shuffle(r0, r1, [0, 8, 1, 9, 4, 12, 5, 13])
-        let a1 = simd.shuffle(r0, r1, [2, 10, 3, 11, 6, 14, 7, 15])
-        let a2 = simd.shuffle(r2, r3, [0, 8, 1, 9, 4, 12, 5, 13])
-        let a3 = simd.shuffle(r2, r3, [2, 10, 3, 11, 6, 14, 7, 15])
-        let a4 = simd.shuffle(r4, r5, [0, 8, 1, 9, 4, 12, 5, 13])
-        let a5 = simd.shuffle(r4, r5, [2, 10, 3, 11, 6, 14, 7, 15])
-        let a6 = simd.shuffle(r6, r7, [0, 8, 1, 9, 4, 12, 5, 13])
-        let a7 = simd.shuffle(r6, r7, [2, 10, 3, 11, 6, 14, 7, 15])
-        let b0 = simd.shuffle(a0, a2, [0, 1, 8, 9, 4, 5, 12, 13])
-        let b1 = simd.shuffle(a0, a2, [2, 3, 10, 11, 6, 7, 14, 15])
-        let b2 = simd.shuffle(a1, a3, [0, 1, 8, 9, 4, 5, 12, 13])
-        let b3 = simd.shuffle(a1, a3, [2, 3, 10, 11, 6, 7, 14, 15])
-        let b4 = simd.shuffle(a4, a6, [0, 1, 8, 9, 4, 5, 12, 13])
-        let b5 = simd.shuffle(a4, a6, [2, 3, 10, 11, 6, 7, 14, 15])
-        let b6 = simd.shuffle(a5, a7, [0, 1, 8, 9, 4, 5, 12, 13])
-        let b7 = simd.shuffle(a5, a7, [2, 3, 10, 11, 6, 7, 14, 15])
-        let c0 = simd.add(acc, simd.shuffle(b0, b4, [0, 1, 2, 3, 8, 9, 10, 11]))
-        if step == 2 {
-            let c2 = simd.add(c0, simd.shuffle(b2, b6, [0, 1, 2, 3, 8, 9, 10, 11]))
-            let c4 = simd.add(c2, simd.shuffle(b0, b4, [4, 5, 6, 7, 12, 13, 14, 15]))
-            acc = simd.add(c4, simd.shuffle(b2, b6, [4, 5, 6, 7, 12, 13, 14, 15]))
-        } else {
+    let mut p = 0u64
+    if step == 1 {
+        while p + 8 <= len {
+            let r0: Simd[f32, 8] = list.lanes(x0, p)
+            let r1: Simd[f32, 8] = list.lanes(x1, p)
+            let r2: Simd[f32, 8] = list.lanes(x2, p)
+            let r3: Simd[f32, 8] = list.lanes(x3, p)
+            let r4: Simd[f32, 8] = list.lanes(x4, p)
+            let r5: Simd[f32, 8] = list.lanes(x5, p)
+            let r6: Simd[f32, 8] = list.lanes(x6, p)
+            let r7: Simd[f32, 8] = list.lanes(x7, p)
+            let a0 = simd.shuffle(r0, r1, [0, 8, 1, 9, 4, 12, 5, 13])
+            let a1 = simd.shuffle(r0, r1, [2, 10, 3, 11, 6, 14, 7, 15])
+            let a2 = simd.shuffle(r2, r3, [0, 8, 1, 9, 4, 12, 5, 13])
+            let a3 = simd.shuffle(r2, r3, [2, 10, 3, 11, 6, 14, 7, 15])
+            let a4 = simd.shuffle(r4, r5, [0, 8, 1, 9, 4, 12, 5, 13])
+            let a5 = simd.shuffle(r4, r5, [2, 10, 3, 11, 6, 14, 7, 15])
+            let a6 = simd.shuffle(r6, r7, [0, 8, 1, 9, 4, 12, 5, 13])
+            let a7 = simd.shuffle(r6, r7, [2, 10, 3, 11, 6, 14, 7, 15])
+            let b0 = simd.shuffle(a0, a2, [0, 1, 8, 9, 4, 5, 12, 13])
+            let b1 = simd.shuffle(a0, a2, [2, 3, 10, 11, 6, 7, 14, 15])
+            let b2 = simd.shuffle(a1, a3, [0, 1, 8, 9, 4, 5, 12, 13])
+            let b3 = simd.shuffle(a1, a3, [2, 3, 10, 11, 6, 7, 14, 15])
+            let b4 = simd.shuffle(a4, a6, [0, 1, 8, 9, 4, 5, 12, 13])
+            let b5 = simd.shuffle(a4, a6, [2, 3, 10, 11, 6, 7, 14, 15])
+            let b6 = simd.shuffle(a5, a7, [0, 1, 8, 9, 4, 5, 12, 13])
+            let b7 = simd.shuffle(a5, a7, [2, 3, 10, 11, 6, 7, 14, 15])
+            let c0 = simd.add(acc, simd.shuffle(b0, b4, [0, 1, 2, 3, 8, 9, 10, 11]))
             let c1 = simd.add(c0, simd.shuffle(b1, b5, [0, 1, 2, 3, 8, 9, 10, 11]))
             let c2 = simd.add(c1, simd.shuffle(b2, b6, [0, 1, 2, 3, 8, 9, 10, 11]))
             let c3 = simd.add(c2, simd.shuffle(b3, b7, [0, 1, 2, 3, 8, 9, 10, 11]))
@@ -329,17 +326,39 @@ fn eight_runs(
             let c5 = simd.add(c4, simd.shuffle(b1, b5, [4, 5, 6, 7, 12, 13, 14, 15]))
             let c6 = simd.add(c5, simd.shuffle(b2, b6, [4, 5, 6, 7, 12, 13, 14, 15]))
             acc = simd.add(c6, simd.shuffle(b3, b7, [4, 5, 6, 7, 12, 13, 14, 15]))
+            p += 8
+        }
+    } else if step == 2 {
+        while p + 8 <= len {
+            let r0: Simd[f32, 8] = list.lanes(x0, p)
+            let r1: Simd[f32, 8] = list.lanes(x1, p)
+            let r2: Simd[f32, 8] = list.lanes(x2, p)
+            let r3: Simd[f32, 8] = list.lanes(x3, p)
+            let r4: Simd[f32, 8] = list.lanes(x4, p)
+            let r5: Simd[f32, 8] = list.lanes(x5, p)
+            let r6: Simd[f32, 8] = list.lanes(x6, p)
+            let r7: Simd[f32, 8] = list.lanes(x7, p)
+            let a0 = simd.shuffle(r0, r1, [0, 2, 8, 10, 4, 6, 12, 14])
+            let a1 = simd.shuffle(r2, r3, [0, 2, 8, 10, 4, 6, 12, 14])
+            let a2 = simd.shuffle(r4, r5, [0, 2, 8, 10, 4, 6, 12, 14])
+            let a3 = simd.shuffle(r6, r7, [0, 2, 8, 10, 4, 6, 12, 14])
+            let b0 = simd.shuffle(a0, a1, [0, 2, 8, 10, 4, 6, 12, 14])
+            let b2 = simd.shuffle(a0, a1, [1, 3, 9, 11, 5, 7, 13, 15])
+            let b4 = simd.shuffle(a2, a3, [0, 2, 8, 10, 4, 6, 12, 14])
+            let b6 = simd.shuffle(a2, a3, [1, 3, 9, 11, 5, 7, 13, 15])
+            let c0 = simd.add(acc, simd.shuffle(b0, b4, [0, 1, 2, 3, 8, 9, 10, 11]))
+            let c2 = simd.add(c0, simd.shuffle(b2, b6, [0, 1, 2, 3, 8, 9, 10, 11]))
+            let c4 = simd.add(c2, simd.shuffle(b0, b4, [4, 5, 6, 7, 12, 13, 14, 15]))
+            acc = simd.add(c4, simd.shuffle(b2, b6, [4, 5, 6, 7, 12, 13, 14, 15]))
+            p += 8
         }
     }
-    let mut p = wide * 8
-    for _ in (
-        if step == 2 {
-            wide * 4
-        } else {
-            wide * 8
-        }
-    )
-        .. n {
+    let used = if step == 2 {
+        p / 2
+    } else {
+        p
+    }
+    for _ in used .. n {
         let v: Inline[f32, 8] = [x0[p], x1[p], x2[p], x3[p], x4[p], x5[p], x6[p], x7[p]]
         acc = simd.add(acc, simd.from(v))
         p += step

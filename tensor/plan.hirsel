@@ -212,15 +212,19 @@ fn factor(g: Graph, u: Usage, x: Value, dims: List[u64]) -> Factor {
     )
 }
 
-fn laid(f: Factor) -> bool {
-    let n = list.len(f.cols)
-    if n != 8 && n != 16 {
-        return false
-    }
-    for j in 0u64 .. n {
-        if f.cols[j] != j {
+fn consecutive(cols: List[u64]) -> bool {
+    for i in 0u64 .. list.len(cols) {
+        if cols[i] != i {
             return false
         }
+    }
+    true
+}
+
+fn laid(f: Factor) -> bool {
+    let n = list.len(f.cols)
+    if (n != 8 && n != 16) || !consecutive(f.cols) {
+        return false
     }
     for i in 0u64 .. list.len(f.rows) {
         if f.rows[i] != i * n {

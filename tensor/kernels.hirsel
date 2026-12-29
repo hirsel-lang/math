@@ -433,6 +433,60 @@ fn take_slices(mut out: List[f32], x: List[f32], q: Slices, mut s: Scratch) {
     }
 }
 
+// Four rows taken straight from a tensor view. Only the right factor needs packing.
+fn row_tile(
+    mut out: List[f32],
+    at: u64,
+    n: u64,
+    x: List[f32],
+    rows: List[u64],
+    start: u64,
+    k: u64,
+    panel: List[f32],
+) {
+    let p0 = start + rows[0]
+    let a0 = list.slice(x, p0, p0 + k)
+    let p1 = start + rows[1]
+    let a1 = list.slice(x, p1, p1 + k)
+    let p2 = start + rows[2]
+    let a2 = list.slice(x, p2, p2 + k)
+    let p3 = start + rows[3]
+    let a3 = list.slice(x, p3, p3 + k)
+    let mut c00: Simd[f32, 8] = simd.splat(0.0f32)
+    let mut c01: Simd[f32, 8] = simd.splat(0.0f32)
+    let mut c10: Simd[f32, 8] = simd.splat(0.0f32)
+    let mut c11: Simd[f32, 8] = simd.splat(0.0f32)
+    let mut c20: Simd[f32, 8] = simd.splat(0.0f32)
+    let mut c21: Simd[f32, 8] = simd.splat(0.0f32)
+    let mut c30: Simd[f32, 8] = simd.splat(0.0f32)
+    let mut c31: Simd[f32, 8] = simd.splat(0.0f32)
+    for p in 0u64 .. k {
+        let b = list.slice(panel, p * 16, p * 16 + 16)
+        let b0: Simd[f32, 8] = list.lanes(b, 0)
+        let b1: Simd[f32, 8] = list.lanes(b, 8)
+        let s0: Simd[f32, 8] = simd.splat(a0[p])
+        c00 = simd.add(c00, simd.mul(s0, b0))
+        c01 = simd.add(c01, simd.mul(s0, b1))
+        let s1: Simd[f32, 8] = simd.splat(a1[p])
+        c10 = simd.add(c10, simd.mul(s1, b0))
+        c11 = simd.add(c11, simd.mul(s1, b1))
+        let s2: Simd[f32, 8] = simd.splat(a2[p])
+        c20 = simd.add(c20, simd.mul(s2, b0))
+        c21 = simd.add(c21, simd.mul(s2, b1))
+        let s3: Simd[f32, 8] = simd.splat(a3[p])
+        c30 = simd.add(c30, simd.mul(s3, b0))
+        c31 = simd.add(c31, simd.mul(s3, b1))
+    }
+    list.set_lanes(mut out, at, c00)
+    list.set_lanes(mut out, at + 8, c01)
+    list.set_lanes(mut out, at + n, c10)
+    list.set_lanes(mut out, at + n + 8, c11)
+    list.set_lanes(mut out, at + 2 * n, c20)
+    list.set_lanes(mut out, at + 2 * n + 8, c21)
+    list.set_lanes(mut out, at + 3 * n, c30)
+    list.set_lanes(mut out, at + 3 * n + 8, c31)
+}
+
 fn multiply(
     mut out: List[f32],
     mut panels: List[f32],
@@ -443,10 +497,31 @@ fn multiply(
 ) {
     let m = list.len(q.a.rows)
     let n = list.len(q.b.cols)
+    let k = list.len(q.a.cols)
+    let direct = m % 4 == 0 && n % 16 == 0 && consecutive(q.a.cols)
     let mut held = NONE
     for i in 0u64 .. list.len(q.a.at) {
         let (to, a, b) = (i * m * n, q.a.at[i], q.b.at[i])
-        if q.packed {
+        if !q.packed && held != b {
+            math.dense_f32.pack_gathered(mut panels, 0, y, b, q.b.rows, q.b.cols)
+            held = b
+        }
+        let right: View[List[f32]] = if q.packed {
+            list.slice(y, b, list.len(y))
+        } else {
+            panels
+        }
+        if direct {
+            for block in 0u64 .. m / 4 {
+                let r = block * 4
+                let four = list.slice(q.a.rows, r, r + 4)
+                for j in 0u64 .. n / 16 {
+                    let from = j * 16 * k
+                    let panel = list.slice(right, from, from + 16 * k)
+                    row_tile(mut out, to + r * n + j * 16, n, x, four, a, k, panel)
+                }
+            }
+        } else {
             math.dense_f32.accumulate_gathered(
                 mut out,
                 to,
@@ -455,30 +530,12 @@ fn multiply(
                 a,
                 q.a.rows,
                 q.a.cols,
-                y,
-                b,
+                right,
+                0,
                 n,
                 mut room,
             )
-            continue
         }
-        if held != b {
-            math.dense_f32.pack_gathered(mut panels, 0, y, b, q.b.rows, q.b.cols)
-            held = b
-        }
-        math.dense_f32.accumulate_gathered(
-            mut out,
-            to,
-            n,
-            x,
-            a,
-            q.a.rows,
-            q.a.cols,
-            panels,
-            0,
-            n,
-            mut room,
-        )
     }
 }
 
