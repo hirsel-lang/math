@@ -19,7 +19,7 @@ let z = math.vec3.cross(x, y)
 | `quat`, `aabb2`, `aabb3` | Hamilton quaternions, interpolation, and axis-aligned bounds |
 | `rtree` | Mutable spatial index for closed rectangles and nearest-neighbor queries |
 | `matrix` | Dense row-major matrices, blocked multiplication, LU, Cholesky, and Householder QR |
-| `fft` | Reusable complex and real FFT plans for power-of-two and arbitrary lengths |
+| `fft` | Reusable complex and real FFT plans for every length, fastest where the only prime factors are 2, 3 and 5 |
 | `stats` | Mergeable moments, correlation, least-squares fits, selection, and quantiles |
 | `dist` | Uniform, normal, exponential, Bernoulli, binomial, Poisson, and categorical distributions |
 | `dense_f32` | Single-precision row-major products, transposed products, column sums, and row softmax over offsets |

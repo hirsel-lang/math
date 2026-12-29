@@ -7,18 +7,27 @@ type Split: shareable + send {
     im: List[f64],
 }
 
-// m is n for a power of two, 0 for any other product of twos, threes and fives, and the
-// convolution size for the rest. Only the second kind has `half_twiddles`, for n / 2 points; its
-// chirp is the roots 0 ..= n / 4 of n, which `unpack` reads.
-pub opaque type Plan: send {
+// A complex transform of n points. Its stages have m points: n itself where that has no prime
+// factor over five, and otherwise the size of the convolution, which needs the chirp and its
+// transform.
+type Line: send {
     n: u64,
     m: u64,
-    twiddles: Split,
-    half_twiddles: Split,
+    roots: Split,
     chirp: Split,
     kernel: Split,
-    half_kernel: Split,
+}
+
+// `half` is for n / 2 points where n is even, and `turns` has the roots 0 ..= n / 4 of n, by which
+// real transforms take the two halves apart. All transforms share `work`, and a convolution
+// stands in `wave`.
+pub opaque type Plan: send {
+    n: u64,
+    whole: Line,
+    half: Line,
+    turns: Split,
     work: Split,
+    wave: Split,
     signal: Split,
 }
 
@@ -30,23 +39,54 @@ fn make_split(n: u64) -> Split {
     Split(re: take re, im: take im)
 }
 
-fn power_of_two(n: u64) -> bool {
-    n != 0 && (n & (n - 1)) == 0
+// The points of the stages, and the values a line holds.
+fn line_size(n: u64) -> Option[(u64, u64)] {
+    if n == 0 || smooth(n) {
+        return Some((n, table_size(n)))
+    }
+    let m = convolution_size(n)?
+    Some((m, table_size(m) + m / 2 + 1 + n))
 }
 
-fn convolution_size(n: u64) -> Option[u64] {
-    let Some(double) = int.checked_mul(n, 2) else {
+// The points of `whole` and `half` and the split lists of a plan, in values.
+type Room {
+    turns: u64,
+    work: u64,
+    wave: u64,
+    signal: u64,
+    all: u64,
+}
+
+fn room(n: u64) -> Option[Room] {
+    // No list of a longer plan could be made, and no sum below wraps.
+    if n > 1125899906842624 {
         return None
     }
-    let needed = double - 1
-    let mut m: u64 = 1
-    while m < needed {
-        let Some(next) = int.checked_mul(m, 2) else {
-            return None
-        }
-        m = next
+    let (m, whole) = line_size(n)?
+    let (_, half) = line_size(
+        if n % 2 == 0 {
+            n / 2
+        } else {
+            0
+        },
+    )?
+    let wave = if m == n {
+        0
+    } else {
+        m
     }
-    Some(m)
+    let (turns, signal) = if n % 2 == 0 {
+        (n / 4 + 1, n / 2)
+    } else {
+        (0, n)
+    }
+    Some(Room(
+        turns: turns,
+        work: m,
+        wave: wave,
+        signal: signal,
+        all: whole + half + turns + m + wave + signal,
+    ))
 }
 
 /// Exact logical allocation for plan(n). Empty has no allocation.
@@ -54,112 +94,54 @@ pub fn plan_bytes(n: u64) -> Option[u64] {
     if n == 0 {
         return Some(0)
     }
-    if power_of_two(n) {
-        return int.checked_add(int.checked_mul(n, 16)?, (n / 2 + n % 2) * 16)
+    let sizes = room(n)?
+    Some(16 * sizes.all)
+}
+
+fn make_line(n: u64, mut work: Split, mut wave: Split) -> Line {
+    if n == 0 || smooth(n) {
+        return Line(n: n, m: n, roots: smooth_table(n), chirp: make_split(0), kernel: make_split(0))
     }
-    if smooth(n) {
-        let most = int.checked_mul(n, 52)?
-        return Some(
-            if n % 2 == 0 {
-                most - n % 4 * 4 - 16
-            } else {
-                most - 4 * n - 16
-            },
-        )
-    }
-    let m = convolution_size(n)?
-    let convolution = int.checked_add(int.checked_mul(m, 40)?, 16)?
-    if n % 2 == 0 {
-        let base = int.checked_add(int.checked_mul(n, 24)?, convolution)?
-        return int.checked_add(base, int.checked_mul(m / 4 + 1, 16)?)
-    }
-    int.checked_add(int.checked_mul(n, 32)?, convolution)
+    let m = option.unwrap(convolution_size(n))
+    let roots = smooth_table(m)
+    let chirp = make_chirp(n)
+    let kernel = make_kernel(roots, chirp, n, m, mut work, mut wave)
+    Line(n: n, m: m, roots: take roots, chirp: take chirp, kernel: take kernel)
 }
 
 pub fn plan(n: u64) -> Result[Plan, Error] {
     if n == 0 {
         return Error(Empty)
     }
-    if let None = plan_bytes(n) {
+    let Some(sizes) = room(n) else {
         return Error(TooLarge)
     }
-    let signal_size = if n % 2 == 0 {
-        n / 2
-    } else {
-        n
+    let mut turns = make_split(sizes.turns)
+    for k in 0u64 .. sizes.turns {
+        let (r, i) = unit_root(n, k)
+        turns.re[k] = r
+        turns.im[k] = i
     }
-    if power_of_two(n) {
-        return Ok(Plan(
-            n: n,
-            m: n,
-            twiddles: twiddle_table(n),
-            half_twiddles: make_split(0),
-            chirp: make_split(0),
-            kernel: make_split(0),
-            half_kernel: make_split(0),
-            work: make_split(0),
-            signal: make_split(signal_size),
-        ))
-    }
-    if smooth(n) {
-        let mut turns = make_split(
-            if n % 2 == 0 {
-                n / 4 + 1
-            } else {
-                0
-            },
-        )
-        for k in 0u64 .. list.len(turns.re) {
-            let (r, i) = unit_root(n, k)
-            turns.re[k] = r
-            turns.im[k] = i
-        }
-        return Ok(Plan(
-            n: n,
-            m: 0,
-            twiddles: smooth_table(n),
-            half_twiddles: if n % 2 == 0 {
-                smooth_table(n / 2)
-            } else {
-                make_split(0)
-            },
-            chirp: take turns,
-            kernel: make_split(0),
-            half_kernel: make_split(0),
-            work: make_split(n),
-            signal: make_split(signal_size),
-        ))
-    }
-    let m = option.unwrap(convolution_size(n))
-    let roots = twiddle_table(m)
-    let mut chirp = make_split(n)
-    chirp.re[0] = 1.0
-    let mut square: u64 = 0
-    let denominator: f64 = float.from_int(n)
-    for j in 1u64 .. n {
-        square = (square + 2 * j - 1) % (2 * n)
-        let numerator: f64 = float.from_int(square)
-        let (s, c) = std.float.sin_cos(math.PI * (numerator / denominator))
-        chirp.re[j] = c
-        chirp.im[j] = -s
-    }
-    let mut work = make_split(m)
-    let kernel = make_kernel(roots, chirp, n, m, false, mut work)
-    let half_kernel = if n % 2 == 0 {
-        make_kernel(roots, chirp, n / 2, m / 2, true, mut work)
-    } else {
-        make_split(0)
-    }
+    let mut work = make_split(sizes.work)
+    let mut wave = make_split(sizes.wave)
+    let whole = make_line(n, mut work, mut wave)
+    let half = make_line(
+        if n % 2 == 0 {
+            n / 2
+        } else {
+            0
+        },
+        mut work,
+        mut wave,
+    )
     Ok(Plan(
         n: n,
-        m: m,
-        twiddles: take roots,
-        half_twiddles: make_split(0),
-        chirp: take chirp,
-        kernel: take kernel,
-        half_kernel: take half_kernel,
+        whole: take whole,
+        half: take half,
+        turns: take turns,
         work: take work,
-        signal: make_split(signal_size),
+        wave: take wave,
+        signal: make_split(sizes.signal),
     ))
 }
 
@@ -175,13 +157,13 @@ fn check_lengths(n: u64, real: List[f64], imag: List[f64]) {
 
 pub fn forward(mut p: Plan, mut re: List[f64], mut im: List[f64]) {
     check_lengths(p.n, re, im)
-    transform(p.twiddles, p.chirp, p.kernel, mut p.work, p.n, p.m, mut re, mut im)
+    transform(p.whole, mut p.work, mut p.wave, mut re, mut im)
 }
 
 pub fn inverse(mut p: Plan, mut re: List[f64], mut im: List[f64]) {
     check_lengths(p.n, re, im)
     // Swapping the parts before and after a forward transform inverts it.
-    transform(p.twiddles, p.chirp, p.kernel, mut p.work, p.n, p.m, mut im, mut re)
+    transform(p.whole, mut p.work, mut p.wave, mut im, mut re)
     let size: f64 = float.from_int(p.n)
     scale(mut re, 1.0 / size)
     scale(mut im, 1.0 / size)
@@ -202,23 +184,25 @@ fn scale(mut xs: List[f64], factor: f64) noalloc {
     }
 }
 
+// The transform of the first values of `re` and `im`, in place.
 fn transform(
-    roots: Split,
-    chirp: Split,
-    kernel: Split,
+    line: Line,
     mut work: Split,
-    n: u64,
-    m: u64,
+    mut wave: Split,
     mut re: List[f64],
     mut im: List[f64],
 ) noalloc {
-    if n == m {
-        radix_forward(roots, n, mut re, mut im)
-    } else if m == 0 {
-        smooth_forward(roots, mut work, n, mut re, mut im)
-    } else {
-        bluestein_forward(roots, chirp, kernel, mut work, n, m, false, mut re, mut im)
+    if line.n != line.m {
+        convolve(line, mut work, mut wave, mut re, mut im)
+        return
     }
+    let n = line.n
+    let odd = odd_stages(n)
+    if odd {
+        list.copy_from_slice(mut work.re, 0, list.slice(re, 0, n))
+        list.copy_from_slice(mut work.im, 0, list.slice(im, 0, n))
+    }
+    run_stages(line.roots, n, odd, mut re, mut im, mut work)
 }
 
 /// Outputs the n/2 + 1 non-negative frequency bins of the real signal.
@@ -242,28 +226,18 @@ pub fn rfft(mut p: Plan, x: List[f64], mut re: List[f64], mut im: List[f64]) {
             re[k] = x[2 * k]
             im[k] = x[2 * k + 1]
         }
-        half_transform(
-            p.twiddles,
-            p.half_twiddles,
-            p.chirp,
-            p.half_kernel,
-            mut p.work,
-            n,
-            p.m,
-            mut re,
-            mut im,
-        )
+        transform(p.half, mut p.work, mut p.wave, mut re, mut im)
         let (r, i) = (re[0], im[0])
         re[0] = r + i
         re[half] = r - i
         im[0] = 0.0
         im[half] = 0.0
-        unpack(p.twiddles, p.chirp, half, p.m, mut re, mut im)
+        unpack(p.turns, half, mut re, mut im)
         return
     }
     list.copy_from_slice(mut p.signal.re, 0, x)
     list.fill_slice(mut p.signal.im, 0, n, 0.0)
-    transform(p.twiddles, p.chirp, p.kernel, mut p.work, n, p.m, mut p.signal.re, mut p.signal.im)
+    transform(p.whole, mut p.work, mut p.wave, mut p.signal.re, mut p.signal.im)
     list.copy_from_slice(mut re, 0, list.slice(p.signal.re, 0, half + 1))
     list.copy_from_slice(mut im, 0, list.slice(p.signal.im, 0, half + 1))
     im[0] = 0.0
@@ -285,18 +259,8 @@ pub fn irfft(mut p: Plan, re: List[f64], im: List[f64], mut x: List[f64]) {
         }
         p.signal.re[0] = (re[0] + re[half]) * 0.5
         p.signal.im[0] = (re[half] - re[0]) * 0.5
-        unpack(p.twiddles, p.chirp, half, p.m, mut p.signal.re, mut p.signal.im)
-        half_transform(
-            p.twiddles,
-            p.half_twiddles,
-            p.chirp,
-            p.half_kernel,
-            mut p.work,
-            n,
-            p.m,
-            mut p.signal.re,
-            mut p.signal.im,
-        )
+        unpack(p.turns, half, mut p.signal.re, mut p.signal.im)
+        transform(p.half, mut p.work, mut p.wave, mut p.signal.re, mut p.signal.im)
         let factor = 2.0 / size
         let factors: Simd[f64, 2] = simd.from([factor, -factor])
         let mut k = 0u64
@@ -321,81 +285,26 @@ pub fn irfft(mut p: Plan, re: List[f64], im: List[f64], mut x: List[f64]) {
         p.signal.re[n - k] = re[k]
         p.signal.im[n - k] = im[k]
     }
-    transform(p.twiddles, p.chirp, p.kernel, mut p.work, n, p.m, mut p.signal.re, mut p.signal.im)
+    transform(p.whole, mut p.work, mut p.wave, mut p.signal.re, mut p.signal.im)
     list.copy_from_slice(mut x, 0, p.signal.re)
     scale(mut x, 1.0 / size)
 }
 
-fn half_transform(
-    roots: Split,
-    half_roots: Split,
-    chirp: Split,
-    half_kernel: Split,
-    mut work: Split,
-    n: u64,
-    m: u64,
-    mut re: List[f64],
-    mut im: List[f64],
-) noalloc {
-    if n == m {
-        radix_forward(roots, n / 2, mut re, mut im)
-    } else if m == 0 {
-        smooth_forward(half_roots, mut work, n / 2, mut re, mut im)
-    } else {
-        bluestein_forward(roots, chirp, half_kernel, mut work, n / 2, m / 2, true, mut re, mut im)
-    }
-}
-
 // From the transform of a real signal's even samples and i times its odd ones to bins
 // 1 .. half - 1 of the signal's own. Bins k and half - k come out of the same two.
-fn unpack(
-    roots: Split,
-    chirp: Split,
-    half: u64,
-    m: u64,
-    mut re: List[f64],
-    mut im: List[f64],
-) noalloc {
-    if half < 2 {
-        return
-    }
-    let table = m == 2 * half
-    let (one_r, one_i): (f64, f64) = if table || m == 0 {
-        (1.0, 0.0)
-    } else {
-        (chirp.re[1], chirp.im[1])
-    }
-    let first_r: Simd[f64, 2] = simd.splat(one_r)
-    let first_i: Simd[f64, 2] = simd.splat(one_i)
-    let halves: Simd[f64, 2] = simd.splat(0.5)
+fn unpack(turns: Split, half: u64, mut re: List[f64], mut im: List[f64]) noalloc {
+    let halves: Lanes = simd.splat(0.5)
     let mut k = 1u64
-    while 2 * k + 2 <= half {
-        let mirror = half - 1 - k
-        let mut wr: Simd[f64, 2] = simd.splat(0.0)
-        let mut wi: Simd[f64, 2] = simd.splat(0.0)
-        if table {
-            wr = list.lanes(roots.re, half + k)
-            wi = list.lanes(roots.im, half + k)
-        } else if m == 0 {
-            wr = list.lanes(chirp.re, k)
-            wi = list.lanes(chirp.im, k)
-        } else {
-            // Root k is chirp k + 1 over chirp k and chirp 1.
-            let ur: Simd[f64, 2] = list.lanes(chirp.re, k + 1)
-            let ui: Simd[f64, 2] = list.lanes(chirp.im, k + 1)
-            let vr: Simd[f64, 2] = list.lanes(chirp.re, k)
-            let vi: Simd[f64, 2] = list.lanes(chirp.im, k)
-            let tr = simd.add(simd.mul(ur, vr), simd.mul(ui, vi))
-            let ti = simd.sub(simd.mul(ui, vr), simd.mul(ur, vi))
-            wr = simd.add(simd.mul(tr, first_r), simd.mul(ti, first_i))
-            wi = simd.sub(simd.mul(ti, first_r), simd.mul(tr, first_i))
-        }
-        let ar: Simd[f64, 2] = list.lanes(re, k)
-        let ai: Simd[f64, 2] = list.lanes(im, k)
-        let cr: Simd[f64, 2] = list.lanes(re, mirror)
-        let ci: Simd[f64, 2] = list.lanes(im, mirror)
-        let br = simd.shuffle(cr, cr, [1, 0])
-        let bi = simd.shuffle(ci, ci, [1, 0])
+    while 2 * k + 6 < half {
+        let mirror = half - 3 - k
+        let wr: Lanes = list.lanes(turns.re, k)
+        let wi: Lanes = list.lanes(turns.im, k)
+        let ar: Lanes = list.lanes(re, k)
+        let ai: Lanes = list.lanes(im, k)
+        let cr: Lanes = list.lanes(re, mirror)
+        let ci: Lanes = list.lanes(im, mirror)
+        let br = simd.shuffle(cr, cr, [3, 2, 1, 0])
+        let bi = simd.shuffle(ci, ci, [3, 2, 1, 0])
         let er = simd.mul(simd.add(ar, br), halves)
         let ei = simd.mul(simd.sub(ai, bi), halves)
         let dr = simd.mul(simd.add(ai, bi), halves)
@@ -404,28 +313,21 @@ fn unpack(
         let oi = simd.add(simd.mul(dr, wi), simd.mul(di, wr))
         let mr = simd.sub(er, or_)
         let mi = simd.sub(oi, ei)
-        list.set_lanes(mut re, mirror, simd.shuffle(mr, mr, [1, 0]))
-        list.set_lanes(mut im, mirror, simd.shuffle(mi, mi, [1, 0]))
+        list.set_lanes(mut re, mirror, simd.shuffle(mr, mr, [3, 2, 1, 0]))
+        list.set_lanes(mut im, mirror, simd.shuffle(mi, mi, [3, 2, 1, 0]))
         list.set_lanes(mut re, k, simd.add(er, or_))
         list.set_lanes(mut im, k, simd.add(ei, oi))
-        k += 2
+        k += 4
     }
-    if 2 * k <= half {
+    while 2 * k <= half {
         let mirror = half - k
-        let (wr, wi) = if table {
-            (roots.re[half + k], roots.im[half + k])
-        } else if m == 0 {
-            (chirp.re[k], chirp.im[k])
-        } else {
-            let (r, i) = complex_mul(chirp.re[k + 1], chirp.im[k + 1], chirp.re[k], -chirp.im[k])
-            complex_mul(r, i, one_r, -one_i)
-        }
         let (ar, ai) = (re[k], im[k])
         let (br, bi) = (re[mirror], im[mirror])
-        let (or_, oi) = complex_mul((ai + bi) * 0.5, (br - ar) * 0.5, wr, wi)
+        let (or_, oi) = complex_mul((ai + bi) * 0.5, (br - ar) * 0.5, turns.re[k], turns.im[k])
         re[mirror] = (ar + br) * 0.5 - or_
         im[mirror] = oi - (ai - bi) * 0.5
         re[k] = (ar + br) * 0.5 + or_
         im[k] = (ai - bi) * 0.5 + oi
+        k += 1
     }
 }

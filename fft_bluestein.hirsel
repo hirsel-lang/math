@@ -1,76 +1,108 @@
-// The chirp for `n` points, or for half as many: that is its square.
-fn chirp_at(chirp: Split, k: u64, half_size: bool) -> (f64, f64) noalloc {
-    let r = chirp.re[k]
-    let i = chirp.im[k]
-    if half_size {
-        complex_mul(r, i, r, i)
-    } else {
-        (r, i)
+// Every other length: bin k is chirp k times the convolution of the chirped signal with the
+// conjugate chirp, which is a product of transforms.
+
+// The size of the stages for a convolution of n points: of the lengths without a prime factor
+// over five from 2 * n - 1 the one with the least work. The middle bin and all others are pairs of
+// four lanes in a multiple of eight.
+fn convolution_size(n: u64) -> Option[u64] {
+    let needed = int.checked_sub(int.checked_mul(n, 2)?, 1)?
+    let mut best: Option[(u64, u64)] = None
+    let mut fives = 1u64
+    while fives < needed {
+        let mut odd = fives
+        while odd < needed {
+            let mut m = 8 * odd
+            while m < needed {
+                m *= 2
+            }
+            let work = stage_work(m)
+            let better = match best {
+                Some((_, least)) => work < least,
+                None => true,
+            }
+            if better {
+                best = Some((m, work))
+            }
+            odd *= 3
+        }
+        fives *= 5
     }
+    let (m, _) = best?
+    Some(m)
 }
 
-// The transform of the conjugate chirp of n points around m. It is even, so its first m / 2 + 1
-// bins are all of it.
+// The chirp of n points: root k * k of 2 * n.
+fn make_chirp(n: u64) -> Split {
+    let mut chirp = make_split(n)
+    let mut square = 0u64
+    for k in 0u64 .. n {
+        let (r, i) = unit_root(2 * n, square)
+        chirp.re[k] = r
+        chirp.im[k] = i
+        square = (square + 2 * k + 1) % (2 * n)
+    }
+    take chirp
+}
+
+// The transform of the conjugate chirp around m, over m. It is even, so its first m / 2 + 1 bins are
+// all of it.
 fn make_kernel(
     roots: Split,
     chirp: Split,
     n: u64,
     m: u64,
-    half_size: bool,
     mut work: Split,
+    mut wave: Split,
 ) -> Split {
-    list.fill_slice(mut work.re, 0, m, 0.0)
-    list.fill_slice(mut work.im, 0, m, 0.0)
-    work.re[0] = 1.0
-    for k in 1u64 .. n {
-        let (r, i) = chirp_at(chirp, k, half_size)
-        work.re[k] = r
-        work.im[k] = -i
-        work.re[m - k] = r
-        work.im[m - k] = -i
+    let odd = odd_stages(m)
+    let size: f64 = float.from_int(m)
+    list.fill_slice(mut wave.re, 0, m, 0.0)
+    list.fill_slice(mut wave.im, 0, m, 0.0)
+    for k in 0u64 .. n {
+        let (r, i) = (chirp.re[k] / size, -chirp.im[k] / size)
+        wave.re[k] = r
+        wave.im[k] = i
+        if k != 0 {
+            wave.re[m - k] = r
+            wave.im[m - k] = i
+        }
     }
-    radix_forward(roots, m, mut work.re, mut work.im)
+    if odd {
+        list.copy_from_slice(mut work.re, 0, list.slice(wave.re, 0, m))
+        list.copy_from_slice(mut work.im, 0, list.slice(wave.im, 0, m))
+    }
+    run_stages(roots, m, odd, mut wave.re, mut wave.im, mut work)
     let count = m / 2 + 1
     let mut spectrum = make_split(count)
-    list.copy_from_slice(mut spectrum.re, 0, list.slice(work.re, 0, count))
-    list.copy_from_slice(mut spectrum.im, 0, list.slice(work.im, 0, count))
+    list.copy_from_slice(mut spectrum.re, 0, list.slice(wave.re, 0, count))
+    list.copy_from_slice(mut spectrum.im, 0, list.slice(wave.im, 0, count))
     take spectrum
 }
 
-// `from` times `factor` and the chirp.
+// `from` times the chirp.
 fn apply_chirp(
     chirp: Split,
     n: u64,
-    half_size: bool,
-    factor: f64,
     from_re: List[f64],
     from_im: List[f64],
     mut re: List[f64],
     mut im: List[f64],
 ) noalloc {
-    let factors: Simd[f64, 2] = simd.splat(factor)
     let mut k = 0u64
-    while k + 2 <= n {
-        let mut cr: Simd[f64, 2] = list.lanes(chirp.re, k)
-        let mut ci: Simd[f64, 2] = list.lanes(chirp.im, k)
-        if half_size {
-            let product = simd.mul(cr, ci)
-            cr = simd.sub(simd.mul(cr, cr), simd.mul(ci, ci))
-            ci = simd.add(product, product)
-        }
-        let fr: Simd[f64, 2] = list.lanes(from_re, k)
-        let fi: Simd[f64, 2] = list.lanes(from_im, k)
-        let ar = simd.mul(fr, factors)
-        let ai = simd.mul(fi, factors)
+    while k + 4 <= n {
+        let cr: Lanes = list.lanes(chirp.re, k)
+        let ci: Lanes = list.lanes(chirp.im, k)
+        let ar: Lanes = list.lanes(from_re, k)
+        let ai: Lanes = list.lanes(from_im, k)
         list.set_lanes(mut re, k, simd.sub(simd.mul(ar, cr), simd.mul(ai, ci)))
         list.set_lanes(mut im, k, simd.add(simd.mul(ar, ci), simd.mul(ai, cr)))
-        k += 2
+        k += 4
     }
-    if k < n {
-        let (cr, ci) = chirp_at(chirp, k, half_size)
-        let (r, i) = complex_mul(from_re[k] * factor, from_im[k] * factor, cr, ci)
+    while k < n {
+        let (r, i) = complex_mul(from_re[k], from_im[k], chirp.re[k], chirp.im[k])
         re[k] = r
         im[k] = i
+        k += 1
     }
 }
 
@@ -84,45 +116,56 @@ fn scale_bin(kernel: Split, at: u64, k: u64, mut work: Split) noalloc {
 fn apply_kernel(kernel: Split, m: u64, mut work: Split) noalloc {
     let middle = m / 2
     scale_bin(kernel, 0, 0, mut work)
-    scale_bin(kernel, 1, 1, mut work)
-    scale_bin(kernel, 1, m - 1, mut work)
+    for j in 1u64 .. 4 {
+        scale_bin(kernel, j, j, mut work)
+        scale_bin(kernel, j, m - j, mut work)
+    }
     scale_bin(kernel, middle, middle, mut work)
-    let mut k = 2u64
-    while k + 2 <= middle {
-        let kr: Simd[f64, 2] = list.lanes(kernel.re, k)
-        let ki: Simd[f64, 2] = list.lanes(kernel.im, k)
-        let ar: Simd[f64, 2] = list.lanes(work.re, k)
-        let ai: Simd[f64, 2] = list.lanes(work.im, k)
+    let mut k = 4u64
+    while k + 4 <= middle {
+        let kr: Lanes = list.lanes(kernel.re, k)
+        let ki: Lanes = list.lanes(kernel.im, k)
+        let ar: Lanes = list.lanes(work.re, k)
+        let ai: Lanes = list.lanes(work.im, k)
         list.set_lanes(mut work.re, k, simd.sub(simd.mul(ar, kr), simd.mul(ai, ki)))
         list.set_lanes(mut work.im, k, simd.add(simd.mul(ar, ki), simd.mul(ai, kr)))
-        let mirror = m - 1 - k
-        let lr = simd.shuffle(kr, kr, [1, 0])
-        let li = simd.shuffle(ki, ki, [1, 0])
-        let br: Simd[f64, 2] = list.lanes(work.re, mirror)
-        let bi: Simd[f64, 2] = list.lanes(work.im, mirror)
+        let mirror = m - 3 - k
+        let lr = simd.shuffle(kr, kr, [3, 2, 1, 0])
+        let li = simd.shuffle(ki, ki, [3, 2, 1, 0])
+        let br: Lanes = list.lanes(work.re, mirror)
+        let bi: Lanes = list.lanes(work.im, mirror)
         list.set_lanes(mut work.re, mirror, simd.sub(simd.mul(br, lr), simd.mul(bi, li)))
         list.set_lanes(mut work.im, mirror, simd.add(simd.mul(br, li), simd.mul(bi, lr)))
-        k += 2
+        k += 4
     }
 }
 
-fn bluestein_forward(
-    roots: Split,
-    chirp: Split,
-    kernel: Split,
+fn convolve(
+    line: Line,
     mut work: Split,
-    n: u64,
-    m: u64,
-    half_size: bool,
+    mut wave: Split,
     mut re: List[f64],
     mut im: List[f64],
 ) noalloc {
-    apply_chirp(chirp, n, half_size, 1.0, re, im, mut work.re, mut work.im)
-    list.fill_slice(mut work.re, n, m - n, 0.0)
-    list.fill_slice(mut work.im, n, m - n, 0.0)
-    radix_forward(roots, m, mut work.re, mut work.im)
-    apply_kernel(kernel, m, mut work)
-    radix_forward(roots, m, mut work.im, mut work.re)
-    let size: f64 = float.from_int(m)
-    apply_chirp(chirp, n, half_size, 1.0 / size, work.re, work.im, mut re, mut im)
+    let (n, m) = (line.n, line.m)
+    // Both transforms end in the other lists where the stages are odd in number.
+    let odd = odd_stages(m)
+    if odd {
+        apply_chirp(line.chirp, n, re, im, mut work.re, mut work.im)
+        list.fill_slice(mut work.re, n, m - n, 0.0)
+        list.fill_slice(mut work.im, n, m - n, 0.0)
+    } else {
+        apply_chirp(line.chirp, n, re, im, mut wave.re, mut wave.im)
+        list.fill_slice(mut wave.re, n, m - n, 0.0)
+        list.fill_slice(mut wave.im, n, m - n, 0.0)
+    }
+    run_stages(line.roots, m, odd, mut wave.re, mut wave.im, mut work)
+    apply_kernel(line.kernel, m, mut wave)
+    // Swapping the parts inverts the transform.
+    run_stages(line.roots, m, false, mut wave.im, mut wave.re, mut work)
+    if odd {
+        apply_chirp(line.chirp, n, work.im, work.re, mut re, mut im)
+    } else {
+        apply_chirp(line.chirp, n, wave.re, wave.im, mut re, mut im)
+    }
 }
