@@ -122,18 +122,22 @@ pub fn digit_optimizer(
                 cpu_ns = host.mono_ns(clock) - begin
             }
             profile(mut p, step >= 10 && step < 20)
+            let before_submissions = submissions(p)
             let begin = host.mono_ns(clock)
             feed(mut p, "images", x)?
             feed(mut p, "targets", y)?
             run(mut p, clock)?
             let loss = output(mut p, clock, 0)?[0]
+            let run_submissions = submissions(p) - before_submissions
             let wall = host.mono_ns(clock) - begin
             if !float.is_finite(loss) {
                 return Error("nonfinite digit loss")
             }
             if step < 10 {
                 compare_step(mut p, clock, out, m, cpu, loss, step)?
-                report(out, "wall step=\(step) cpu_ns=\(cpu_ns) device_ns=\(wall)")
+                report(
+                    out, "wall step=\(step) cpu_ns=\(cpu_ns) device_ns=\(wall) submissions=\(run_submissions)",
+                )
             }
             if step >= 10 && step < 20 {
                 let elapsed = option.unwrap(compute_ns(p))

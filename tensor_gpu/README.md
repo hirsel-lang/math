@@ -42,6 +42,12 @@ overrides that step. `lower` exposes the live dispatches and dependencies.
 Enable `profile` to collect per-dispatch timestamp `samples` and the sum of
 compute submission intervals (`compute_ns`) on supporting devices.
 
+Each run keeps staging copies with the first dispatch submission when the
+bounded batch permits it. Normal execution has no artificial 32-dispatch cut,
+while profiled execution retains the cut for its 64 timestamp slots. The first
+requested output is copied into the readback buffer in the final submission,
+so the usual loss read does not submit a second command stream.
+
 The plan checks complete strided spans, immutable index tables (checked by
 the graph), 32-bit coordinates and device limits. A workgroup uses 64 lanes,
 at most two arrays of 64 words and at most 65536 sequential terms. Empty

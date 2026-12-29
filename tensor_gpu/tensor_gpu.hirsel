@@ -85,8 +85,10 @@ pub opaque resource type Plan {
     samples: List[Sample],
     updates: Option[tensor.Updates],
     completed: u64,
+    submissions: u64,
     ran: bool,
     ready: bool,
+    cached: bool,
     lost: bool
 }
 
@@ -230,8 +232,10 @@ fn allocate(
         samples: [],
         updates: None,
         completed: 0,
+        submissions: 0,
         ran: false,
         ready: false,
+        cached: false,
         lost: false,
     ) {
         Ok(take plan) => Ok(take plan),
@@ -311,6 +315,10 @@ pub fn compute_ns(p: Plan) -> Option[f64] {
     Some(p.compute_ns)
 }
 
+pub fn submissions(p: Plan) -> u64 {
+    p.submissions
+}
+
 fn barrier(mut enc: gfx.cmd.Encoder) {
     gfx.cmd.barrier(mut enc, gfx.cmd.BARRIER_ALL, 0, 0, 0, 0)
 }
@@ -320,6 +328,7 @@ fn submit(mut p: Plan, clock: Clock, take enc: gfx.cmd.Encoder) -> Result[u64, S
     p.lost = true
     let ticket = gfx.compute_submit(mut p.ctx, gfx.cmd.finish(take enc)) ?=> map_gfx
     p.frame += 1
+    p.submissions += 1
     let waited = gfx.compute_wait(
         mut p.ctx,
         ticket,
@@ -339,13 +348,41 @@ fn submit(mut p: Plan, clock: Clock, take enc: gfx.cmd.Encoder) -> Result[u64, S
 fn dispatch(mut p: Plan, clock: Clock) -> Result[(), String] waits {
     let mut i = 0u64
     let mut base = 0u64
+    let mut enc = gfx.cmd.new_encoder(1024)
+    let mut queued = 0u64
+    for upload in 0u64 .. list.len(p.uploads) {
+        let mut at = 0u64
+        while at < p.uploads[upload] {
+            let size = std.order.min(4194304u64 - queued, p.uploads[upload] - at)
+            gfx.cmd.copy_buffer(
+                mut enc,
+                gfx.buffer_id(p.staging),
+                p.slots[upload],
+                p.offsets[upload] + at,
+                at,
+                size,
+            )
+            at += size
+            queued += size
+            if queued == 4194304 || gfx.cmd.byte_len(enc) >= 8192 {
+                let _ = submit(mut p, clock, take enc)?
+                enc = gfx.cmd.new_encoder(1024)
+                queued = 0
+            }
+        }
+        p.uploads[upload] = 0
+    }
     while i < list.len(p.commands) {
-        let mut enc = gfx.cmd.new_encoder(8192)
         barrier(mut enc)
         let mut used = 0u64
         let mut count = 0u64
         let first = i
-        while i < list.len(p.commands) && count < 32 && used < p.budget {
+        let max_commands = if p.profile {
+            32u64
+        } else {
+            list.len(p.commands)
+        }
+        while i < list.len(p.commands) && count < max_commands && used < p.budget {
             let cmd = p.commands[i]
             let remaining = (p.budget - used) / cmd.work
             if remaining == 0 && count > 0 {
@@ -384,7 +421,22 @@ fn dispatch(mut p: Plan, clock: Clock) -> Result[(), String] waits {
             base = 0
             i += 1
         }
+        if i == list.len(p.commands) {
+            barrier(mut enc)
+            let first_output = p.outputs[0]
+            if first_output.shape.count != 0 {
+                gfx.cmd.copy_buffer(
+                    mut enc,
+                    p.slots[first_output.id],
+                    gfx.buffer_id(p.download),
+                    0,
+                    0,
+                    4 * first_output.shape.count,
+                )
+            }
+        }
         let elapsed = submit(mut p, clock, take enc)?
+        enc = gfx.cmd.new_encoder(8192)
         // Target a few tens of milliseconds. Limit growth even on undersized
         // batches. A single group has its own independent static loop bound.
         if elapsed > 25000000 {
@@ -408,6 +460,21 @@ fn dispatch(mut p: Plan, clock: Clock) -> Result[(), String] waits {
             }
         }
     }
+    if list.is_empty(p.commands) && p.outputs[0].shape.count != 0 {
+        barrier(mut enc)
+        let first_output = p.outputs[0]
+        if first_output.shape.count != 0 {
+            gfx.cmd.copy_buffer(
+                mut enc,
+                p.slots[first_output.id],
+                gfx.buffer_id(p.download),
+                0,
+                0,
+                4 * first_output.shape.count,
+            )
+        }
+        let _ = submit(mut p, clock, take enc)?
+    }
     Ok(())
 }
 
@@ -415,7 +482,8 @@ pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
     if p.lost {
         return Error("tensor_gpu: plan lost")
     }
-    if let Some(u) = p.updates {
+    let pending = clone(p.updates)
+    if let Some(u) = pending {
         let (first, second) = tensor.corrections(u, p.completed)?
         if result.is_ok(port(p, "@tensor/bc1")) {
             feed(mut p, "@tensor/bc1", [first])?
@@ -428,6 +496,7 @@ pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
         }
     }
     p.ready = false
+    p.cached = false
     p.samples = []
     p.compute_ns = 0.0
     for q in p.inputs {
@@ -437,33 +506,6 @@ pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
             }
         }
     }
-    let mut enc = gfx.cmd.new_encoder(1024)
-    let mut queued = 0u64
-    for i in 0u64 .. list.len(p.uploads) {
-        let mut at = 0u64
-        while at < p.uploads[i] {
-            let size = std.order.min(4194304u64 - queued, p.uploads[i] - at)
-            gfx.cmd.copy_buffer(
-                mut enc,
-                gfx.buffer_id(p.staging),
-                p.slots[i],
-                p.offsets[i] + at,
-                at,
-                size,
-            )
-            at += size
-            queued += size
-            if queued == 4194304 || gfx.cmd.byte_len(enc) >= 8192 {
-                let _ = submit(mut p, clock, take enc)?
-                enc = gfx.cmd.new_encoder(1024)
-                queued = 0
-            }
-        }
-        p.uploads[i] = 0
-    }
-    if gfx.cmd.byte_len(enc) != 0 {
-        let _ = submit(mut p, clock, take enc)?
-    }
     if let Error(take reason) = dispatch(mut p, clock) {
         // A prefix may have executed. Never exchange partially updated state.
         p.lost = true
@@ -472,6 +514,7 @@ pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
     p.completed += 1
     p.ran = true
     p.ready = true
+    p.cached = true
     Ok(())
 }
 
@@ -485,12 +528,19 @@ pub fn output(mut p: Plan, clock: Clock, index: u64) -> Result[List[f32], String
     let mut at = 0u64
     while at < n {
         let words = std.order.min(1048576u64, n - at)
-        let mut enc = gfx.cmd.new_encoder(128)
-        barrier(mut enc)
-        gfx.cmd.copy_buffer(mut enc, src, gfx.buffer_id(p.download), 4 * at, 0, 4 * words)
-        let _ = submit(mut p, clock, take enc)?
+        if index != 0 || !p.cached {
+            let mut enc = gfx.cmd.new_encoder(128)
+            barrier(mut enc)
+            gfx.cmd.copy_buffer(mut enc, src, gfx.buffer_id(p.download), 4 * at, 0, 4 * words)
+            let _ = submit(mut p, clock, take enc)?
+        }
         let mut raw: Bytes = list.filled(4 * words, 0)
-        gfx.download_u8(mut p.ctx, p.download, 0, mut raw) ?=> map_gfx
+        let download_at = if index == 0 && p.cached {
+            4 * at
+        } else {
+            0
+        }
+        gfx.download_u8(mut p.ctx, p.download, download_at, mut raw) ?=> map_gfx
         for j in 0u64 .. words {
             values[at + j] = float.from_bits32(list.word_le(raw, 4 * j))
         }
