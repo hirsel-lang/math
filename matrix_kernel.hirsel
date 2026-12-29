@@ -85,8 +85,9 @@ fn subtract_rows(
         let mut high: Simd[f64, 4] = list.lanes(xs, destination + j + 4)
         let mut at = source + j
         for c in scale {
-            low = simd.sub(low, simd.mul(simd.splat(c), list.lanes(xs, at)))
-            high = simd.sub(high, simd.mul(simd.splat(c), list.lanes(xs, at + 4)))
+            let factor: Simd[f64, 4] = simd.splat(-c)
+            low = simd.mul_add(factor, list.lanes(xs, at), low)
+            high = simd.mul_add(factor, list.lanes(xs, at + 4), high)
             at += stride
         }
         list.set_lanes(mut xs, destination + j, low)
@@ -98,7 +99,7 @@ fn subtract_rows(
         let mut at = source + j
         for c in scale {
             let row: Simd[f64, 2] = list.lanes(xs, at)
-            acc = simd.sub(acc, simd.mul(simd.splat(c), row))
+            acc = simd.mul_add(simd.splat(-c), row, acc)
             at += stride
         }
         list.set_lanes(mut xs, destination + j, acc)
@@ -108,7 +109,7 @@ fn subtract_rows(
         let mut x = xs[destination + j]
         let mut at = source + j
         for c in scale {
-            x -= c * xs[at]
+            x = float.mul_add(-c, xs[at], x)
             at += stride
         }
         xs[destination + j] = x
