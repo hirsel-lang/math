@@ -9,13 +9,16 @@ pub fn qr(take a: Matrix) -> Qr {
     if a.rows < a.cols {
         fail("QR requires rows >= cols")
     }
+    if a.cols >= BLOCKED_COLS {
+        return qr_blocked(take a)
+    }
     let mut strengths: List[f64] = list.with_capacity(a.cols)
     let mut work: List[f64] = list.with_capacity_aligned(a.cols, 64)
     list.fill(mut work, a.cols, 0.0)
     for k in 0u64 .. a.cols {
         let diagonal = k * a.cols + k
         let alpha = a.data[diagonal]
-        let magnitude = reflector_norm(a, k)
+        let magnitude = column_norm(a.data, diagonal, a.cols)
         if float.eq(magnitude, 0.0) {
             list.push(mut strengths, 0.0)
             continue
@@ -27,10 +30,7 @@ pub fn qr(take a: Matrix) -> Qr {
         }
         let tau = 1.0 - alpha / beta
         a.data[diagonal] = beta
-        for i in k + 1 .. a.rows {
-            let at = i * a.cols + k
-            a.data[at] = (a.data[at] / beta) / -tau
-        }
+        scale_tail(mut a.data, diagonal + a.cols, a.cols, alpha, beta)
         let width = a.cols - k - 1
         let mut from = 0u64
         while width - from >= 4 {
@@ -60,12 +60,34 @@ pub fn qr(take a: Matrix) -> Qr {
     Qr(packed: take a, strengths: take strengths)
 }
 
-// Scaled sum of squares avoids overflow and underflow in the reflector norm.
-fn reflector_norm(a: Matrix, k: u64) -> f64 {
+// The norm of the cells of xs `stride` apart from `at` on.
+fn column_norm(xs: List[f64], at: u64, stride: u64) -> f64 {
+    let mut even: f64 = 0.0
+    let mut odd: f64 = 0.0
+    let mut i = at
+    while i + stride < list.len(xs) {
+        even += xs[i] * xs[i]
+        odd += xs[i + stride] * xs[i + stride]
+        i += 2 * stride
+    }
+    if i < list.len(xs) {
+        even += xs[i] * xs[i]
+    }
+    let sum = even + odd
+    // In this range no square overflowed, and those that underflowed do not count.
+    if float.gt(sum, 1e-280) && float.lt(sum, 1e300) {
+        return float.sqrt(sum)
+    }
+    scaled_norm(xs, at, stride)
+}
+
+// A scaled sum of squares neither overflows nor underflows.
+fn scaled_norm(xs: List[f64], at: u64, stride: u64) -> f64 {
     let mut largest: f64 = 0.0
     let mut ssq: f64 = 1.0
-    for i in k .. a.rows {
-        let x = float.abs(a.data[i * a.cols + k])
+    let mut i = at
+    while i < list.len(xs) {
+        let x = float.abs(xs[i])
         if !std.float.is_finite(x) {
             return x
         }
@@ -77,8 +99,310 @@ fn reflector_norm(a: Matrix, k: u64) -> f64 {
             let ratio = x / largest
             ssq += ratio * ratio
         }
+        i += stride
     }
     largest * float.sqrt(ssq)
+}
+
+// Divides the cells of xs `stride` apart from `at` on by alpha - beta.
+fn scale_tail(mut xs: List[f64], at: u64, stride: u64, alpha: f64, beta: f64) {
+    let size = float.abs(beta)
+    // In this range the reciprocal of the difference is finite and not subnormal.
+    let safe = float.gt(size, 1e-290) && float.lt(size, 1e290)
+    let scale = if safe {
+        1.0 / (alpha - beta)
+    } else {
+        alpha / beta - 1.0
+    }
+    let mut i = at
+    while i < list.len(xs) {
+        xs[i] = if safe {
+            xs[i] * scale
+        } else {
+            xs[i] / beta / scale
+        }
+        i += stride
+    }
+}
+
+// From this many columns on, blocks of reflectors pay for their workspace.
+const BLOCKED_COLS: u64 = 48
+
+// Columns that a strip holds.
+const WIDTH: u64 = 8
+
+// Reflectors a block holds. Their product is I - V T V^T.
+const REFLECTORS: u64 = 32
+
+// Works on blocks of 32 columns. Eight columns at a time apply the block's earlier reflectors
+// together and then factor. The workspace is 72 cells for each row, and 1280 more. Rows of zeros
+// round it up to whole tiles of the kernel.
+fn qr_blocked(take a: Matrix) -> Qr {
+    let n = a.cols
+    let mut strengths: List[f64] = list.with_capacity(n)
+    let room = (a.rows + 3) / 4 * 4
+    // V by rows and by columns, with its zeros and ones, and eight columns of the matrix.
+    let mut v: List[f64] = list.with_capacity_aligned(REFLECTORS * room, 64)
+    list.fill(mut v, REFLECTORS * room, 0.0)
+    let mut columns: List[f64] = list.with_capacity_aligned(REFLECTORS * room, 64)
+    list.fill(mut columns, REFLECTORS * room, 0.0)
+    let mut strip: List[f64] = list.with_capacity_aligned(WIDTH * room, 64)
+    list.fill(mut strip, WIDTH * room, 0.0)
+    // V^T times a strip, and the transpose of -T.
+    let mut w: List[f64] = list.with_capacity_aligned(WIDTH * REFLECTORS, 64)
+    list.fill(mut w, WIDTH * REFLECTORS, 0.0)
+    let mut t: List[f64] = list.with_capacity_aligned(REFLECTORS * REFLECTORS, 64)
+    list.fill(mut t, REFLECTORS * REFLECTORS, 0.0)
+    let mut base = 0u64
+    while base < n {
+        let end = std.order.min(n, base + REFLECTORS)
+        let rows = room - base
+        list.truncate(mut strip, WIDTH * rows)
+        let mut j = base
+        while j < n {
+            let cols = std.order.min(n - j, WIDTH)
+            let done = std.order.min(j, end) - base
+            load_strip(mut strip, a.data, base * n + j, n, cols, a.rows - base)
+            if done > 0 {
+                project(mut w, columns, strip, rows, done)
+                reflect(mut strip, v, t, mut w, rows, done)
+            }
+            if j < end {
+                factor_strip(mut strip, done, cols, mut strengths)
+            }
+            store_strip(mut a.data, base * n + j, n, cols, strip, a.rows - base)
+            if j < end && j + cols < n {
+                // Put the eight new columns of V in place, and extend T by them.
+                for i in 0u64 .. done + WIDTH {
+                    for p in std.order.max(i, done) - done .. WIDTH {
+                        strip[WIDTH * i + p] = if i == done + p {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                }
+                store_strip(mut v, done, REFLECTORS, WIDTH, strip, rows)
+                store_turned(mut columns, done * rows, rows, strip)
+                project(mut w, columns, strip, rows, done + WIDTH)
+                for p in 0u64 .. WIDTH {
+                    let k = done + p
+                    let tau = strengths[base + k]
+                    list.fill_slice(mut t, REFLECTORS * k, REFLECTORS, 0.0)
+                    for q in 0u64 .. k {
+                        let f: Simd[f64, 4] = simd.splat(-tau * w[WIDTH * q + p])
+                        let mut i = 0u64
+                        while i <= q {
+                            let row: Simd[f64, 4] = list.lanes(t, REFLECTORS * q + i)
+                            let sum: Simd[f64, 4] = list.lanes(t, REFLECTORS * k + i)
+                            list.set_lanes(
+                                mut t,
+                                REFLECTORS * k + i,
+                                simd.add(sum, simd.mul(f, row)),
+                            )
+                            i += 4
+                        }
+                    }
+                    t[REFLECTORS * k + k] = -tau
+                }
+            }
+            j += cols
+        }
+        base = end
+    }
+    Qr(packed: take a, strengths: take strengths)
+}
+
+// Copies cells of rows and columns of xs from `at` on. The rest of the strip is zeros.
+fn load_strip(mut strip: List[f64], xs: List[f64], at: u64, stride: u64, cols: u64, rows: u64) {
+    let mut from = at
+    for i in 0u64 .. rows {
+        let to = WIDTH * i
+        if cols == WIDTH {
+            let low: Simd[f64, 4] = list.lanes(xs, from)
+            let high: Simd[f64, 4] = list.lanes(xs, from + 4)
+            list.set_lanes(mut strip, to, low)
+            list.set_lanes(mut strip, to + 4, high)
+        } else {
+            for p in 0u64 .. WIDTH {
+                strip[to + p] = if p < cols {
+                    xs[from + p]
+                } else {
+                    0.0
+                }
+            }
+        }
+        from += stride
+    }
+    list.fill_slice(mut strip, WIDTH * rows, list.len(strip) - WIDTH * rows, 0.0)
+}
+
+fn store_strip(mut xs: List[f64], at: u64, stride: u64, cols: u64, strip: List[f64], rows: u64) {
+    let mut to = at
+    for i in 0u64 .. rows {
+        let from = WIDTH * i
+        if cols == WIDTH {
+            let low: Simd[f64, 4] = list.lanes(strip, from)
+            let high: Simd[f64, 4] = list.lanes(strip, from + 4)
+            list.set_lanes(mut xs, to, low)
+            list.set_lanes(mut xs, to + 4, high)
+        } else {
+            for p in 0u64 .. cols {
+                xs[to + p] = strip[from + p]
+            }
+        }
+        to += stride
+    }
+}
+
+// Writes four rows of four as columns, to rows of xs that lie `stride` apart from `to` on.
+fn store_columns(
+    mut xs: List[f64],
+    to: u64,
+    stride: u64,
+    r0: Simd[f64, 4],
+    r1: Simd[f64, 4],
+    r2: Simd[f64, 4],
+    r3: Simd[f64, 4],
+) {
+    let even_top = simd.shuffle(r0, r1, [0, 4, 2, 6])
+    let odd_top = simd.shuffle(r0, r1, [1, 5, 3, 7])
+    let even_bottom = simd.shuffle(r2, r3, [0, 4, 2, 6])
+    let odd_bottom = simd.shuffle(r2, r3, [1, 5, 3, 7])
+    list.set_lanes(mut xs, to, simd.shuffle(even_top, even_bottom, [0, 1, 4, 5]))
+    list.set_lanes(mut xs, to + stride, simd.shuffle(odd_top, odd_bottom, [0, 1, 4, 5]))
+    list.set_lanes(mut xs, to + 2 * stride, simd.shuffle(even_top, even_bottom, [2, 3, 6, 7]))
+    list.set_lanes(mut xs, to + 3 * stride, simd.shuffle(odd_top, odd_bottom, [2, 3, 6, 7]))
+}
+
+// Writes the eight columns of a strip as rows of xs, `rows` cells each, from `at` on.
+fn store_turned(mut xs: List[f64], at: u64, rows: u64, strip: List[f64]) {
+    for tile in 0u64 .. rows / 4 {
+        let i = 4 * tile
+        for half in 0u64 .. 2 {
+            let from = WIDTH * i + 4 * half
+            let r0: Simd[f64, 4] = list.lanes(strip, from)
+            let r1: Simd[f64, 4] = list.lanes(strip, from + WIDTH)
+            let r2: Simd[f64, 4] = list.lanes(strip, from + 2 * WIDTH)
+            let r3: Simd[f64, 4] = list.lanes(strip, from + 3 * WIDTH)
+            store_columns(mut xs, at + 4 * half * rows + i, rows, r0, r1, r2, r3)
+        }
+    }
+}
+
+// Sets w to V^T times a strip, for the first count columns of V, a multiple of four.
+fn project(mut w: List[f64], columns: List[f64], strip: List[f64], rows: u64, count: u64) {
+    list.fill_slice(mut w, 0, 8 * count, 0.0)
+    let mut from = 0u64
+    while from < rows {
+        // A part of the strip that stays in the L1 cache while all of V^T passes over it.
+        let depth = std.order.min(rows - from, 128)
+        let mut p = 0u64
+        while p < count {
+            let tile = update_tile(
+                w,
+                8 * p,
+                8,
+                columns,
+                p * rows + from,
+                rows,
+                depth,
+                strip,
+                8 * from,
+                8,
+            )
+            store_tile(mut w, 8 * p, 8, tile)
+            p += 4
+        }
+        from += depth
+    }
+}
+
+// Subtracts V T^T w from a strip, for the first count columns of V. T is lower triangular here, so
+// that w can change in place from its last rows up.
+fn reflect(
+    mut strip: List[f64],
+    v: List[f64],
+    t: List[f64],
+    mut w: List[f64],
+    rows: u64,
+    count: u64,
+) {
+    let zeros: Inline[f64, 32] = [0.0; 32]
+    let mut p = count
+    while p > 0 {
+        p -= 4
+        let tile = update_tile(
+            inline.as_list(zeros),
+            0,
+            8,
+            t,
+            REFLECTORS * p,
+            REFLECTORS,
+            p + 4,
+            w,
+            0,
+            8,
+        )
+        store_tile(mut w, 8 * p, 8, tile)
+    }
+    let mut i = 0u64
+    while i < rows {
+        let tile = update_tile(strip, 8 * i, 8, v, REFLECTORS * i, REFLECTORS, count, w, 0, 8)
+        store_tile(mut strip, 8 * i, 8, tile)
+        i += 4
+    }
+}
+
+// Factors the first cols columns of a strip from row `first` on.
+fn factor_strip(mut strip: List[f64], first: u64, cols: u64, mut strengths: List[f64]) {
+    for q in 0u64 .. cols {
+        let top = WIDTH * (first + q)
+        let alpha = strip[top + q]
+        let magnitude = column_norm(strip, top + q, WIDTH)
+        if float.eq(magnitude, 0.0) {
+            list.push(mut strengths, 0.0)
+            continue
+        }
+        let beta = if float.ge(alpha, 0.0) {
+            -magnitude
+        } else {
+            magnitude
+        }
+        let tau = 1.0 - alpha / beta
+        list.push(mut strengths, tau)
+        // Columns up to q take no part.
+        let mut keep: Inline[f64, 8] = [0.0; 8]
+        for p in q + 1 .. WIDTH {
+            keep[p] = tau
+        }
+        let mut low: Simd[f64, 4] = list.lanes(strip, top)
+        let mut high: Simd[f64, 4] = list.lanes(strip, top + 4)
+        let mut at = top + WIDTH
+        scale_tail(mut strip, at + q, WIDTH, alpha, beta)
+        while at < list.len(strip) {
+            let x: Simd[f64, 4] = simd.splat(strip[at + q])
+            low = simd.add(low, simd.mul(x, list.lanes(strip, at)))
+            high = simd.add(high, simd.mul(x, list.lanes(strip, at + 4)))
+            at += WIDTH
+        }
+        low = simd.mul(low, simd.from([keep[0], keep[1], keep[2], keep[3]]))
+        high = simd.mul(high, simd.from([keep[4], keep[5], keep[6], keep[7]]))
+        let top_low: Simd[f64, 4] = list.lanes(strip, top)
+        let top_high: Simd[f64, 4] = list.lanes(strip, top + 4)
+        list.set_lanes(mut strip, top, simd.sub(top_low, low))
+        list.set_lanes(mut strip, top + 4, simd.sub(top_high, high))
+        strip[top + q] = beta
+        at = top + WIDTH
+        while at < list.len(strip) {
+            let x: Simd[f64, 4] = simd.splat(strip[at + q])
+            let row_low: Simd[f64, 4] = list.lanes(strip, at)
+            let row_high: Simd[f64, 4] = list.lanes(strip, at + 4)
+            list.set_lanes(mut strip, at, simd.sub(row_low, simd.mul(x, low)))
+            list.set_lanes(mut strip, at + 4, simd.sub(row_high, simd.mul(x, high)))
+            at += WIDTH
+        }
+    }
 }
 
 fn apply_reflector(f: Qr, k: u64, mut b: Matrix) {
