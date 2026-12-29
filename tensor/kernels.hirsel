@@ -524,9 +524,20 @@ fn product(
     let sa = aligned(a, r)
     let sb = aligned(b, r)
     let batch = list.slice(s.dims, 0, r - 2)
+    let mut shared_right = true
+    for axis in 0u64 .. r - 2 {
+        if sb[axis] != 0 {
+            shared_right = false
+        }
+    }
+    if shared_right {
+        math.dense_f32.pack_panels(mut panels, 0, y, b.offset, sb[r - 2], sb[r - 1], k, n)
+    }
     let mut w = start_at(batch, a.offset, b.offset)
     for i in 0u64 .. s.count / (m * n) {
-        math.dense_f32.pack_panels(mut panels, 0, y, w.j, sb[r - 2], sb[r - 1], k, n)
+        if !shared_right {
+            math.dense_f32.pack_panels(mut panels, 0, y, w.j, sb[r - 2], sb[r - 1], k, n)
+        }
         math.dense_f32.accumulate_panels(
             mut out,
             i * m * n,
