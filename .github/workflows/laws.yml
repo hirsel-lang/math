@@ -211,6 +211,27 @@ jobs:
           "$RUNNER_TEMP/metal-laws" | grep -v '^spirv ' | tee "$RUNNER_TEMP/laws"
           grep -q '^GPU adapter=.' "$RUNNER_TEMP/laws"
 
+  arm64:
+    name: Laws on Linux arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the arm64 compiler seed
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 --retry 2 --retry-all-errors -fsSL -o "$RUNNER_TEMP/seed.tar.gz" \
+            https://github.com/hirsel-lang/hirsel/releases/download/bootstrap-3da3a31e/hirsel-seed-aarch64-unknown-linux-gnu.tar.gz
+          echo "f17b8a7b5642cd2adcfe8911c922c81023ee4eefd497a245d43bd0a99cdfbe2f  $RUNNER_TEMP/seed.tar.gz" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/hirsel"
+          tar -xzf "$RUNNER_TEMP/seed.tar.gz" -C "$RUNNER_TEMP/hirsel"
+          echo "$RUNNER_TEMP/hirsel" >> "$GITHUB_PATH"
+      - name: Compare vector routines with their scalar loops
+        run: |
+          hirsel test . --locked --test-timeout 300 -j 2
+
   consumer:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
