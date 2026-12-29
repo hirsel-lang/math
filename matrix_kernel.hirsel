@@ -80,6 +80,26 @@ fn subtract_rows(
 ) {
     let scale = list.slice(inline.as_list(coefficients), 0, count)
     let mut j = 0u64
+    while width - j >= 16 {
+        let mut a: Simd[f64, 4] = list.lanes(xs, destination + j)
+        let mut b: Simd[f64, 4] = list.lanes(xs, destination + j + 4)
+        let mut d: Simd[f64, 4] = list.lanes(xs, destination + j + 8)
+        let mut e: Simd[f64, 4] = list.lanes(xs, destination + j + 12)
+        let mut at = source + j
+        for c in scale {
+            let v: Simd[f64, 4] = simd.splat(c)
+            a = simd.sub(a, simd.mul(v, list.lanes(xs, at)))
+            b = simd.sub(b, simd.mul(v, list.lanes(xs, at + 4)))
+            d = simd.sub(d, simd.mul(v, list.lanes(xs, at + 8)))
+            e = simd.sub(e, simd.mul(v, list.lanes(xs, at + 12)))
+            at += stride
+        }
+        list.set_lanes(mut xs, destination + j, a)
+        list.set_lanes(mut xs, destination + j + 4, b)
+        list.set_lanes(mut xs, destination + j + 8, d)
+        list.set_lanes(mut xs, destination + j + 12, e)
+        j += 16
+    }
     while width - j >= 8 {
         let mut low: Simd[f64, 4] = list.lanes(xs, destination + j)
         let mut high: Simd[f64, 4] = list.lanes(xs, destination + j + 4)
@@ -117,6 +137,15 @@ fn subtract_rows(
 
 // Subtracts rows from .. to of b, scaled by the cells of a from a_at on, from row i of b.
 fn eliminate(mut b: List[f64], width: u64, i: u64, a: List[f64], a_at: u64, from: u64, to: u64) {
+    if width == 1 {
+        let row = list.slice(a, a_at, a_at + (to - from))
+        let mut x = b[i]
+        for k in 0u64 .. to - from {
+            x -= row[k] * b[from + k]
+        }
+        b[i] = x
+        return
+    }
     let mut coefficients: Inline[f64, 32] = [0.0; 32]
     let mut k = from
     while k < to {
@@ -158,7 +187,7 @@ fn swap_rows(mut xs: List[f64], p: u64, q: u64, width: u64) {
 }
 
 fn update_tile(
-    mut c: List[f64],
+    c: List[f64],
     destination: u64,
     width: u64,
     a: List[f64],
@@ -168,7 +197,7 @@ fn update_tile(
     b: List[f64],
     source: u64,
     stride: u64,
-) {
+) -> Inline[Simd[f64, 4], 8] {
     let a0 = list.slice(a, left, left + count)
     let a1 = list.slice(a, left + pitch, left + pitch + count)
     let a2 = list.slice(a, left + 2 * pitch, left + 2 * pitch + count)
@@ -236,14 +265,79 @@ fn update_tile(
         lo3 = simd.add(lo3, simd.mul(x3, low))
         hi3 = simd.add(hi3, simd.mul(x3, high))
     }
-    list.set_lanes(mut c, c0, lo0)
-    list.set_lanes(mut c, c0 + 4, hi0)
-    list.set_lanes(mut c, c1, lo1)
-    list.set_lanes(mut c, c1 + 4, hi1)
-    list.set_lanes(mut c, c2, lo2)
-    list.set_lanes(mut c, c2 + 4, hi2)
-    list.set_lanes(mut c, c3, lo3)
-    list.set_lanes(mut c, c3 + 4, hi3)
+    [lo0, hi0, lo1, hi1, lo2, hi2, lo3, hi3]
+}
+
+fn store_tile(mut xs: List[f64], at: u64, pitch: u64, tile: Inline[Simd[f64, 4], 8]) {
+    for r in 0u64 .. 4 {
+        list.set_lanes(mut xs, at + r * pitch, tile[2 * r])
+        list.set_lanes(mut xs, at + r * pitch + 4, tile[2 * r + 1])
+    }
+}
+
+fn update_trailing(mut xs: List[f64], n: u64, start: u64, end: u64, upper: bool) {
+    let count = end - start
+    let mut left: Inline[f64, 128] = [0.0; 128]
+    let mut weights: Inline[f64, 32] = [0.0; 32]
+    let mut i = end
+    while i < n {
+        let rows = order.min(4u64, n - i)
+        let first = if upper {
+            i + rows - 1
+        } else {
+            end
+        }
+        let col = if rows == 4 {
+            n - (n - first) / 8 * 8
+        } else {
+            n
+        }
+        for r in 0u64 .. rows {
+            let from = if upper {
+                i + r
+            } else {
+                end
+            }
+            for k in 0u64 .. count {
+                let x = if upper {
+                    xs[(start + k) * n + i + r]
+                } else {
+                    xs[(i + r) * n + start + k]
+                }
+                left[r * 32 + k] = -x
+                weights[k] = x
+            }
+            if from < col {
+                subtract_rows(
+                    mut xs,
+                    (i + r) * n + from,
+                    start * n + from,
+                    n,
+                    col - from,
+                    weights,
+                    count,
+                )
+            }
+        }
+        let mut j = col
+        while j < n {
+            let tile = update_tile(
+                xs,
+                i * n + j,
+                n,
+                inline.as_list(left),
+                0,
+                32,
+                count,
+                xs,
+                start * n + j,
+                n,
+            )
+            store_tile(mut xs, i * n + j, n, tile)
+            j += 8
+        }
+        i += rows
+    }
 }
 
 fn product_strip(
@@ -259,8 +353,8 @@ fn product_strip(
 ) {
     for tile in 0u64 .. rows / 4 {
         let i = tile * 4
-        update_tile(
-            mut c.data,
+        let result = update_tile(
+            c.data,
             i * c.cols + col,
             c.cols,
             a.data,
@@ -271,6 +365,7 @@ fn product_strip(
             source,
             stride,
         )
+        store_tile(mut c.data, i * c.cols + col, c.cols, result)
     }
 }
 

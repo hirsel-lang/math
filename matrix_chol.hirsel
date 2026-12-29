@@ -12,23 +12,24 @@ pub fn cholesky(take a: Matrix) -> Result[Cholesky, Error] {
     let mut start = 0u64
     while start < n {
         let end = std.order.min(n, start + BLOCK)
-        for i in start .. n {
+        for i in start .. end {
             let at = i * n
-            let count = std.order.min(i, end) - start
+            let count = i - start
             for p in 0u64 .. count {
                 multipliers[p] = a.data[(start + p) * n + i]
             }
             subtract_rows(mut a.data, at + i, start * n + i, n, n - i, multipliers, count)
-            if i < end {
-                let d = a.data[at + i]
-                if !float.gt(d, 0.0) || !std.float.is_finite(d) {
-                    return Error(NotPositiveDefinite(i))
-                }
-                let root = float.sqrt(d)
-                a.data[at + i] = root
-                divide_row(mut a.data, at + i + 1, n - i - 1, root)
-                list.fill_slice(mut a.data, at, i, 0.0)
+            let d = a.data[at + i]
+            if !float.gt(d, 0.0) || !std.float.is_finite(d) {
+                return Error(NotPositiveDefinite(i))
             }
+            let root = float.sqrt(d)
+            a.data[at + i] = root
+            divide_row(mut a.data, at + i + 1, n - i - 1, root)
+            list.fill_slice(mut a.data, at, i, 0.0)
+        }
+        if end < n {
+            update_trailing(mut a.data, n, start, end, true)
         }
         start = end
     }
@@ -42,6 +43,17 @@ pub fn cholesky_solve(f: Cholesky, mut b: Matrix) {
         fail("Cholesky right-hand side row mismatch")
     }
     let width = b.cols
+    if width == 1 {
+        for i in 0u64 .. n {
+            let mut x = b.data[i]
+            for k in 0u64 .. i {
+                x -= a.data[k * n + i] * b.data[k]
+            }
+            b.data[i] = x / a.data[i * n + i]
+        }
+        back_substitute(a.data, n, mut b.data, width)
+        return
+    }
     let mut coefficients: Inline[f64, 32] = [0.0; 32]
     let mut start = 0u64
     while start < n {

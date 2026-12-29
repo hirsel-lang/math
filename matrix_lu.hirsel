@@ -5,7 +5,7 @@ pub opaque type Lu: shareable + send {
 }
 
 // Columns factored a cell at a time before the rest of the matrix is updated.
-const PANEL: u64 = 8
+const PANEL: u64 = 16
 
 pub fn lu(take a: Matrix) -> Result[Lu, Error] {
     if a.rows != a.cols {
@@ -16,9 +16,14 @@ pub fn lu(take a: Matrix) -> Result[Lu, Error] {
     let mut odd = false
     // Factor a panel of columns, then subtract its rows from the rest in one pass. Every cell
     // subtracts the same products in the same order as elimination a column at a time.
+    let panel = if n >= 384 {
+        32u64
+    } else {
+        PANEL
+    }
     let mut start = 0u64
     while start < n {
-        let end = std.order.min(n, start + PANEL)
+        let end = std.order.min(n, start + panel)
         for k in start .. end {
             let mut pivot = k
             let mut magnitude = float.abs(a.data[k * n + k])
@@ -34,21 +39,40 @@ pub fn lu(take a: Matrix) -> Result[Lu, Error] {
             }
             list.push(mut pivots, pivot)
             if pivot != k {
-                swap_rows(mut a.data, k * n, pivot * n, n)
+                swap_rows(mut a.data, k * n + start, pivot * n + start, end - start)
                 odd = !odd
             }
             let d = a.data[k * n + k]
             for i in k + 1 .. n {
                 let multiplier = a.data[i * n + k] / d
                 a.data[i * n + k] = multiplier
-                for j in k + 1 .. end {
+                let mut j = end
+                while j - k > 4 {
+                    j -= 4
+                    let top: Simd[f64, 4] = list.lanes(a.data, k * n + j)
+                    let row: Simd[f64, 4] = list.lanes(a.data, i * n + j)
+                    list.set_lanes(
+                        mut a.data,
+                        i * n + j,
+                        simd.sub(row, simd.mul(simd.splat(multiplier), top)),
+                    )
+                }
+                while j - k > 1 {
+                    j -= 1
                     a.data[i * n + j] = a.data[i * n + j] - multiplier * a.data[k * n + j]
                 }
             }
         }
+        for k in start .. end {
+            let pivot = pivots[k]
+            if pivot != k {
+                swap_rows(mut a.data, k * n, pivot * n, start)
+                swap_rows(mut a.data, k * n + end, pivot * n + end, n - end)
+            }
+        }
         if end < n {
             let mut multipliers: Inline[f64, 32] = [0.0; 32]
-            for i in start + 1 .. n {
+            for i in start + 1 .. end {
                 let count = std.order.min(i, end) - start
                 for p in 0u64 .. count {
                     multipliers[p] = a.data[i * n + start + p]
@@ -63,6 +87,7 @@ pub fn lu(take a: Matrix) -> Result[Lu, Error] {
                     count,
                 )
             }
+            update_trailing(mut a.data, n, start, end, false)
         }
         start = end
     }
@@ -94,7 +119,11 @@ fn back_substitute(a: List[f64], n: u64, mut b: List[f64], width: u64) {
     while i > 0 {
         i -= 1
         eliminate(mut b, width, i, a, i * n + i + 1, i + 1, n)
-        divide_row(mut b, i * width, width, a[i * n + i])
+        if width == 1 {
+            b[i] = b[i] / a[i * n + i]
+        } else {
+            divide_row(mut b, i * width, width, a[i * n + i])
+        }
     }
 }
 
