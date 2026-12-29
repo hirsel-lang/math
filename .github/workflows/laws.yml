@@ -187,19 +187,29 @@ jobs:
               end = text.index("authority:", start)
               root = text.index("root:", start)
               text = text[:start] + text[start:root].replace("Published(", "Path(") + f'path: "{path}", ' + text[end:]
-          package.write_text(text)
+          # Bind the identical law sources as a program. Darwin lacks the Linux test fixture shell.
+          import re
+          runner = Path("tensor_gpu/metal_laws.hirsel").read_text()
+          for path in [Path("tensor_gpu/tensor_gpu_laws.hirsel"), Path("tensor_gpu/training_laws.hirsel")]:
+              source = path.read_text()
+              for law in re.findall(r'@test\s+pub fn (\w+)', source):
+                  if f"    {law}(" not in runner:
+                      raise SystemExit(f"missing Metal law {law}")
+              path.write_text(source.replace("@test\n", ""))
+          tests = text.index("    tests: Some(")
+          sources = text.split("sources: [")[2].split("]")[0]
+          digits = next(line.strip() for line in text.splitlines() if '("digits",' in line)
+          text = text[:tests].replace('sources: [', 'sources: [("metal_laws.hirsel", "tensor_gpu"), ' + sources + ', ', 1)
+          text = text.replace('dependencies: [', 'dependencies: [' + digits, 1)
+          package.write_text(text + '    program: Some(Program(module: Some("tensor_gpu"), grants: None)),\n'
+                                    '    build: Some(Build(root_limit: Some(268435456))),\n)\n')
           PY
           hirsel lock .
-          laws=hirsel.ai/tensor_gpu@1/tensor_gpu
-          hirsel test --member tensor_gpu --frozen --exact "$laws/word_spans_and_loop_limits"
-          hirsel test --member tensor_gpu --frozen --grant Stdout --grant Clock --grant Fs \
-            --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --fixture device=examples/tensor_train \
-            --exact "$laws/digit_optimizer" --exact "$laws/exact_views_and_winners" \
-            --exact "$laws/momentum_and_split_batches" --exact "$laws/padded_pool_and_deadline" \
-            --exact "$laws/random_forward_and_reverse" --exact "$laws/tiles_tail_and_carry" \
-            --test-outputs .hirsel/modules --test-timeout 300 -j 2 2>&1 | tee "$RUNNER_TEMP/laws"
-          grep -h '^GPU adapter=.' .hirsel/modules/"$laws"/*.stdout
-          test "$(grep -c '^pass executed hirsel.ai/tensor_gpu@1/' "$RUNNER_TEMP/laws")" -ge 6
+          hirsel build tensor_gpu --frozen --grant Stdout --grant Clock --grant ReadOnlyDir=. \
+            --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx -o "$RUNNER_TEMP/metal-laws"
+          cd examples/tensor_train
+          "$RUNNER_TEMP/metal-laws" | grep -v '^spirv ' | tee "$RUNNER_TEMP/laws"
+          grep -q '^GPU adapter=.' "$RUNNER_TEMP/laws"
 
   consumer:
     runs-on: ubuntu-24.04
