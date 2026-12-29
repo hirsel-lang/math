@@ -175,9 +175,9 @@ fn point(
             | tensor.Permute(..)
             | tensor.Reshape(..)
             | tensor.Expand(..) => {
-                let mut cache_ids: List[u64] = []
-                let mut cache: List[shader.Local] = []
-                expression(g, index, inline_nodes, c, mut reads, mut cache_ids, mut cache, mut p)
-            },
+            let mut cache_ids: List[u64] = []
+            let mut cache: List[shader.Local] = []
+            expression(g, index, inline_nodes, c, mut reads, mut cache_ids, mut cache, mut p)
+        },
     }
 }

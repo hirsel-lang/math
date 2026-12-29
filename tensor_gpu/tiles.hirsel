@@ -433,7 +433,10 @@ fn reduction(
             row_stride(s, inner)
         }
         let base = address(s, c, mut p)
-        let width = if stride == Some(1u64) && n - begin >= 512 && (n - begin) % 128 == 0 && rows >= 256 {
+        let width = if stride == Some(1u64)
+            && n - begin >= 512
+            && (n - begin) % 128 == 0
+            && rows >= 256 {
             128u64
         } else if stride != None && n - begin >= 512 && (n - begin) % 64 == 0 {
             64u64

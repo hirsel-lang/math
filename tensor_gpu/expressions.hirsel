@@ -147,7 +147,16 @@ fn expression(
     if inline_nodes[index] {
         match node.op {
             tensor.Map(op, x) => {
-                let v = expression(g, x.id, inline_nodes, c, mut reads, mut cache_ids, mut cache, mut p)
+                let v = expression(
+                    g,
+                    x.id,
+                    inline_nodes,
+                    c,
+                    mut reads,
+                    mut cache_ids,
+                    mut cache,
+                    mut p,
+                )
                 if op == tensor.Neg {
                     return shader.binary(Xor, v, u(0x80000000, mut p), mut p)
                 }
@@ -161,8 +170,26 @@ fn expression(
                 return bits(shader.unary(code, real(v, mut p), mut p), mut p)
             },
             tensor.Zip(op, x, y) => {
-                let a = expression(g, x.id, inline_nodes, c, mut reads, mut cache_ids, mut cache, mut p)
-                let b = expression(g, y.id, inline_nodes, c, mut reads, mut cache_ids, mut cache, mut p)
+                let a = expression(
+                    g,
+                    x.id,
+                    inline_nodes,
+                    c,
+                    mut reads,
+                    mut cache_ids,
+                    mut cache,
+                    mut p,
+                )
+                let b = expression(
+                    g,
+                    y.id,
+                    inline_nodes,
+                    c,
+                    mut reads,
+                    mut cache_ids,
+                    mut cache,
+                    mut p,
+                )
                 if op == tensor.Maximum {
                     return choose(wins(a, b, mut p), a, b, mut p)
                 }
