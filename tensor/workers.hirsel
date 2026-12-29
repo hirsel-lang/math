@@ -29,8 +29,8 @@ type Chain: shareable + cross = End | Link(Shared[List[f32]], Shared[Chain])
 // Some 30 to 100 us of work, several times what starting a worker and taking its result cost.
 const LEAST: u64 = 262144
 
-// A rough count of the elements a work touches, more where they lie apart.
-fn effort(w: Work) -> u64 {
+// A rough count of the elements a work touches for `count` results, more where they lie apart.
+fn effort(w: Work, count: u64) -> u64 {
     match w {
         Nest(k) => {
             let mut turns = 1u64
@@ -44,12 +44,14 @@ fn effort(w: Work) -> u64 {
             let each = list.len(k.loads) + list.len(k.acts)
             let tiles = turns * (k.rows / k.high + 1) * (k.cols / k.wide + 1)
             let touched = turns * k.rows * k.cols * each
-            tiles * 64
+            let work = tiles * 64
                 + if near {
                     touched / 4
                 } else {
                     touched
                 }
+            // Each part fills a list of its own that is then copied into the result.
+            work - std.order.min(work, 4 * count)
         },
         Multiply(
             q,
@@ -192,7 +194,11 @@ fn share_step(step: Step, workers: u64, least: u64, buffers: u64) -> Share {
         return take out
     }
     let w = step.works[0]
-    let most = std.order.min(workers, effort(w) / least)
+    let most = if least == 0 {
+        workers
+    } else {
+        std.order.min(workers, effort(w, step.count) / least)
+    }
     let Some(g) = grain(w, step.count, most) else {
         return take out
     }

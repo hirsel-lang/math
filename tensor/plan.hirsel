@@ -744,7 +744,7 @@ pub fn plan(g: Graph, outputs: List[Value]) -> Result[Plan, String] {
         steps: [],
         outputs: [],
         buffers: [],
-        workers: 1,
+        workers: 0,
         least: 0,
         shares: [],
         ran: false,

@@ -154,7 +154,7 @@ fn check_plans(
         if round < 2 || round == 4 {
             tensor.run(mut fused)?
         } else {
-            tensor.run_split(mut fused, tasks, workers, 1 + round % 2 * 400)?
+            tensor.run_split(mut fused, tasks, workers, round % 2 * 400)?
         }
         for i in 0u64 .. list.len(few) {
             let want = tensor.output(plain, few[i].id)?
