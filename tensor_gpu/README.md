@@ -99,3 +99,19 @@ software Vulkan. For a full run, copy that file into a fixture directory and
 write `software-full` or `gpu` to `mode` without a newline. Both settings train
 for 20 epochs and evaluate on the selected device. Steps 1–10 compare losses
 and all parameters to the CPU, and steps 11–20 collect device timestamps where supported.
+
+## Reference measurements
+
+These device medians were measured on an Intel UHD 770 with 11 interleaved
+rounds. Values are microseconds per operation. `m8` is this revision, `d05`
+and `ed39` are the two preceding Hirsel builds, `ggml` is ggml Vulkan, and
+`Burn` is Burn Vulkan.
+
+| row | d05 | ed39 | m8 | ggml | Burn |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| train 128, batch 1 | 1355.885 | 1600.937 | 1640.937 | 4183.780 | 2560.677 |
+| train 128, batch 32 | 798.045 | 963.449 | 1193.480 | 3142.110 | 1469.479 |
+| matmul 128 | 56.562 | 49.896 | 50.417 | 69.218 | 225.677 |
+| chain 128 | 14.010 | 7.604 | 7.552 | 65.936 | 8.333 |
+| first-axis sum 128 | 29.115 | 29.115 | 29.115 | 48.385 | 22.916 |
+| last-axis sum 128 | 32.083 | 23.021 | 12.917 | 29.062 | 15.885 |
