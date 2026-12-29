@@ -70,9 +70,6 @@ pub opaque resource type Plan {
     ctx: gfx.Context,
     buffers: List[gfx.Buffer],
     staging: gfx.Buffer,
-    page_bytes: u64,
-    pages: u64,
-    step_work: u64,
     download: gfx.Buffer,
     slots: List[u32],
     offsets: List[u64],
@@ -113,7 +110,6 @@ fn allocate(
     outputs: List[tensor.Value],
     config: Config,
     s: Schedule,
-    pages: u64,
 ) -> Result[Plan, String] waits {
     let mut ctx = make_context(f, config.require_gpu)?
     let caps = gfx.compute_capabilities(ctx) ?=> map_gfx
@@ -155,17 +151,10 @@ fn allocate(
             ring_bytes += 4 * words
         }
     }
-    if pages == 0 || pages > 32 {
-        return Error("tensor_gpu: expected 1 to 32 staging pages")
-    }
-    if ring_bytes > caps.max_storage_buffer_bytes / pages {
+    if ring_bytes > caps.max_storage_buffer_bytes {
         return Error("tensor_gpu: host ring too large")
     }
-    let staging = gfx.create_buffer(
-        mut ctx,
-        std.order.max(4u64, ring_bytes * pages),
-        gfx.USAGE_HOST_RING,
-    )
+    let staging = gfx.create_buffer(mut ctx, std.order.max(4u64, ring_bytes), gfx.USAGE_HOST_RING)
         ?=> map_gfx
     let download = gfx.create_buffer(mut ctx, 4 * max_read, gfx.USAGE_STORAGE | gfx.USAGE_READBACK)
         ?=> map_gfx
@@ -220,17 +209,10 @@ fn allocate(
     if group_limit == 0 {
         return Error("tensor_gpu: no compute groups")
     }
-    let mut step_work = 0u64
-    for cmd in s.commands {
-        step_work = std.order.min(MAX_WORK + 1, step_work + cmd.groups * cmd.work)
-    }
     match Plan(
         ctx: take ctx,
         buffers: take buffers,
         staging: take staging,
-        page_bytes: ring_bytes,
-        pages,
-        step_work,
         download: take download,
         slots: take slots,
         offsets: take offsets,
@@ -270,7 +252,7 @@ pub fn plan(
     config: Config,
 ) -> Result[Plan, String] waits {
     let s = schedule(g, outputs)?
-    allocate(f, g, outputs, config, s, 1)
+    allocate(f, g, outputs, config, s)
 }
 
 fn port(p: Plan, name: String) -> Result[u64, String] {
@@ -301,10 +283,10 @@ pub fn carry(mut p: Plan, name: String, index: u64) -> Result[(), String] {
 }
 
 pub fn feed(mut p: Plan, name: String, data: List[f32]) -> Result[(), String] waits {
-    stage(mut p, name, data, 0)
+    stage(mut p, name, data)
 }
 
-fn stage(mut p: Plan, name: String, data: List[f32], page: u64) -> Result[(), String] waits {
+fn stage(mut p: Plan, name: String, data: List[f32]) -> Result[(), String] waits {
     if p.lost {
         return Error("tensor_gpu: plan lost")
     }
@@ -314,7 +296,7 @@ fn stage(mut p: Plan, name: String, data: List[f32], page: u64) -> Result[(), St
     }
     let id = p.inputs[i].id
     if !list.is_empty(data) {
-        gfx.upload_f32(mut p.ctx, p.staging, page * p.page_bytes + p.offsets[id], data) ?=> map_gfx
+        gfx.upload_f32(mut p.ctx, p.staging, p.offsets[id], data) ?=> map_gfx
         p.uploads[id] = 4 * list.len(data)
     }
     p.inputs[i].bound = true
@@ -369,34 +351,13 @@ fn submit(mut p: Plan, clock: Clock, take enc: gfx.cmd.Encoder) -> Result[u64, S
     Ok(host.mono_ns(clock) - start)
 }
 
-type Stream {
-    enc: gfx.cmd.Encoder,
-    work: u64,
-    copies: u64
-}
-
-fn stream() -> Stream {
-    Stream(enc: gfx.cmd.new_encoder(8192), work: 0, copies: 0)
-}
-
-fn dispatch(
-    mut p: Plan,
-    clock: Clock,
-    page: u64,
-    last: bool,
-    mut pending: Stream,
-) -> Result[(), String] waits {
+fn dispatch(mut p: Plan, clock: Clock) -> Result[(), String] waits {
     let mut i = 0u64
     let mut base = 0u64
-    let mut enc = replace(mut pending.enc, gfx.cmd.new_encoder(0))
-    let mut queued = pending.copies
-    let mut used = pending.work
+    let mut enc = gfx.cmd.new_encoder(8192)
+    let mut queued = 0u64
+    let mut used = 0u64
     let mut copy_start = gfx.cmd.byte_len(enc)
-    pending.copies = 0
-    pending.work = 0
-    if used != 0 {
-        barrier(mut enc)
-    }
     for upload in 0u64 .. list.len(p.uploads) {
         let mut at = 0u64
         while at < p.uploads[upload] {
@@ -405,7 +366,7 @@ fn dispatch(
                 mut enc,
                 gfx.buffer_id(p.staging),
                 p.slots[upload],
-                page * p.page_bytes + p.offsets[upload] + at,
+                p.offsets[upload] + at,
                 at,
                 size,
             )
@@ -466,17 +427,7 @@ fn dispatch(
             base = 0
             i += 1
         }
-        if i == list.len(p.commands)
-            && !last
-            && !p.profile
-            && used < p.budget
-            && gfx.cmd.byte_len(enc) < 262144 {
-            pending.enc = take enc
-            pending.work = used
-            pending.copies = queued
-            return Ok(())
-        }
-        if i == list.len(p.commands) && last {
+        if i == list.len(p.commands) {
             barrier(mut enc)
             let first_output = p.outputs[0]
             if first_output.shape.count != 0 {
@@ -548,67 +499,16 @@ fn bias(p: Plan) -> Result[Option[(f32, f32)], String] {
 pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
     p.samples = []
     p.compute_ns = 0.0
-    let mut pending = stream()
-    step(mut p, clock, 0, true, mut pending)
+    step(mut p, clock)
 }
 
-pub type Feeds = List[(String, List[f32])]
-
-/// Stage one set of feeds per step and expose outputs from the last step only.
-/// An error during the sequence permanently invalidates the plan.
-pub fn run_steps(mut p: Plan, clock: Clock, batches: List[Feeds]) -> Result[(), String] waits {
-    if p.lost {
-        return Error("tensor_gpu: plan lost")
-    }
-    let count = list.len(batches)
-    if count == 0 || count > 32 {
-        return Error("tensor_gpu: bad step count")
-    }
-    p.samples = []
-    p.compute_ns = 0.0
-    let mut pending = stream()
-    let mut page = 0u64
-    let mut width = 1u64
-    for i in 0u64 .. count {
-        if page == 0 && !p.profile {
-            width = p.pages
-            while width > 1 && p.step_work * width > p.budget {
-                width = width / 2
-            }
-        }
-        for (name, data) in batches[i] {
-            if let Error(take why) = stage(mut p, name, data, page) {
-                p.lost = true
-                return Error(take why)
-            }
-        }
-        let last = page + 1 == width || i + 1 == count
-        if let Error(take why) = step(mut p, clock, page, last, mut pending) {
-            p.lost = true
-            return Error(take why)
-        }
-        page = if last {
-            0u64
-        } else {
-            page + 1
-        }
-    }
-    Ok(())
-}
-
-fn step(
-    mut p: Plan,
-    clock: Clock,
-    page: u64,
-    last: bool,
-    mut pending: Stream,
-) -> Result[(), String] waits {
+fn step(mut p: Plan, clock: Clock) -> Result[(), String] waits {
     if p.lost {
         return Error("tensor_gpu: plan lost")
     }
     if let Some((first, second)) = bias(p)? {
-        stage(mut p, "@tensor/bc1", [first], page)?
-        stage(mut p, "@tensor/bc2", [second], page)?
+        stage(mut p, "@tensor/bc1", [first])?
+        stage(mut p, "@tensor/bc2", [second])?
     }
     for q in p.inputs {
         if !q.bound {
@@ -624,14 +524,14 @@ fn step(
             }
         }
     }
-    if let Error(take reason) = dispatch(mut p, clock, page, last, mut pending) {
+    if let Error(take reason) = dispatch(mut p, clock) {
         // A prefix may have executed. Never exchange partially updated state.
         p.lost = true
         return Error(take reason)
     }
     p.completed += 1
     p.ran = true
-    p.ready = last
+    p.ready = true
     p.cached = Some(0)
     Ok(())
 }
@@ -699,21 +599,9 @@ pub fn training_plan(
     observations: List[tensor.Value],
     config: Config,
 ) -> Result[Plan, String] waits {
-    training_window(f, g, updates, observations, config, 1)
-}
-
-/// Reserve 1–32 staging pages. Completed groups reuse their pages.
-pub fn training_window(
-    f: Foreign[gfx.Gfx],
-    g: tensor.Graph,
-    updates: tensor.Updates,
-    observations: List[tensor.Value],
-    config: Config,
-    pages: u64,
-) -> Result[Plan, String] waits {
     let outputs = training_outputs(updates, observations)
     let s = schedule(g, outputs)?
-    let mut p = allocate(f, g, outputs, config, s, pages)?
+    let mut p = allocate(f, g, outputs, config, s)?
     connect(mut p, updates, list.len(observations))?
     Ok(take p)
 }

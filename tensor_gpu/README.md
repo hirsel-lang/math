@@ -72,19 +72,9 @@ and moment, initializes the optimizer state and supplies the tensor package's
 bias corrections on each run. After the observations, the output indices
 follow `tensor.connections(updates)` order. Reading them is optional.
 
-To defer observation, use `training_window` with the same arguments as
-`training_plan` followed by a staging page count in 1..32. Pass
-`run_steps(mut p, clock, batches)` between one and 32 sets of feeds.
-Each set is a list of name and f32 list pairs, applied in order before
-one step. The final step supplies the observable loss and state. A
-failure during the sequence invalidates the plan, even when some steps
-have already run. Ordinary `run` still takes one step.
-
-The page count bounds the number of steps staged together. Each page
-reserves the plan's input staging size. Completed groups can reuse pages.
-The work budget can shrink a group, and profiling runs each step
-separately. A one-page plan accepts a sequence and waits between steps.
-Check `submissions` to see the actual number of queue submissions.
+Each `run` is one ordered training step. A caller that defers observation
+feeds and runs each step normally, then reads the requested loss at its chosen
+interval.
 
 The fixture for the digit law also needs the example's `optdigits.bin`.
 Bind `device=examples/tensor_train` to run the ten-batch comparison on
