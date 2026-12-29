@@ -12,6 +12,31 @@ fn exact(p: Plan, i: u64, expected: List[f32]) -> Result[(), String] {
 }
 
 @test
+pub fn borrowed_output_view_and_refill() -> Result[(), String] {
+    let mut g = new()
+    let x = input(mut g, "x", [2])?
+    let one = scalar(mut g, 1.0f32)
+    let y = binary(mut g, Add, x, one)?
+    let mut p = plan(g, [y])?
+    run(mut p, [Feed(name: "x", data: [2.0f32, 3.0f32])])?
+    {
+        let first = output_view(p, 0)?
+        if !float.eq(first[0], 3.0f32) || !float.eq(first[1], 4.0f32) {
+            return Error("borrowed output view mismatch")
+        }
+    }
+    refill(mut p, "x", [4.0f32, 5.0f32])?
+    run(mut p, [])?
+    {
+        let second = output_view(p, 0)?
+        if !float.eq(second[0], 5.0f32) || !float.eq(second[1], 6.0f32) {
+            return Error("refilled output view mismatch")
+        }
+    }
+    Ok(())
+}
+
+@test
 pub fn overlapping_views_sum_all_paths() -> Result[(), String] {
     let mut g = new()
     let x = input(mut g, "x", [2, 1, 6])?

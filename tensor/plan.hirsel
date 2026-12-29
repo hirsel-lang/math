@@ -267,3 +267,31 @@ pub fn output(p: Plan, index: u64) -> Result[List[f32], String] {
     )
     Ok(take out)
 }
+
+/// Borrows a dense output in its stored row-major order. Views that require a
+/// reorder keep using `output`, which returns an owned logical-order copy.
+pub fn output_view(p: Plan, index: u64) -> Result[View[List[f32]] in p, String] {
+    if !p.ready || index >= list.len(p.outputs) {
+        return Error("output_view: run the plan and use a requested output index")
+    }
+    let src = p.outputs[index]
+    if src.shape.offset != 0
+        || !contiguous(src.shape)
+        || src.shape.count != list.len(p.buffers[src.slot]) {
+        return Error("output_view: output is not a dense stored view")
+    }
+    Ok(list.slice(p.buffers[src.slot], 0, src.shape.count))
+}
+
+/// Replaces an input's storage without constructing a Feed wrapper. The caller
+/// owns the supplied list and may refill it between runs.
+pub fn refill(mut p: Plan, name: String, take data: List[f32]) -> Result[(), String] {
+    let i = port(p, name)?
+    let s = p.inputs[i].input.shape
+    if s.count != list.len(data) {
+        return Error(issue("refill", s.dims, [list.len(data)], "wrong length"))
+    }
+    p.buffers[p.inputs[i].input.slot] = take data
+    p.inputs[i].bound = true
+    Ok(())
+}
