@@ -39,7 +39,8 @@ back. A feed ends the preceding output lifetime. Before the first run,
 `carry(mut p, name, index)` connects an equal-shaped dense computed output
 to an input. Subsequent runs exchange device bindings, unless a fresh feed
 overrides that step. `lower` exposes the live dispatches and dependencies.
-Enable `profile` to collect per-dispatch timestamp `samples` on supporting devices.
+Enable `profile` to collect per-dispatch timestamp `samples` and the sum of
+compute submission intervals (`compute_ns`) on supporting devices.
 
 The plan checks complete strided spans, immutable index tables (checked by
 the graph), 32-bit coordinates and device limits. A workgroup uses 64 lanes,
@@ -47,7 +48,8 @@ at most two arrays of 64 words and at most 65536 sequential terms. Empty
 outputs skip dispatch. Fold visits patch positions for one channel and image.
 Large layouts or longer loops are refused. Submission sizes adapt to completed
 wall times. There is no universal driver reset deadline. A zero timeout selects
-five seconds. A timeout or failed submission invalidates the plan.
+five seconds. A timeout or failed submission invalidates the plan. A timeout
+does not cancel submitted work. The gfx context drains on destruction.
 
 The law fixture selects a **software device** by default. For hardware, bind
 the device fixture to a directory with a file named `mode` containing exactly

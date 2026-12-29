@@ -81,6 +81,7 @@ pub opaque resource type Plan {
     timeout_ns: u64,
     frame: u64,
     profile: bool,
+    compute_ns: f64,
     samples: List[Sample],
     updates: Option[tensor.Updates],
     completed: u64,
@@ -225,6 +226,7 @@ fn allocate(
         },
         frame: 0,
         profile: false,
+        compute_ns: 0.0,
         samples: [],
         updates: None,
         completed: 0,
@@ -298,6 +300,15 @@ pub fn profile(mut p: Plan, enabled: bool) {
 
 pub fn samples(p: Plan) -> View[List[Sample]] in p {
     p.samples
+}
+
+/// Sum of first-to-last timestamp intervals per compute submission. Excludes
+/// host-side waits, staging copies and output transfers.
+pub fn compute_ns(p: Plan) -> Option[f64] {
+    if !p.ready || list.is_empty(p.samples) {
+        return None
+    }
+    Some(p.compute_ns)
 }
 
 fn barrier(mut enc: gfx.cmd.Encoder) {
@@ -382,6 +393,11 @@ fn dispatch(mut p: Plan, clock: Clock) -> Result[(), String] waits {
             p.budget = std.order.min(16777216u64, p.budget * 2)
         }
         if p.profile {
+            let span = gfx.gpu_time(mut p.ctx, p.frame, 0, int.narrow(2 * count - 1)) ?=> map_gfx
+            let gfx.Nanoseconds(duration) = span else {
+                return Error("tensor_gpu: timestamps unavailable")
+            }
+            p.compute_ns += duration
             for j in 0u64 .. count {
                 let t = gfx.gpu_time(mut p.ctx, p.frame, int.narrow(2 * j), int.narrow(2 * j + 1))
                     ?=> map_gfx
@@ -413,6 +429,7 @@ pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
     }
     p.ready = false
     p.samples = []
+    p.compute_ns = 0.0
     for q in p.inputs {
         if let Some(id) = q.next {
             if p.ran && p.uploads[q.id] == 0 {
@@ -421,10 +438,11 @@ pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
         }
     }
     let mut enc = gfx.cmd.new_encoder(1024)
+    let mut queued = 0u64
     for i in 0u64 .. list.len(p.uploads) {
         let mut at = 0u64
         while at < p.uploads[i] {
-            let size = std.order.min(4194304u64, p.uploads[i] - at)
+            let size = std.order.min(4194304u64 - queued, p.uploads[i] - at)
             gfx.cmd.copy_buffer(
                 mut enc,
                 gfx.buffer_id(p.staging),
@@ -434,9 +452,11 @@ pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
                 size,
             )
             at += size
-            if size == 4194304 || gfx.cmd.byte_len(enc) >= 8192 {
+            queued += size
+            if queued == 4194304 || gfx.cmd.byte_len(enc) >= 8192 {
                 let _ = submit(mut p, clock, take enc)?
                 enc = gfx.cmd.new_encoder(1024)
+                queued = 0
             }
         }
         p.uploads[i] = 0
@@ -444,7 +464,11 @@ pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
     if gfx.cmd.byte_len(enc) != 0 {
         let _ = submit(mut p, clock, take enc)?
     }
-    dispatch(mut p, clock)?
+    if let Error(take reason) = dispatch(mut p, clock) {
+        // A prefix may have executed. Never exchange partially updated state.
+        p.lost = true
+        return Error(take reason)
+    }
     p.completed += 1
     p.ran = true
     p.ready = true

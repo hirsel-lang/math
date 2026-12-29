@@ -234,6 +234,7 @@ pub fn random_forward_and_reverse(
     tensor.cases.random_products(mut rng, 11, 17, mut programs)?
     tensor.cases.training_graphs(mut rng, mut programs)?
     tensor.cases.spatial_graphs(mut rng, 2, 1, mut programs)?
+    tensor.cases.large_chain(mut rng, 2, mut programs)?
     for i in 0u64 .. list.len(programs) {
         compare(f, clock, out, cfg, programs[i], i)?
     }
@@ -326,6 +327,50 @@ pub fn momentum_and_split_batches(
             velocity[i] = 0.5f32 * velocity[i] + 2.0f32 * weight[i]
             weight[i] -= 0.125f32 * velocity[i]
             assert(float.to_bits32(got[i]) == float.to_bits32(weight[i]))
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn padded_pool_and_deadline(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    device: Dir,
+    out: Stdout,
+) -> Result[(), String] waits {
+    let cfg = mode(f, device, out)?
+    let mut g = tensor.new()
+    let x = tensor.input(mut g, "x", [1, 1, 1, 1])?
+    let y = tensor.max_pool2d(mut g, x, 2, 1, 1)?
+    let loss = tensor.reduce(mut g, tensor.Sum, y, [0, 1, 2, 3], false)?
+    let dx = tensor.gradients(mut g, loss, [x])?[0]
+    let mut p = checked_plan(f, out, g, [y, dx], cfg)?
+    feed(mut p, "x", [float.from_bits32(0xff800000)])?
+    run(mut p, clock)?
+    let values = output(mut p, clock, 0)?
+    assert(list.len(values) == 4)
+    for v in values {
+        assert(float.to_bits32(v) == 0xff800000)
+    }
+    assert(float.eq(output(mut p, clock, 1)?[0], 4.0f32))
+    // Use a nonblocking fence query. Both completion and timeout are legal.
+    // In particular, a partial successor must never become readable.
+    p.timeout_ns = 0
+    match run(mut p, clock) {
+        Ok(()) => {
+            p.timeout_ns = DEFAULT_TIMEOUT_NS
+            assert(float.eq(output(mut p, clock, 1)?[0], 4.0f32))
+            report(out, "fence completed before query")
+        },
+        Error(message) => {
+            if message != "tensor_gpu: wait timed out, plan lost" {
+                return Error(clone(message))
+            }
+            assert(!result.is_ok(output(mut p, clock, 1)))
+            assert(!result.is_ok(feed(mut p, "x", [1.0f32])))
+            assert(!result.is_ok(run(mut p, clock)))
+            report(out, "fence timed out, lost plan refused output, feed and run")
         }
     }
     Ok(())

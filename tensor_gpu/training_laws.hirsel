@@ -136,6 +136,8 @@ pub fn digit_optimizer(
                 report(out, "wall step=\(step) cpu_ns=\(cpu_ns) device_ns=\(wall)")
             }
             if step >= 10 && step < 20 {
+                let elapsed = option.unwrap(compute_ns(p))
+                report(out, "compute step=\(step) ns=\(elapsed)")
                 for sample in samples(p) {
                     report(out, "profile step=\(step) kind=\(sample.kind) ns=\(sample.ns)")
                 }
