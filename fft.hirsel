@@ -7,9 +7,11 @@ type Split: shareable + send {
     im: List[f64],
 }
 
+// A root r + i * s as its cosine r and tangent s / r. `packed` holds r and s of the roots for
+// stages of four.
 type Roots: shareable + send {
-    re: List[f64],
-    im: List[f64],
+    cos: List[f64],
+    tan: List[f64],
     packed: List[f64],
 }
 
@@ -51,13 +53,13 @@ fn make_list(n: u64) -> List[f64] {
 // Long lists start at the same place of a page. With roots further on, a stage over long strides
 // finds them and its values in different sets of the cache.
 fn make_roots(n: u64, packed_size: u64) -> Roots {
-    let mut re: List[f64] = list.with_capacity_aligned(n, 512)
-    let mut im: List[f64] = list.with_capacity_aligned(n, 512)
+    let mut cos: List[f64] = list.with_capacity_aligned(n, 512)
+    let mut tan: List[f64] = list.with_capacity_aligned(n, 512)
     let mut packed: List[f64] = list.with_capacity_aligned(packed_size, 512)
-    list.fill(mut re, n, 0.0)
-    list.fill(mut im, n, 0.0)
+    list.fill(mut cos, n, 0.0)
+    list.fill(mut tan, n, 0.0)
     list.fill(mut packed, packed_size, 0.0)
-    Roots(re: take re, im: take im, packed: take packed)
+    Roots(cos: take cos, tan: take tan, packed: take packed)
 }
 
 // The points of the stages for a transform of n.
@@ -181,10 +183,12 @@ pub fn plan(n: u64) -> Result[Plan, Error] {
     let half_top = max_four_order(sizes.half_stages)
     let max_order = order.max(whole_top, half_top)
     if sizes.turns_size != 0 && n % 4 == 0 {
-        fill_quarter(mut roots.re, mut roots.im, sizes.turns, n)
+        fill_quarter(mut roots.cos, mut roots.tan, sizes.turns, n)
     } else {
         for k in 0u64 .. sizes.turns_size {
-            put_root(mut roots, sizes.turns + k, unit_root(n, k))
+            let (r, i) = unit_root(n, k)
+            roots.cos[sizes.turns + k] = r
+            roots.tan[sizes.turns + k] = i
         }
     }
     if max_order != 0 {
@@ -193,8 +197,8 @@ pub fn plan(n: u64) -> Result[Plan, Error] {
                 mut roots.packed,
                 sizes.whole_stages,
                 sizes.half_stages,
-                roots.re,
-                roots.im,
+                roots.cos,
+                roots.tan,
                 sizes.turns,
                 max_order / 4,
             )
@@ -210,6 +214,11 @@ pub fn plan(n: u64) -> Result[Plan, Error] {
                 max_order / 4,
             )
         }
+    }
+    for k in sizes.turns .. sizes.turns + sizes.turns_size {
+        let (cosine, tangent) = slope(roots.cos[k], roots.tan[k])
+        roots.cos[k] = cosine
+        roots.tan[k] = tangent
     }
     fill_others(mut roots, sizes.whole_stages)
     fill_others(mut roots, sizes.half_stages)
@@ -253,12 +262,14 @@ pub fn inverse(mut p: Plan, mut re: List[f64], mut im: List[f64]) {
 
 fn scale(mut xs: List[f64], factor: f64) noalloc {
     let n = list.len(xs)
-    let factors: Simd[f64, 4] = simd.splat(factor)
+    let factors: Lanes = simd.splat(factor)
     let mut j = 0u64
-    while j + 4 <= n {
-        let lane: Simd[f64, 4] = list.lanes(xs, j)
-        list.set_lanes(mut xs, j, simd.mul(lane, factors))
-        j += 4
+    while j + 8 <= n {
+        let a: Lanes = list.lanes(xs, j)
+        let b: Lanes = list.lanes(xs, j + 4)
+        list.set_lanes(mut xs, j, simd.mul(a, factors))
+        list.set_lanes(mut xs, j + 4, simd.mul(b, factors))
+        j += 8
     }
     while j < n {
         xs[j] *= factor
@@ -289,17 +300,17 @@ fn transform(
     }
 }
 
-// The even values of x and the odd ones. With arithmetic on both sides of the shuffles the loop
-// keeps to vector registers.
+// The even values of x and the odd ones. The negations before and after the shuffles keep whole
+// vectors: a shuffle of a loaded vector, or of one to store, would go in parts.
 fn part_pairs(x: List[f64], half: u64, mut re: List[f64], mut im: List[f64]) noalloc {
     let mut k = 0u64
     while k + 4 <= half {
-        let a_raw: Lanes = list.lanes(x, 2 * k)
-        let b_raw: Lanes = list.lanes(x, 2 * k + 4)
-        let a = simd.neg(a_raw)
-        let b = simd.neg(b_raw)
-        list.set_lanes(mut re, k, simd.neg(simd.shuffle(a, b, [0, 2, 4, 6])))
-        list.set_lanes(mut im, k, simd.neg(simd.shuffle(a, b, [1, 3, 5, 7])))
+        let a: Lanes = list.lanes(x, 2 * k)
+        let b: Lanes = list.lanes(x, 2 * k + 4)
+        let c = simd.neg(a)
+        let d = simd.neg(b)
+        list.set_lanes(mut re, k, simd.neg(simd.shuffle(c, d, [0, 2, 4, 6])))
+        list.set_lanes(mut im, k, simd.neg(simd.shuffle(c, d, [1, 3, 5, 7])))
         k += 4
     }
     while k < half {
@@ -309,20 +320,19 @@ fn part_pairs(x: List[f64], half: u64, mut re: List[f64], mut im: List[f64]) noa
     }
 }
 
-// The reverse, the even values times `factor` and the odd ones times its opposite. With arithmetic
-// on both sides of the shuffles the loop keeps to vector registers.
+// The reverse, the even values times `factor` and the odd ones times its opposite. Here the
+// products and the negations stand on both sides of the shuffles.
 fn join_pairs(re: List[f64], im: List[f64], half: u64, factor: f64, mut x: List[f64]) noalloc {
-    let factors: Lanes = simd.from([-factor, factor, -factor, factor])
+    let factors: Lanes = simd.splat(factor)
+    let turned: Lanes = simd.splat(-factor)
     let mut k = 0u64
     while k + 4 <= half {
-        let r_lanes: Lanes = list.lanes(re, k)
-        let i_lanes: Lanes = list.lanes(im, k)
-        let r = simd.neg(r_lanes)
-        let i = simd.neg(i_lanes)
-        let first = simd.mul(simd.shuffle(r, i, [0, 4, 1, 5]), factors)
-        let second = simd.mul(simd.shuffle(r, i, [2, 6, 3, 7]), factors)
-        list.set_lanes(mut x, 2 * k, first)
-        list.set_lanes(mut x, 2 * k + 4, second)
+        let r: Lanes = list.lanes(re, k)
+        let i: Lanes = list.lanes(im, k)
+        let a = simd.mul(r, turned)
+        let b = simd.mul(i, factors)
+        list.set_lanes(mut x, 2 * k, simd.neg(simd.shuffle(a, b, [0, 4, 1, 5])))
+        list.set_lanes(mut x, 2 * k + 4, simd.neg(simd.shuffle(a, b, [2, 6, 3, 7])))
         k += 4
     }
     while k < half {
@@ -365,8 +375,8 @@ pub fn rfft(mut p: Plan, x: List[f64], mut re: List[f64], mut im: List[f64]) {
 }
 
 // Every step of rfft backwards is the step itself between two conjugations. This one reads the
-// real spectrum directly and leaves the transform of the even values and i times the odd ones,
-// conjugated, in one pass.
+// real spectrum directly and leaves twice the transform of the even values and i times the odd
+// ones, conjugated, in one pass.
 fn pack(
     roots: Roots,
     turns: u64,
@@ -387,52 +397,55 @@ fn pack(
     let mut k = 1u64
     while k < limit {
         let mirror = half - 3 - k
-        let wr: Lanes = list.lanes(roots.re, turns + k)
-        let wi: Lanes = list.lanes(roots.im, turns + k)
-        let a_r: Lanes = list.lanes(from_re, k)
-        let a_i: Lanes = list.lanes(from_im, k)
-        let c_r: Lanes = list.lanes(from_re, mirror)
+        let cosine: Lanes = list.lanes(roots.cos, turns + k)
+        let ai: Lanes = list.lanes(from_im, k)
+        let tangent: Lanes = list.lanes(roots.tan, turns + k)
         let c_i: Lanes = list.lanes(from_im, mirror)
-        let ar = simd.mul(a_r, halves)
-        let ai = simd.mul(a_i, halves)
-        let cr = simd.mul(c_r, halves)
-        let ci = simd.mul(c_i, halves)
-        let br = simd.shuffle(cr, cr, [3, 2, 1, 0])
-        let bi = simd.shuffle(ci, ci, [3, 2, 1, 0])
-        let er = simd.add(ar, br)
-        let ei = simd.sub(bi, ai)
-        let dr = simd.neg(simd.add(ai, bi))
-        let di = simd.sub(br, ar)
-        let or_ = simd.sub(simd.mul(dr, wr), simd.mul(di, wi))
-        let oi = simd.add(simd.mul(dr, wi), simd.mul(di, wr))
-        list.set_lanes(mut re, k, simd.add(er, or_))
-        list.set_lanes(mut im, k, simd.add(ei, oi))
-        let fr = simd.shuffle(er, er, [3, 2, 1, 0])
+        let h_i = simd.mul(c_i, halves)
+        let bi = simd.shuffle(h_i, h_i, [3, 2, 1, 0])
+        let sr = simd.mul_add(ai, halves, bi)
+        let ei = simd.mul_add(simd.neg(ai), halves, bi)
         let fi = simd.shuffle(ei, ei, [3, 2, 1, 0])
-        let pr = simd.shuffle(or_, or_, [3, 2, 1, 0])
-        let pi = simd.shuffle(oi, oi, [3, 2, 1, 0])
-        list.set_lanes(mut re, mirror, simd.sub(fr, pr))
-        list.set_lanes(mut im, mirror, simd.sub(pi, fi))
+        let c_r: Lanes = list.lanes(from_re, mirror)
+        let h_r = simd.mul(c_r, halves)
+        let br = simd.shuffle(h_r, h_r, [3, 2, 1, 0])
+        let ar: Lanes = list.lanes(from_re, k)
+        let er = simd.mul_add(ar, halves, br)
+        let si = simd.mul_add(simd.neg(ar), halves, br)
+        let fr = simd.shuffle(er, er, [3, 2, 1, 0])
+        let oi = simd.mul_add(simd.neg(sr), tangent, si)
+        let or_ = simd.mul_add(si, tangent, sr)
+        let pr = simd.mul(or_, cosine)
+        let pi = simd.mul(oi, cosine)
+        let gr = simd.shuffle(pr, pr, [3, 2, 1, 0])
+        let gi = simd.shuffle(pi, pi, [3, 2, 1, 0])
+        list.set_lanes(mut re, mirror, simd.add(fr, gr))
+        list.set_lanes(mut im, mirror, simd.sub(gi, fi))
+        list.set_lanes(mut im, k, simd.add(ei, pi))
+        list.set_lanes(mut re, k, simd.sub(er, pr))
         k += 4
     }
     while 2 * k < half {
         let mirror = half - k
-        let (ar, ai) = (from_re[k], -from_im[k])
-        let (br, bi) = (from_re[mirror], -from_im[mirror])
-        let (
-            or_,
-            oi,
-        ) = complex_mul((ai + bi) * 0.5, (br - ar) * 0.5, roots.re[turns + k], roots.im[turns + k])
-        re[mirror] = (ar + br) * 0.5 - or_
-        im[mirror] = oi - (ai - bi) * 0.5
-        re[k] = (ar + br) * 0.5 + or_
-        im[k] = (ai - bi) * 0.5 + oi
+        let (ar, ai) = (from_re[k] * 0.5, from_im[k] * 0.5)
+        let (br, bi) = (from_re[mirror] * 0.5, from_im[mirror] * 0.5)
+        let (or_, oi) = real_turn(roots, turns + k, ai + bi, ar - br)
+        re[mirror] = ar + br + or_
+        im[mirror] = ai - bi - oi
+        re[k] = ar + br - or_
+        im[k] = bi - ai - oi
         k += 1
     }
     if 2 * k == half {
         re[k] = from_re[k]
         im[k] = from_im[k]
     }
+}
+
+// Half of (r, i) times the root at `at`.
+fn real_turn(roots: Roots, at: u64, r: f64, i: f64) -> (f64, f64) noalloc {
+    let (cosine, tangent) = (roots.cos[at], roots.tan[at])
+    (cosine * float.mul_add(-i, tangent, r), cosine * float.mul_add(r, tangent, i))
 }
 
 pub fn irfft(mut p: Plan, re: List[f64], im: List[f64], mut x: List[f64]) {
@@ -501,46 +514,43 @@ fn unpack(roots: Roots, turns: u64, half: u64, mut re: List[f64], mut im: List[f
     let mut k = 1u64
     while k < limit {
         let mirror = half - 3 - k
-        let wr: Lanes = list.lanes(roots.re, turns + k)
-        let wi: Lanes = list.lanes(roots.im, turns + k)
-        let a_r: Lanes = list.lanes(re, k)
-        let a_i: Lanes = list.lanes(im, k)
+        let cosine: Lanes = list.lanes(roots.cos, turns + k)
+        let tangent: Lanes = list.lanes(roots.tan, turns + k)
         let c_r: Lanes = list.lanes(re, mirror)
-        let c_i: Lanes = list.lanes(im, mirror)
-        let ar = simd.mul(a_r, halves)
-        let ai = simd.mul(a_i, halves)
-        let cr = simd.mul(c_r, halves)
-        let ci = simd.mul(c_i, halves)
-        let br = simd.shuffle(cr, cr, [3, 2, 1, 0])
-        let bi = simd.shuffle(ci, ci, [3, 2, 1, 0])
-        let er = simd.add(ar, br)
-        let ei = simd.sub(ai, bi)
-        let dr = simd.add(ai, bi)
-        let di = simd.sub(br, ar)
-        let or_ = simd.sub(simd.mul(dr, wr), simd.mul(di, wi))
-        let oi = simd.add(simd.mul(dr, wi), simd.mul(di, wr))
-        list.set_lanes(mut re, k, simd.add(er, or_))
-        list.set_lanes(mut im, k, simd.add(ei, oi))
+        let h_r = simd.mul(c_r, halves)
+        let br = simd.shuffle(h_r, h_r, [3, 2, 1, 0])
+        let ar: Lanes = list.lanes(re, k)
+        let er = simd.mul_add(ar, halves, br)
+        let si = simd.mul_add(simd.neg(ar), halves, br)
         let fr = simd.shuffle(er, er, [3, 2, 1, 0])
+        let ai: Lanes = list.lanes(im, k)
+        let c_i: Lanes = list.lanes(im, mirror)
+        let h_i = simd.mul(c_i, halves)
+        let bi = simd.shuffle(h_i, h_i, [3, 2, 1, 0])
+        let ei = simd.mul_add(ai, halves, simd.neg(bi))
+        let sr = simd.mul_add(ai, halves, bi)
+        let or_ = simd.mul_add(simd.neg(si), tangent, sr)
+        let oi = simd.mul_add(sr, tangent, si)
+        let pr = simd.mul(or_, cosine)
+        let pi = simd.mul(oi, cosine)
+        let gr = simd.shuffle(pr, pr, [3, 2, 1, 0])
         let fi = simd.shuffle(ei, ei, [3, 2, 1, 0])
-        let pr = simd.shuffle(or_, or_, [3, 2, 1, 0])
-        let pi = simd.shuffle(oi, oi, [3, 2, 1, 0])
-        list.set_lanes(mut re, mirror, simd.sub(fr, pr))
-        list.set_lanes(mut im, mirror, simd.sub(pi, fi))
+        let gi = simd.shuffle(pi, pi, [3, 2, 1, 0])
+        list.set_lanes(mut im, mirror, simd.sub(gi, fi))
+        list.set_lanes(mut re, k, simd.add(er, pr))
+        list.set_lanes(mut im, k, simd.add(ei, pi))
+        list.set_lanes(mut re, mirror, simd.sub(fr, gr))
         k += 4
     }
     while 2 * k < half {
         let mirror = half - k
-        let (ar, ai) = (re[k], im[k])
-        let (br, bi) = (re[mirror], im[mirror])
-        let (
-            or_,
-            oi,
-        ) = complex_mul((ai + bi) * 0.5, (br - ar) * 0.5, roots.re[turns + k], roots.im[turns + k])
-        re[mirror] = (ar + br) * 0.5 - or_
-        im[mirror] = oi - (ai - bi) * 0.5
-        re[k] = (ar + br) * 0.5 + or_
-        im[k] = (ai - bi) * 0.5 + oi
+        let (ar, ai) = (re[k] * 0.5, im[k] * 0.5)
+        let (br, bi) = (re[mirror] * 0.5, im[mirror] * 0.5)
+        let (or_, oi) = real_turn(roots, turns + k, ai + bi, br - ar)
+        re[mirror] = ar + br - or_
+        im[mirror] = oi - (ai - bi)
+        re[k] = ar + br + or_
+        im[k] = ai - bi + oi
         k += 1
     }
     // The bin that is its own mirror.

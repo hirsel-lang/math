@@ -1,5 +1,15 @@
 fn complex_mul(ar: f64, ai: f64, br: f64, bi: f64) -> (f64, f64) noalloc {
-    (ar * br - ai * bi, ar * bi + ai * br)
+    (float.mul_add(ar, br, -(ai * bi)), float.mul_add(ai, br, ar * bi))
+}
+
+// The cosine and the tangent of root r + i * s. A quarter turn has no tangent: 2^-64 stands for its
+// cosine, so that the product of the two is still exact and the cosine far below the last bit.
+fn slope(r: f64, s: f64) -> (f64, f64) noalloc {
+    if float.eq(r, 0.0) {
+        (5.421010862427522e-20, s * 18446744073709551616.0)
+    } else {
+        (r, s / r)
+    }
 }
 
 // Compute a first-octant sin/cos and reflect it across the diagonal or the axes. Angles are in

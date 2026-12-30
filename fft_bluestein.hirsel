@@ -80,7 +80,7 @@ fn make_kernel(
     take spectrum
 }
 
-// `from` times the chirp.
+// `from` times the chirp. The product with the real part of a root is the fused one in both parts.
 fn apply_chirp(
     chirp: Split,
     n: u64,
@@ -95,8 +95,10 @@ fn apply_chirp(
         let ci: Lanes = list.lanes(chirp.im, k)
         let ar: Lanes = list.lanes(from_re, k)
         let ai: Lanes = list.lanes(from_im, k)
-        list.set_lanes(mut re, k, simd.sub(simd.mul(ar, cr), simd.mul(ai, ci)))
-        list.set_lanes(mut im, k, simd.add(simd.mul(ar, ci), simd.mul(ai, cr)))
+        let r = simd.mul_add(ar, cr, simd.neg(simd.mul(ai, ci)))
+        let i = simd.mul_add(ai, cr, simd.mul(ar, ci))
+        list.set_lanes(mut re, k, r)
+        list.set_lanes(mut im, k, i)
         k += 4
     }
     while k < n {
@@ -122,21 +124,29 @@ fn apply_kernel(kernel: Split, m: u64, mut work: Split) noalloc {
         scale_bin(kernel, j, m - j, mut work)
     }
     scale_bin(kernel, middle, middle, mut work)
+    let ones: Lanes = simd.splat(1.0)
     let mut k = 4u64
     while k + 4 <= middle {
-        let kr: Lanes = list.lanes(kernel.re, k)
-        let ki: Lanes = list.lanes(kernel.im, k)
-        let ar: Lanes = list.lanes(work.re, k)
-        let ai: Lanes = list.lanes(work.im, k)
-        list.set_lanes(mut work.re, k, simd.sub(simd.mul(ar, kr), simd.mul(ai, ki)))
-        list.set_lanes(mut work.im, k, simd.add(simd.mul(ar, ki), simd.mul(ai, kr)))
         let mirror = m - 3 - k
-        let lr = simd.shuffle(kr, kr, [3, 2, 1, 0])
-        let li = simd.shuffle(ki, ki, [3, 2, 1, 0])
-        let br: Lanes = list.lanes(work.re, mirror)
-        let bi: Lanes = list.lanes(work.im, mirror)
-        list.set_lanes(mut work.re, mirror, simd.sub(simd.mul(br, lr), simd.mul(bi, li)))
-        list.set_lanes(mut work.im, mirror, simd.add(simd.mul(br, li), simd.mul(bi, lr)))
+        let kr: Lanes = list.lanes(kernel.re, k)
+        let a_i: Lanes = list.lanes(work.im, k)
+        // The product with one keeps `kr` a whole vector: a shuffle of a loaded one loads it in parts.
+        let hr = simd.mul(kr, ones)
+        let lr = simd.shuffle(hr, hr, [3, 2, 1, 0])
+        let ki: Lanes = list.lanes(kernel.im, k)
+        let hi = simd.mul(ki, ones)
+        let li = simd.shuffle(hi, hi, [3, 2, 1, 0])
+        let a_r: Lanes = list.lanes(work.re, k)
+        let ar = simd.mul_add(a_r, kr, simd.neg(simd.mul(a_i, ki)))
+        let ai = simd.mul_add(a_i, kr, simd.mul(a_r, ki))
+        list.set_lanes(mut work.im, k, ai)
+        list.set_lanes(mut work.re, k, ar)
+        let b_i: Lanes = list.lanes(work.im, mirror)
+        let b_r: Lanes = list.lanes(work.re, mirror)
+        let bi = simd.mul_add(b_i, lr, simd.mul(b_r, li))
+        let br = simd.mul_add(b_r, lr, simd.neg(simd.mul(b_i, li)))
+        list.set_lanes(mut work.re, mirror, br)
+        list.set_lanes(mut work.im, mirror, bi)
         k += 4
     }
 }

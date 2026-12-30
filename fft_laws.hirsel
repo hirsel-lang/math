@@ -68,7 +68,9 @@ pub fn inverse_round_trips() -> Result[(), String] {
         1009u64,
         1024u64,
         1536u64,
+        3125u64,
         12000u64,
+        16384u64,
         32768u64,
     ] {
         let mut p = result.unwrap(plan(n))
