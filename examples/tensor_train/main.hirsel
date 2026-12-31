@@ -140,7 +140,7 @@ pub fn shuffle(mut ids: List[u64], mut rng: std.rand.Pcg) {
     }
 }
 
-fn train_uci(data: Digits, out: Stdout) -> Result[(), String] waits {
+fn train_uci(data: Digits, out: Stdout) -> Result[(), String] {
     let mut model = classifier(data.side, 0.003f32)?
     let mut rng = std.rand.new(3, 4)
     let mut ids = order(0, TRAIN)
@@ -166,7 +166,7 @@ fn train_uci(data: Digits, out: Stdout) -> Result[(), String] waits {
     Ok(())
 }
 
-pub fn main(argv: Args, out: Stdout, d: Dir) -> Result[(), String] waits {
+pub fn main(argv: Args, out: Stdout, d: Dir) -> Result[(), String] {
     let Some(x) = args.get(argv, 0) else {
         return train_uci(uci(d, "examples/tensor_train/optdigits.bin")?, out)
     }

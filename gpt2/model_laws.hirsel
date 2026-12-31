@@ -1,4 +1,4 @@
-fn trained(tasks: Tasks, workers: u64, mut out: List[List[f32]]) waits {
+fn trained(tasks: Tasks, workers: u64, mut out: List[List[f32]]) {
     let c = Config(
         max_seq_len: 8,
         vocab_size: 11,
@@ -56,7 +56,7 @@ fn trained(tasks: Tasks, workers: u64, mut out: List[List[f32]]) waits {
 /// changes the bits of some tensor.
 /// oracle: The serial order fixes every result, so any worker count gives the bits of one worker.
 @test
-pub fn worker_count_does_not_change_any_bit(tasks: Tasks) -> Result[(), String] waits {
+pub fn worker_count_does_not_change_any_bit(tasks: Tasks) -> Result[(), String] {
     let mut one: List[List[f32]] = list.new()
     trained(tasks, 1, mut one)
     for workers in [2u64, 4u64] {

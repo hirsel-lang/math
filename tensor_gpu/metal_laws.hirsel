@@ -1,5 +1,5 @@
 // Darwin cannot bind a Dir test fixture. Run the same laws with a read-only program directory.
-pub fn main(f: Foreign[gfx.Gfx], clock: Clock, device: Dir, out: Stdout) -> Result[(), Exit] waits {
+pub fn main(f: Foreign[gfx.Gfx], clock: Clock, device: Dir, out: Stdout) -> Result[(), Exit] {
     match metal_laws(f, clock, device, out) {
         Ok(()) => Ok(()),
         Error(message) => {
@@ -14,7 +14,7 @@ fn metal_laws(
     clock: Clock,
     device: Dir,
     out: Stdout,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let a = adapter(f, true)?
     assert(a.backend == gfx.BACKEND_METAL)
     word_spans_and_loop_limits()?

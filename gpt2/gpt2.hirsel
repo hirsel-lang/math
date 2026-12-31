@@ -587,7 +587,7 @@ fn run_parts(
     s: Shape,
     forward: bool,
     with_targets: bool,
-) waits {
+) {
     let mut taken = replace(mut parts, list.new())
     list.reverse(mut taken)
     let mut jobs: List[Task[Part]] = list.with_capacity(list.len(taken))
@@ -636,7 +636,7 @@ fn run_shards(
     opt: Adam,
     c1: f32,
     c2: f32,
-) waits {
+) {
     let mut taken = replace(mut shards, list.new())
     list.reverse(mut taken)
     let mut jobs: List[Task[Shard]] = list.with_capacity(list.len(taken))
@@ -658,7 +658,7 @@ fn run_shards(
 }
 
 /// Runs the forward pass. An empty `targets` skips the loss, leaving mean_loss at -1.
-pub fn forward(mut model: Model, tasks: Tasks, inputs: List[u32], targets: List[u32]) -> f32 waits {
+pub fn forward(mut model: Model, tasks: Tasks, inputs: List[u32], targets: List[u32]) -> f32 {
     let s = model.shape
     let t = s.t
     let bt = s.bt
@@ -737,7 +737,7 @@ pub fn zero_grad(mut model: Model) {
 }
 
 /// Accumulates gradients of the mean loss from the last forward pass with targets.
-pub fn backward(mut model: Model, tasks: Tasks) waits {
+pub fn backward(mut model: Model, tasks: Tasks) {
     if float.eq(model.mean_loss, -1.0f32) || list.len(model.parts) == 0 {
         fail("GPT-2 backward needs a forward pass with targets")
     }
@@ -766,7 +766,7 @@ fn unused_adam() -> Adam {
 }
 
 /// Applies one AdamW step with bias correction for step `step` (counted from 1).
-pub fn update(mut model: Model, tasks: Tasks, opt: Adam, step: u32) waits {
+pub fn update(mut model: Model, tasks: Tasks, opt: Adam, step: u32) {
     let tf: f32 = float.from_int(step)
     let c1 = 1.0f32 - std.float.pow_f32(opt.beta1, tf)
     let c2 = 1.0f32 - std.float.pow_f32(opt.beta2, tf)

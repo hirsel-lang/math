@@ -292,8 +292,8 @@ pub fn train(mut t: Training) -> Result[(), String] {
 pub fn train_with(
     mut t: Training,
     workers: u64,
-    each: scoped fn(take List[Part]) -> List[List[f32]] waits,
-) -> Result[(), String] waits {
+    each: scoped fn(take List[Part]) -> List[List[f32]],
+) -> Result[(), String] {
     prepare(mut t)?
     run_with(mut t.plan, workers, each)?
     t.completed += 1

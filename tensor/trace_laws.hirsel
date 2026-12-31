@@ -120,7 +120,7 @@ fn cnn_trace(
 }
 
 @test
-pub fn ten_steps_match_optimizer_and_cnn_traces(vectors: Dir) -> Result[(), String] waits {
+pub fn ten_steps_match_optimizer_and_cnn_traces(vectors: Dir) -> Result[(), String] {
     let mut raw: Bytes = []
     std.file.read_bounded(vectors, mut raw, "traces.bin", 4000000)
         ?=> |_| "could not read traces.bin"

@@ -7,7 +7,7 @@ fn compare_step(
     cpu: tensor.Training,
     loss: f32,
     step: u64,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let reference = float.widen(tensor.observation(cpu, 0)?[0])
     let delta = float.abs(float.widen(loss) - reference)
     if !(delta <= 0.0005 * (1.0 + float.abs(reference))) {
@@ -46,7 +46,7 @@ fn evaluate(
     m: digits.main.Model,
     set: digits.main.Digits,
     mut trained: Plan,
-) -> Result[u64, String] waits {
+) -> Result[u64, String] {
     let mut classifier = checked_plan(f, out, m.graph, [m.logits], cfg)?
     let connections = tensor.connections(m.updates)
     for i in 0u64 .. list.len(connections) {
@@ -85,7 +85,7 @@ pub fn digit_optimizer(
     clock: Clock,
     device: Dir,
     out: Stdout,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let cfg = mode(f, device, out)?
     let mut selection: Bytes = []
     let _ = result.unwrap(std.file.read(device, mut selection, "mode"))

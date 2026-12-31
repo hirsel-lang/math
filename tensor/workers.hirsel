@@ -312,7 +312,7 @@ fn packed_right(step: Step, buffers: List[Buffer]) -> Shared[List[f32]] {
     shared.new(take panels)
 }
 
-fn run_share(mut p: Plan, i: u64, each: scoped fn(take List[Part]) -> List[List[f32]] waits) waits {
+fn run_share(mut p: Plan, i: u64, each: scoped fn(take List[Part]) -> List[List[f32]]) {
     let slot = p.steps[i].out
     let mut out = if list.contains(p.shares[i].slots, slot) {
         list.filled(list.len(data(p.buffers[slot])), 0.0f32)
@@ -343,21 +343,21 @@ fn run_share(mut p: Plan, i: u64, each: scoped fn(take List[Part]) -> List[List[
 
 /// Like `run`, with large steps split into up to `workers` parts. `each` runs the parts of one
 /// step, in tasks of its choice, and returns their results in the same order:
-/// `fn(take parts) waits { task.map(workers, take parts, fn(take p) {
+/// `fn(take parts) { task.map(workers, take parts, fn(take p) {
 /// task.spawn_unit(tasks, bytes tensor.part_bytes(p), take p, tensor.run_part) }) }`.
 /// The outputs are the same to the bit for every number of workers.
 pub fn run_with(
     mut p: Plan,
     workers: u64,
-    each: scoped fn(take List[Part]) -> List[List[f32]] waits,
-) -> Result[(), String] waits {
+    each: scoped fn(take List[Part]) -> List[List[f32]],
+) -> Result[(), String] {
     begin(mut p)?
     share_out(mut p, workers, LEAST)
     run_shares(mut p, each)
     Ok(())
 }
 
-fn run_shares(mut p: Plan, each: scoped fn(take List[Part]) -> List[List[f32]] waits) waits {
+fn run_shares(mut p: Plan, each: scoped fn(take List[Part]) -> List[List[f32]]) {
     for i in 0u64 .. list.len(p.steps) {
         if list.len(p.shares[i].jobs) == 0 {
             run_step(mut p, i)

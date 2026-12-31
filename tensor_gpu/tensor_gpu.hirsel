@@ -25,7 +25,7 @@ fn map_gfx(take e: gfx.GfxError) -> String {
     text_error("tensor_gpu: gfx", e)
 }
 
-fn make_context(f: Foreign[gfx.Gfx], require_gpu: bool) -> Result[gfx.Context, String] waits {
+fn make_context(f: Foreign[gfx.Gfx], require_gpu: bool) -> Result[gfx.Context, String] {
     let flags = if require_gpu {
         gfx.FLAG_HEADLESS | gfx.FLAG_GPU_REQUIRED
     } else {
@@ -34,7 +34,7 @@ fn make_context(f: Foreign[gfx.Gfx], require_gpu: bool) -> Result[gfx.Context, S
     Ok(gfx.create(f, 8, 8, flags, "hirsel tensor GPU", []) ?=> map_gfx)
 }
 
-pub fn adapter(f: Foreign[gfx.Gfx], require_gpu: bool) -> Result[Adapter, String] waits {
+pub fn adapter(f: Foreign[gfx.Gfx], require_gpu: bool) -> Result[Adapter, String] {
     let ctx = make_context(f, require_gpu)?
     let limits = gfx.compute_capabilities(ctx) ?=> map_gfx
     Ok(Adapter(
@@ -109,7 +109,7 @@ fn schedule(
     g: tensor.Graph,
     outputs: List[tensor.Value],
     fast_products: bool,
-) -> Result[Schedule, String] waits {
+) -> Result[Schedule, String] {
     let caps = gfx.compute_capabilities(ctx) ?=> map_gfx
     // The Metal encoder dispatches exactly 64 threads per group.
     build_schedule(g, outputs, fast_products, caps.backend_id != gfx.BACKEND_METAL)
@@ -121,7 +121,7 @@ fn allocate(
     outputs: List[tensor.Value],
     config: Config,
     s: Schedule,
-) -> Result[Plan, String] waits {
+) -> Result[Plan, String] {
     let mut ctx = take context
     let caps = gfx.compute_capabilities(ctx) ?=> map_gfx
     let nodes = tensor.nodes(g)
@@ -261,7 +261,7 @@ pub fn plan(
     g: tensor.Graph,
     outputs: List[tensor.Value],
     config: Config,
-) -> Result[Plan, String] waits {
+) -> Result[Plan, String] {
     let ctx = make_context(f, config.require_gpu)?
     let s = schedule(ctx, g, outputs, false)?
     allocate(take ctx, g, outputs, config, s)
@@ -274,7 +274,7 @@ pub fn plan_fast_products(
     g: tensor.Graph,
     outputs: List[tensor.Value],
     config: Config,
-) -> Result[Plan, String] waits {
+) -> Result[Plan, String] {
     let ctx = make_context(f, config.require_gpu)?
     let s = schedule(ctx, g, outputs, true)?
     allocate(take ctx, g, outputs, config, s)
@@ -307,11 +307,11 @@ pub fn carry(mut p: Plan, name: String, index: u64) -> Result[(), String] {
     Ok(())
 }
 
-pub fn feed(mut p: Plan, name: String, data: List[f32]) -> Result[(), String] waits {
+pub fn feed(mut p: Plan, name: String, data: List[f32]) -> Result[(), String] {
     stage(mut p, name, data)
 }
 
-fn stage(mut p: Plan, name: String, data: List[f32]) -> Result[(), String] waits {
+fn stage(mut p: Plan, name: String, data: List[f32]) -> Result[(), String] {
     if p.lost {
         return Error("tensor_gpu: plan lost")
     }
@@ -358,7 +358,7 @@ fn submit(
     mut p: Plan,
     clock: Clock,
     take enc: gfx.gfx_core_cmd.Encoder,
-) -> Result[u64, String] waits {
+) -> Result[u64, String] {
     let start = host.mono_ns(clock)
     p.lost = true
     let ticket = gfx.compute_submit(mut p.ctx, gfx.gfx_core_cmd.finish(take enc)) ?=> map_gfx
@@ -368,7 +368,7 @@ fn submit(
         mut p.ctx,
         ticket,
         p.timeout_ns,
-        scoped fn(ns: u64) waits {
+        scoped fn(ns: u64) {
             std.clock.sleep_ns(clock, ns)
         },
     )
@@ -380,7 +380,7 @@ fn submit(
     Ok(host.mono_ns(clock) - start)
 }
 
-fn dispatch(mut p: Plan, clock: Clock) -> Result[(), String] waits {
+fn dispatch(mut p: Plan, clock: Clock) -> Result[(), String] {
     let mut i = 0u64
     let mut base = 0u64
     let mut enc = gfx.gfx_core_cmd.new_encoder(8192)
@@ -526,13 +526,13 @@ fn bias(p: Plan) -> Result[Option[(f32, f32)], String] {
     Ok(None)
 }
 
-pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] waits {
+pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] {
     p.samples = []
     p.compute_ns = 0.0
     step(mut p, clock)
 }
 
-fn step(mut p: Plan, clock: Clock) -> Result[(), String] waits {
+fn step(mut p: Plan, clock: Clock) -> Result[(), String] {
     if p.lost {
         return Error("tensor_gpu: plan lost")
     }
@@ -566,7 +566,7 @@ fn step(mut p: Plan, clock: Clock) -> Result[(), String] waits {
     Ok(())
 }
 
-pub fn output(mut p: Plan, clock: Clock, index: u64) -> Result[List[f32], String] waits {
+pub fn output(mut p: Plan, clock: Clock, index: u64) -> Result[List[f32], String] {
     if p.lost || !p.ready || index >= list.len(p.outputs) {
         return Error("tensor_gpu: unavailable output")
     }
@@ -613,7 +613,7 @@ fn training_outputs(
     take outputs
 }
 
-fn connect(mut p: Plan, updates: tensor.Updates, first: u64) -> Result[(), String] waits {
+fn connect(mut p: Plan, updates: tensor.Updates, first: u64) -> Result[(), String] {
     let connections = tensor.connections(updates)
     for i in 0u64 .. list.len(connections) {
         let c = connections[i]
@@ -635,7 +635,7 @@ pub fn training_plan(
     updates: tensor.Updates,
     observations: List[tensor.Value],
     config: Config,
-) -> Result[Plan, String] waits {
+) -> Result[Plan, String] {
     let outputs = training_outputs(updates, observations)
     let mut p = plan(f, g, outputs, config)?
     connect(mut p, updates, list.len(observations))?

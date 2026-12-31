@@ -10,14 +10,14 @@ pub type Digits {
     labels: List[u64]
 }
 
-fn read(d: Dir, path: String, limit: u64) -> Result[Bytes, String] waits {
+fn read(d: Dir, path: String, limit: u64) -> Result[Bytes, String] {
     let mut raw: Bytes = []
     std.file.read_bounded(d, mut raw, path, limit)
         ?=> |_| "cannot read \(path) within \(limit) bytes"
     Ok(take raw)
 }
 
-pub fn uci(d: Dir, path: String) -> Result[Digits, String] waits {
+pub fn uci(d: Dir, path: String) -> Result[Digits, String] {
     let count = TRAIN + TEST
     let raw = read(d, path, count * 65)?
     if list.len(raw) != count * 65 {
@@ -52,7 +52,7 @@ fn big_endian(raw: Bytes, start: u64) -> u64 {
     v
 }
 
-fn mnist(d: Dir, images: String, classes: String, count: u64) -> Result[Digits, String] waits {
+fn mnist(d: Dir, images: String, classes: String, count: u64) -> Result[Digits, String] {
     let x = read(d, images, 16 + 60000 * 784)?
     let y = read(d, classes, 8 + 60000)?
     if list.len(x) < 16

@@ -58,7 +58,7 @@ fn block_loss(mut g: Graph, w: List[Value]) -> Result[Value, String] {
 }
 
 @test
-pub fn tied_block_matches_gpt2_loss_and_gradients(tasks: Tasks) -> Result[(), String] waits {
+pub fn tied_block_matches_gpt2_loss_and_gradients(tasks: Tasks) -> Result[(), String] {
     let c = gpt2.model.Config(
         max_seq_len: 4,
         vocab_size: 11,

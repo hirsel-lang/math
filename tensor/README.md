@@ -190,7 +190,7 @@ the parts of one step, runs them, and returns their results in the same order.
 tensor.run_with(
     mut p,
     4,
-    fn(take parts) waits {
+    fn(take parts) {
         task.map(
             4,
             take parts,

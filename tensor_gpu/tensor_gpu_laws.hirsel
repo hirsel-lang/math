@@ -1,10 +1,10 @@
-fn report(out: Stdout, text: String) waits {
+fn report(out: Stdout, text: String) {
     if let Error(_) = stdout.write_line(out, text) {
         fail("writing receipt")
     }
 }
 
-fn mode(f: Foreign[gfx.Gfx], device: Dir, out: Stdout) -> Result[Config, String] waits {
+fn mode(f: Foreign[gfx.Gfx], device: Dir, out: Stdout) -> Result[Config, String] {
     let mut raw: Bytes = []
     let _ = result.unwrap(std.file.read(device, mut raw, "mode"))
     let required = raw == b"gpu"
@@ -32,7 +32,7 @@ fn checked_plan(
     g: tensor.Graph,
     outputs: List[tensor.Value],
     config: Config,
-) -> Result[Plan, String] waits {
+) -> Result[Plan, String] {
     let ctx = make_context(f, config.require_gpu)?
     let s = schedule(ctx, g, outputs, false)?
     for module in s.modules {
@@ -54,7 +54,7 @@ fn product_words(
     m: u64,
     n: u64,
     k: u64,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut g = tensor.new()
     let mut rng = std.rand.new(77, 13)
     let a = tensor.uniform(mut rng, [2, k, m], -1.0f32, 1.0f32)?
@@ -105,7 +105,7 @@ fn contiguous_product_words(
     m: u64,
     n: u64,
     k: u64,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut g = tensor.new()
     let mut rng = std.rand.new(91, 29)
     let a = tensor.uniform(mut rng, [m, k], -1.0f32, 1.0f32)?
@@ -135,7 +135,7 @@ pub fn tiles_tail_and_carry(
     clock: Clock,
     device: Dir,
     out: Stdout,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let cfg = mode(f, device, out)?
     // Masked and full panels, square, tall and wide, with odd tails. One panel
     // resumes after 8192 terms. The last two are direct.
@@ -360,7 +360,7 @@ fn compare(
     cfg: Config,
     program: tensor.cases.Case,
     trial: u64,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut g = clone(program.graph)
     let mut requested: List[tensor.Value] = []
     let n = list.len(tensor.nodes(g))
@@ -420,7 +420,7 @@ pub fn random_forward_and_reverse(
     clock: Clock,
     device: Dir,
     out: Stdout,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let cfg = mode(f, device, out)?
     let mut rng = std.rand.new(94813, 3327)
     let mut programs: List[tensor.cases.Case] = []
@@ -447,7 +447,7 @@ pub fn exact_views_and_winners(
     clock: Clock,
     device: Dir,
     out: Stdout,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let cfg = mode(f, device, out)?
     let mut g = tensor.new()
     let x = tensor.input(mut g, "x", [2, 3])?
@@ -497,7 +497,7 @@ pub fn momentum_and_split_batches(
     clock: Clock,
     device: Dir,
     out: Stdout,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let cfg = mode(f, device, out)?
     let mut g = tensor.new()
     let x = tensor.input(mut g, "w", [137])?
@@ -538,7 +538,7 @@ pub fn padded_pool_and_deadline(
     clock: Clock,
     device: Dir,
     out: Stdout,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let cfg = mode(f, device, out)?
     let mut g = tensor.new()
     let x = tensor.input(mut g, "x", [1, 1, 1, 1])?

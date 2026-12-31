@@ -114,7 +114,7 @@ fn check_plans(
     feeds: List[Feed],
     mut rng: std.rand.Pcg,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut few: List[tensor.Value] = [loss, tensor.Value(id: std.rand.below(mut rng, loss.id + 1))]
     let mut inputs: List[tensor.Value] = []
     for i in 0u64 .. list.len(tensor.nodes(g)) {
@@ -176,7 +176,7 @@ fn check_plans(
 @test
 pub fn random_programs_match_fp64_and_central_differences(
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut rng = std.rand.new(94813, 3327)
     let mut coverage = Coverage(forward: [], reverse: [], ranks: [])
     let mut programs: List[cases.Case] = []
