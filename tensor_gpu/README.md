@@ -68,7 +68,9 @@ or out-of-range indices fail without advancing the step. The returned
 one by its original plan index, with no transfer or submission. It rejects
 unrequested indices and results belonging to another plan, a previous run,
 or a plan that has since received a feed or failed during execution.
-A zero-length output is a valid, empty list.
+A zero-length output is a valid, empty list. To retain the entire ordered
+batch across steps, call `into_values(p, take batch)` while it is current.
+This moves out the host lists without copying their contents.
 
 Input copies share the first dispatch submission when they fit. Requested
 copies share the last dispatch submission, including a barrier before the
@@ -129,7 +131,9 @@ The [tensor benchmark](bench/README.md) runs CPU and GPU plans on the same
 inputs. It checks every output against an integer reference and times setup,
 first use, repeated dispatch, readback and a separate device timestamp.
 It covers the 255, 256 and 257 row boundaries for 520-term reductions and
-matrix products with one or four output columns.
+matrix products with one or four output columns. Its `sequence` mode
+times creation through 64 changing inputs on GPU, single-thread CPU and
+parallel CPU, with persistent weights and an optional carried state.
 
 ## Reference measurements
 

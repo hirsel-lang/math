@@ -41,3 +41,29 @@ fn geometry_and_answers() -> Result[(), String] {
     }
     Ok(())
 }
+
+@test
+fn changing_inputs_and_carry(clock: Clock, tasks: Tasks, pool: Cores) -> Result[(), String] {
+    let rows = 257u64
+    let data = inputs(rows + STEPS - 1, 4, TERMS, 5)
+    for mixed in [false, true] {
+        let s = sequence(rows, 4, TERMS, mixed)?
+        for i in 1u64 .. STEPS {
+            assert(!result.is_ok(verify(changing(s, data, i - 1), changing(s, data, i))))
+        }
+        let mut serial = cpu_sequence(clock, tasks, pool, s, data, false)?
+        let parallel = cpu_sequence(clock, tasks, pool, s, data, true)?
+        verify_sequence(s, data, serial)?
+        verify_sequence(s, data, parallel)?
+        assert(parallel.calls[0].jobs >= 2 && serial.calls[0].jobs == 0)
+        if mixed {
+            assert(list.is_empty(serial.calls[2].values))
+            assert(s.requests[63] == [2u64, 0u64])
+            list.swap(mut serial.calls[63].values, 0, 1)
+        } else {
+            serial.calls[63].values[0][4 * rows - 1] += 1.0f32
+        }
+        assert(!result.is_ok(verify_sequence(s, data, serial)))
+    }
+    Ok(())
+}

@@ -3,16 +3,16 @@ pkg_v1.Package(
     version: "1.0.0",
     min_hirsel: "0.6.0",
     charge: ChargeV1,
-    sources: [("main.hirsel", "main")],
+    sources: [("main.hirsel", "main"), ("sequence.hirsel", "main")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("tensor", Path(package: "hirsel.ai/tensor", major: 1, path: "../../tensor", authority: [])),
         ("gpu", Path(package: "hirsel.ai/tensor_gpu", major: 1, path: "..", authority: [Clock, Foreign])),
     ],
-    tests: Some(Tests(sources: [("laws.hirsel", "main")], grants: [], runs: [])),
+    tests: Some(Tests(sources: [("laws.hirsel", "main")], grants: [Clock, Tasks, Cores(4)], runs: [])),
     build: Some(Build(root_limit: Some(536870912))),
     program: Some(Program(
         module: Some("main"),
-        grants: Some([Args, Stdout, Clock, Foreign("hirsel.ai/gfx@1/gfx/Gfx")]),
+        grants: Some([Args, Stdout, Clock, Tasks, Cores(4), Foreign("hirsel.ai/gfx@1/gfx/Gfx")]),
     )),
 )

@@ -670,7 +670,13 @@ pub fn requested_outputs(
     let _ = run(mut other, clock, [])?
     let other_read = run(mut other, clock, [0])?
     assert(!result.is_ok(output(other, pair, 0)))
-    assert(float.eq(output(other, other_read, 0)?[0], 10.0f32))
+    assert(!result.is_ok(into_values(other, take pair)))
+    assert(!result.is_ok(into_values(p, take one)))
+    let owned = into_values(other, take other_read)?
+    feed(mut other, "x", list.filled(65, 99.0f32))?
+    let more = run(mut other, clock, [0])?
+    assert(float.eq(output(other, more, 0)?[0], 99.0f32))
+    assert(float.eq(owned[0][0], 10.0f32))
     p.budget = 1
     p.commands[1].groups = 0
     let submitted = submissions(p)

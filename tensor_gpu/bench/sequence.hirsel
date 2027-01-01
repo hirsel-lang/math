@@ -1,0 +1,273 @@
+const STEPS: u64 = 64
+
+const WORKERS: u64 = 4
+
+type Sequence {
+    graph: tensor.Graph,
+    outputs: List[tensor.Value],
+    requests: List[List[u64]],
+    reset: List[f32],
+    rows: u64,
+    columns: u64,
+    terms: u64,
+    mixed: bool
+}
+
+type Call {
+    elapsed: u64,
+    jobs: u64,
+    stats: Option[gpu.Transfers],
+    values: List[List[f32]]
+}
+
+type Trace {
+    setup: u64,
+    calls: List[Call]
+}
+
+fn sequence(rows: u64, columns: u64, terms: u64, mixed: bool) -> Result[Sequence, String] {
+    let mut g = tensor.new()
+    let z = product(mut g, rows, columns, terms)?
+    let mut outputs: List[tensor.Value] = [z]
+    let mut reset: List[f32] = []
+    if mixed {
+        let dims: List[u64] = if columns == 0 { [rows] } else { [rows, columns] }
+        let state = tensor.input(mut g, "state", dims)?
+        let next = tensor.binary(mut g, tensor.Add, state, z)?
+        outputs = [next, z, state]
+        reset = list.filled(rows * std.order.max(columns, 1u64), 0.0f32)
+    }
+    let mut requests: List[List[u64]] = []
+    for i in 0u64 .. STEPS {
+        let select: List[u64] = if mixed {
+            match i % 4 {
+                0 => [1],
+                1 => [0],
+                2 => [],
+                _ => [2, 0],
+            }
+        } else {
+            [0]
+        }
+        list.push(mut requests, take select)
+    }
+    Ok(Sequence(
+        graph: take g, outputs: take outputs, requests: take requests, reset: take reset,
+        rows, columns, terms, mixed,
+    ))
+}
+
+fn changing(s: Sequence, data: Inputs, i: u64) -> View[List[f32]] in data {
+    list.slice(data.values, i * s.terms, (i + s.rows) * s.terms)
+}
+
+fn cpu_sequence(
+    clock: Clock,
+    tasks: Tasks,
+    pool: Cores,
+    s: Sequence,
+    data: Inputs,
+    parallel: bool,
+) -> Result[Trace, String] {
+    let mut calls: List[Call] = list.with_capacity(STEPS)
+    let start = host.mono_ns(clock)
+    let mut p = tensor.plan(s.graph, s.outputs)?
+    if s.mixed {
+        tensor.carry(mut p, "state", 0)?
+    }
+    if s.columns != 0 {
+        tensor.feed(mut p, "w", data.weights)?
+    }
+    let setup = host.mono_ns(clock) - start
+    for i in 0u64 .. STEPS {
+        if s.mixed && i % 8 == 0 {
+            tensor.feed(mut p, "state", s.reset)?
+        }
+        tensor.feed(mut p, "x", changing(s, data, i))?
+        let mut jobs = 0u64
+        if parallel {
+            tensor.run_with(
+                mut p,
+                WORKERS,
+                scoped fn(take parts) {
+                    jobs += list.len(parts)
+                    task.map(
+                        WORKERS,
+                        take parts,
+                        fn(take q) {
+                            task.spawn_unit_on(tasks, pool, bytes tensor.part_bytes(q), take q, tensor.run_part)
+                        },
+                    )
+                },
+            )?
+        } else {
+            tensor.run(mut p)?
+        }
+        let mut values: List[List[f32]] = list.with_capacity(list.len(s.requests[i]))
+        for index in s.requests[i] {
+            list.push(mut values, tensor.output(p, index)?)
+        }
+        let elapsed = host.mono_ns(clock) - start
+        list.push(mut calls, Call(elapsed, jobs, stats: None, values: take values))
+    }
+    Ok(Trace(setup, calls: take calls))
+}
+
+fn gpu_sequence(
+    f: Foreign[gpu.Gfx],
+    clock: Clock,
+    s: Sequence,
+    data: Inputs,
+    hardware: bool,
+) -> Result[Trace, String] {
+    let config = gpu.Config(require_gpu: hardware, timeout_ns: 0)
+    let mut calls: List[Call] = list.with_capacity(STEPS)
+    let start = host.mono_ns(clock)
+    let mut p = gpu.plan(f, s.graph, s.outputs, config)?
+    if s.mixed {
+        gpu.carry(mut p, "state", 0)?
+    }
+    if s.columns != 0 {
+        gpu.feed(mut p, "w", data.weights)?
+    }
+    let setup = host.mono_ns(clock) - start
+    for i in 0u64 .. STEPS {
+        if s.mixed && i % 8 == 0 {
+            gpu.feed(mut p, "state", s.reset)?
+        }
+        gpu.feed(mut p, "x", changing(s, data, i))?
+        let batch = gpu.run(mut p, clock, s.requests[i])?
+        let stats = gpu.transfers(batch)
+        let values = gpu.into_values(p, take batch)?
+        let elapsed = host.mono_ns(clock) - start
+        list.push(mut calls, Call(elapsed, jobs: 0, stats: Some(stats), values: take values))
+    }
+    Ok(Trace(setup, calls: take calls))
+}
+
+fn verify_sequence(s: Sequence, data: Inputs, trace: Trace) -> Result[(), String] {
+    let width = std.order.max(1u64, s.columns)
+    let n = width * s.rows
+    let mut state = list.filled(n, 0.0f32)
+    if list.len(trace.calls) != STEPS {
+        return Error("incomplete sequence")
+    }
+    for i in 0u64 .. STEPS {
+        let call = trace.calls[i]
+        let selection = s.requests[i]
+        if list.len(call.values) != list.len(selection) {
+            return Error("wrong result count at step \(i+1)")
+        }
+        let mut uploads = s.rows * s.terms
+        if i == 0 {
+            uploads += s.columns * s.terms
+        }
+        if s.mixed && i % 8 == 0 {
+            list.fill_slice(mut state, 0, n, 0.0f32)
+            uploads += n
+        }
+        if let Some(stats) = call.stats {
+            let downloads = 4 * n * list.len(selection)
+            if stats.generation != i + 1 || stats.upload_bytes != 4 * uploads
+                || stats.download_bytes != downloads || stats.download_chunks != (downloads + 4194303) / 4194304 {
+                return Error("wrong generation, byte or chunk count at step \(i+1)")
+            }
+        }
+        let product = list.slice(data.expected, i * width, i * width + n)
+        for j in 0u64 .. list.len(selection) {
+            let actual = call.values[j]
+            if list.len(actual) != n {
+                return Error("wrong length at step \(i+1) output \(selection[j])")
+            }
+            for k in 0u64 .. n {
+                let expected = if !s.mixed || selection[j] == 1 {
+                    product[k]
+                } else if selection[j] == 2 {
+                    state[k]
+                } else {
+                    state[k] + product[k]
+                }
+                if float.to_bits32(actual[k]) != float.to_bits32(expected) {
+                    return Error("step \(i+1) output \(selection[j]) word \(k): \(actual[k]) vs \(expected)")
+                }
+            }
+        }
+        if s.mixed {
+            for k in 0u64 .. n {
+                state[k] += product[k]
+            }
+        }
+    }
+    Ok(())
+}
+
+fn record(
+    out: Stdout,
+    round: u64,
+    engine: String,
+    s: Sequence,
+    data: Inputs,
+    trace: Trace,
+) -> Result[(), String] {
+    verify_sequence(s, data, trace)?
+    let mode = if s.mixed { "carry" } else { "host" }
+    for i in 0u64 .. STEPS {
+        let call = trace.calls[i]
+        let requested = s.requests[i]
+        let reads = match list.len(requested) {
+            0 => "none",
+            1 => "\(requested[0])",
+            _ => "\(requested[0])+\(requested[1])",
+        }
+        let metrics = if let Some(stats) = call.stats {
+            "\(stats.upload_bytes),\(stats.download_bytes),\(stats.download_chunks),\(stats.submissions)"
+        } else {
+            ",,,"
+        }
+        line(out, "\(round),\(s.rows),\(s.columns),\(s.terms),\(mode),\(engine),\(i+1),\(reads),\(trace.setup),\(call.elapsed),\(call.jobs),\(metrics),\(data.checksum)")?
+    }
+    Ok(())
+}
+
+fn sequences(
+    f: Foreign[gpu.Gfx],
+    clock: Clock,
+    out: Stdout,
+    tasks: Tasks,
+    pool: Cores,
+    hardware: bool,
+    adapter: gpu.Adapter,
+) -> Result[(), String] {
+    line(out, "adapter=\(adapter.name) vendor=\(adapter.vendor_id) driver=\(adapter.driver_version) type=\(adapter.device_type) cores=\(cores.available(pool)) steps=\(STEPS)")?
+    line(out, "round,rows,columns,terms,mode,engine,step,reads,setup_ns,elapsed_ns,jobs,upload_bytes,download_bytes,chunks,submissions,checksum")?
+    let mut cases: List[(u64, u64, u64)] = []
+    for (rows, columns) in shapes(false) {
+        list.push(mut cases, (rows, columns, TERMS))
+    }
+    list.push(mut cases, (4096, 4, TERMS))
+    list.push(mut cases, (128, 128, TERMS))
+    list.push(mut cases, (4, 4096, TERMS))
+    list.push(mut cases, (768, 768, TERMS))
+    list.push(mut cases, (768, 768, 768))
+    for j in 0u64 .. list.len(cases) {
+        let (rows, columns, terms) = cases[j]
+        let data = inputs(rows + STEPS - 1, columns, terms, j)
+        for mixed in [false, true] {
+            let s = sequence(rows, columns, terms, mixed)?
+            for round in 0u64 .. 6 {
+                for k in 0u64 .. 3 {
+                    let engine = (j + round + if round < 3 { k } else { 2 - k }) % 3
+                    if engine == 0 {
+                        let trace = gpu_sequence(f, clock, s, data, hardware)?
+                        record(out, round, "gpu", s, data, trace)?
+                    } else {
+                        let trace = cpu_sequence(clock, tasks, pool, s, data, engine == 2)?
+                        let name = if engine == 2 { "parallel" } else { "cpu" }
+                        record(out, round, name, s, data, trace)?
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}

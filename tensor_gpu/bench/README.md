@@ -4,15 +4,54 @@ Run from the math workspace on a machine with GPU timestamp support.
 
 ```sh
 hirsel test tensor_gpu/bench --frozen --exact local/tensor_gpu_bench@1/main/geometry_and_answers
+hirsel test tensor_gpu/bench --frozen --exact local/tensor_gpu_bench@1/main/changing_inputs_and_carry --grant Clock --grant Tasks --grant Cores=4
 hirsel build tensor_gpu/bench --release --frozen -o tensor-bench
 ./tensor-bench gpu > tensor-results.csv
 ./tensor-bench gpu crossover > tensor-crossover.csv
+./tensor-bench gpu sequence > tensor-sequence.csv
 ```
 
-The program declares its arguments, output, clock and gfx grants. The
+The program declares arguments, output, clock, gfx, tasks and four cores. The
 `gpu` argument requires hardware. Pass `software` with a software Vulkan
 driver selected to measure a CPU adapter. The first output line identifies
 the adapter. The remaining lines are CSV, with times in nanoseconds.
+
+## Changing inputs with persistent weights
+
+`sequence` compares strict GPU, serial CPU and CPU with up to four workers.
+Each shape uses six rounds with all six engine orders. `jobs` records the
+number of parts actually spawned. The CPU planner can keep small steps serial.
+Use four distinct physical cores and record host load and adapter details.
+
+Each round creates a plan from an existing graph and feeds the weights once.
+An input window advances one whole row for each of 64 calls. The `host`
+graph requests the product or row sum on every step. The `carry` graph
+returns `[next, product, state]`, where `next = state + product`. It carries
+`next` back into `state` except when a fresh zero state is fed on steps 1,
+9, 17 and so on. Requests rotate through `[1]`, `[0]`, `[]`, `[2, 0]`.
+The final pair observes both the incoming and outgoing state.
+
+`elapsed_ns` starts immediately before plan creation and ends after delivery
+of all requested owned host lists for that call. It includes setup, feeds,
+execution, transfers, waits and retaining the preceding results. `setup_ns`
+is the prefix through binding the weights, including carry configuration.
+Read `elapsed_ns` directly at steps 1, 2, 4, 8, 16, 32 and 64. Compare
+within a shape and mode. Report a crossover only at measured lengths.
+Adapter identification, graph creation, oracle preparation, checking and
+CSV writes are outside timing. Working caches are shared across rounds.
+
+Every result is checked bitwise after timing against integer products and
+their exact carried sums. At most eight 768-term products of factors no
+larger than 30 and 16 accumulate before a reset. Their total is at most
+2,949,120, exactly representable in binary32. GPU rows additionally check
+the generation, upload and download byte counts and the number of bounded
+readback chunks, including zero on unobserved steps.
+
+The sequence covers all nine default shapes, the three equal-work products
+below, and 768 × 768 outputs with both 520 and 768 terms. The two-output
+768 × 768 request crosses the 4 MiB readback boundary.
+
+## Repeated resident inputs
 
 Each of eleven rounds rotates the shapes and alternates CPU and GPU order
 for each shape. The default suite covers nine shapes.

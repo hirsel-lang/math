@@ -25,11 +25,22 @@ pub fn indices(results: Results) -> View[List[u64]] in results {
     results.indices
 }
 
-pub fn output(p: Plan, results: Results, index: u64) -> Result[View[List[f32]] in results, String] {
+fn current(p: Plan, results: Results) -> Result[(), String] {
     if !p.ready || p.lost || results.owner != gfx.context_owner(p.ctx)
         || results.stats.generation != p.completed {
         return Error("tensor_gpu: stale results")
     }
+    Ok(())
+}
+
+pub fn into_values(p: Plan, take results: Results) -> Result[List[List[f32]], String] {
+    current(p, results)?
+    let Results(values: take values, ..) = take results
+    Ok(take values)
+}
+
+pub fn output(p: Plan, results: Results, index: u64) -> Result[View[List[f32]] in results, String] {
+    current(p, results)?
     for i in 0u64 .. list.len(results.indices) {
         if results.indices[i] == index {
             return Ok(list.slice(results.values[i], 0, list.len(results.values[i])))

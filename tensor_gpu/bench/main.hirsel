@@ -57,21 +57,20 @@ fn coefficient(i: u64, salt: u64) -> u64 {
     (i * 7 + i / 11 + salt * 3) % 17
 }
 
-fn workload(rows: u64, columns: u64, salt: u64) -> Result[Case, String] {
-    let mut g = tensor.new()
-    let x = tensor.input(mut g, "x", [rows, TERMS])?
-    let z = if columns == 0 {
-        tensor.reduce(mut g, tensor.Sum, x, [1], false)?
-    } else {
-        let w = tensor.input(mut g, "w", [TERMS, columns])?
-        tensor.matmul(mut g, x, w)?
-    }
-    let mut values: List[f32] = list.with_capacity(rows * TERMS)
-    for i in 0u64 .. rows * TERMS {
+type Inputs {
+    values: List[f32],
+    weights: List[f32],
+    expected: List[f32],
+    checksum: u64
+}
+
+fn inputs(rows: u64, columns: u64, terms: u64, salt: u64) -> Inputs {
+    let mut values: List[f32] = list.with_capacity(rows * terms)
+    for i in 0u64 .. rows * terms {
         list.push(mut values, float.from_int(input_value(i, salt)))
     }
-    let mut weights: List[f32] = list.with_capacity(TERMS * columns)
-    for i in 0u64 .. TERMS * columns {
+    let mut weights: List[f32] = list.with_capacity(terms * columns)
+    for i in 0u64 .. terms * columns {
         list.push(mut weights, float.from_int(coefficient(i, salt)))
     }
     let width = std.order.max(columns, 1u64)
@@ -80,18 +79,36 @@ fn workload(rows: u64, columns: u64, salt: u64) -> Result[Case, String] {
     for r in 0u64 .. rows {
         for c in 0u64 .. width {
             let mut sum = 0u64
-            for k in 0u64 .. TERMS {
+            for k in 0u64 .. terms {
                 let factor = if columns == 0 {
                     1u64
                 } else {
                     coefficient(k * columns + c, salt)
                 }
-                sum += input_value(r * TERMS + k, salt) * factor
+                sum += input_value(r * terms + k, salt) * factor
             }
             checksum += (1 + r * width + c) * sum
             list.push(mut expected, float.from_int(sum))
         }
     }
+    Inputs(values: take values, weights: take weights, expected: take expected, checksum)
+}
+
+fn product(mut g: tensor.Graph, rows: u64, columns: u64, terms: u64) -> Result[tensor.Value, String] {
+    let x = tensor.input(mut g, "x", [rows, terms])?
+    if columns == 0 {
+        return tensor.reduce(mut g, tensor.Sum, x, [1], false)
+    }
+    let w = tensor.input(mut g, "w", [terms, columns])?
+    tensor.matmul(mut g, x, w)
+}
+
+fn workload(rows: u64, columns: u64, salt: u64) -> Result[Case, String] {
+    let mut g = tensor.new()
+    let z = product(mut g, rows, columns, TERMS)?
+    let Inputs(values: take values, weights: take weights, expected: take expected, checksum) =
+        inputs(rows, columns, TERMS, salt)
+    let width = std.order.max(columns, 1u64)
     Ok(Case(
         graph: take g,
         result: z,
@@ -234,7 +251,14 @@ fn line(out: Stdout, text: String) -> Result[(), String] {
     Ok(())
 }
 
-pub fn main(argv: Args, out: Stdout, clock: Clock, f: Foreign[gpu.Gfx]) -> Result[(), String] {
+pub fn main(
+    argv: Args,
+    out: Stdout,
+    clock: Clock,
+    f: Foreign[gpu.Gfx],
+    tasks: Tasks,
+    pool: Cores,
+) -> Result[(), String] {
     let Some(mode) = args.get(argv, 0) else {
         return Error("expected gpu or software")
     }
@@ -242,16 +266,19 @@ pub fn main(argv: Args, out: Stdout, clock: Clock, f: Foreign[gpu.Gfx]) -> Resul
     if !hardware && mode != "software" {
         return Error("expected gpu or software")
     }
-    let crossover = match args.get(argv, 1) {
-        None => false,
-        Some("crossover") if args.len(argv) == 2 => true,
-        Some(..) => return Error("optional second argument is crossover"),
-    }
-    let cases = shapes(crossover)
     let adapter = gpu.adapter(f, hardware)?
     if !hardware && adapter.device_type != 4 {
         return Error("expected a software device")
     }
+    if args.len(argv) == 2 && args.get(argv, 1) == Some("sequence") {
+        return sequences(f, clock, out, tasks, pool, hardware, adapter)
+    }
+    let crossover = match args.get(argv, 1) {
+        None => false,
+        Some("crossover") if args.len(argv) == 2 => true,
+        Some(..) => return Error("expected crossover or sequence"),
+    }
+    let cases = shapes(crossover)
     line(
         out, "adapter=\(adapter.name) vendor=\(adapter.vendor_id) driver=\(adapter.driver_version) type=\(adapter.device_type) warmup=\(WARM) iterations=\(REPS)",
     )?
