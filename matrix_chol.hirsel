@@ -29,20 +29,20 @@ pub fn cholesky(take a: Matrix) -> Result[Cholesky, Error] {
             let solved = std.order.min(j, end)
             if j > base {
                 eliminate_strip(mut a.data, n, base, j, cols, base, solved, solved, true, mut strip)
+                mirror(mut a.data, n, base, solved, j, cols)
+                eliminate_strip(
+                    mut a.data,
+                    n,
+                    base,
+                    j,
+                    cols,
+                    solved,
+                    j + cols,
+                    solved,
+                    false,
+                    mut strip,
+                )
             }
-            mirror(mut a.data, n, base, solved, j, cols)
-            eliminate_strip(
-                mut a.data,
-                n,
-                base,
-                j,
-                cols,
-                solved,
-                j + cols,
-                solved,
-                false,
-                mut strip,
-            )
             if j < end {
                 factor_diagonal(mut a.data, n, j, cols)?
             }
@@ -109,11 +109,7 @@ fn factor_few(mut xs: List[f64], n: u64, j: u64, cols: u64) -> Result[(), Error]
             let from = top + p * n + i
             subtract_row(mut xs, at, from, xs[from], cols - i)
         }
-        let d = xs[at]
-        if !float.gt(d, 0.0) || !std.float.is_finite(d) {
-            return Error(NotPositiveDefinite(j + i))
-        }
-        let root = float.sqrt(d)
+        let root = pivot_root(xs[at], j + i)?
         xs[at] = root
         divide_row(mut xs, at + 1, cols - i - 1, root)
         if i % 4 == 3 {
@@ -262,33 +258,68 @@ fn factor_diagonal(mut xs: List[f64], n: u64, j: u64, cols: u64) -> Result[(), E
     if cols != 8 {
         return factor_few(mut xs, n, j, cols)
     }
-    for i in 0u64 .. 8 {
-        let top = (j + i) * n + j
-        let d = xs[top + i]
-        if !float.gt(d, 0.0) || !std.float.is_finite(d) {
-            return Error(NotPositiveDefinite(j + i))
+    let top = j * n + j
+    let bottom = top + 4 * n + 4
+    factor_corner(mut xs, n, j)?
+    let mut r0: Simd[f64, 4] = list.lanes(xs, bottom)
+    let mut r1: Simd[f64, 4] = list.lanes(xs, bottom + n)
+    let mut r2: Simd[f64, 4] = list.lanes(xs, bottom + 2 * n)
+    let mut r3: Simd[f64, 4] = list.lanes(xs, bottom + 3 * n)
+    for k in 0u64 .. 4 {
+        let at = top + k * n
+        let mut row: Simd[f64, 4] = list.lanes(xs, at + 4)
+        for p in 0u64 .. k {
+            let from = top + p * n
+            let f: Simd[f64, 4] = simd.splat(-xs[from + k])
+            row = simd.mul_add(f, list.lanes(xs, from + 4), row)
         }
-        let root = float.sqrt(d)
-        let scale: Simd[f64, 4] = simd.splat(root)
-        let mut low: Simd[f64, 4] = list.lanes(xs, top)
-        let mut high: Simd[f64, 4] = list.lanes(xs, top + 4)
-        low = simd.div(low, scale)
-        high = simd.div(high, scale)
-        list.set_lanes(mut xs, top, low)
-        list.set_lanes(mut xs, top + 4, high)
-        let mut at = top
-        for r in i + 1 .. 8 {
-            at += n
-            let f: Simd[f64, 4] = simd.splat(-xs[top + r])
-            if r < 4 {
-                let row: Simd[f64, 4] = list.lanes(xs, at)
-                list.set_lanes(mut xs, at, simd.mul_add(f, low, row))
-            }
-            let row: Simd[f64, 4] = list.lanes(xs, at + 4)
-            list.set_lanes(mut xs, at + 4, simd.mul_add(f, high, row))
-        }
-        xs[top + i] = root
+        row = simd.div(row, simd.splat(xs[at + k]))
+        list.set_lanes(mut xs, at + 4, row)
+        r0 = simd.mul_add(simd.splat(-simd.extract(row, 0)), row, r0)
+        r1 = simd.mul_add(simd.splat(-simd.extract(row, 1)), row, r1)
+        r2 = simd.mul_add(simd.splat(-simd.extract(row, 2)), row, r2)
+        r3 = simd.mul_add(simd.splat(-simd.extract(row, 3)), row, r3)
     }
+    list.set_lanes(mut xs, bottom, r0)
+    list.set_lanes(mut xs, bottom + n, r1)
+    list.set_lanes(mut xs, bottom + 2 * n, r2)
+    list.set_lanes(mut xs, bottom + 3 * n, r3)
+    factor_corner(mut xs, n, j + 4)?
     mirror_block(mut xs, n, j, 8)
+    Ok(())
+}
+
+fn pivot_root(value: f64, j: u64) -> Result[f64, Error] {
+    if !float.gt(value, 0.0) || !std.float.is_finite(value) {
+        return Error(NotPositiveDefinite(j))
+    }
+    Ok(float.sqrt(value))
+}
+
+fn factor_corner(mut xs: List[f64], n: u64, j: u64) -> Result[(), Error] {
+    let at = j * n + j
+    let mut row0: Simd[f64, 4] = list.lanes(xs, at)
+    let mut row1: Simd[f64, 4] = list.lanes(xs, at + n)
+    let mut row2: Simd[f64, 4] = list.lanes(xs, at + 2 * n)
+    let mut row3: Simd[f64, 4] = list.lanes(xs, at + 3 * n)
+    let root0 = pivot_root(simd.extract(row0, 0), j)?
+    row0 = simd.div(row0, simd.splat(root0))
+    list.set_lanes(mut xs, at, row0)
+    xs[at] = root0
+    row1 = simd.mul_add(simd.splat(-simd.extract(row0, 1)), row0, row1)
+    row2 = simd.mul_add(simd.splat(-simd.extract(row0, 2)), row0, row2)
+    row3 = simd.mul_add(simd.splat(-simd.extract(row0, 3)), row0, row3)
+    let root1 = pivot_root(simd.extract(row1, 1), j + 1)?
+    row1 = simd.div(row1, simd.splat(root1))
+    list.set_lanes(mut xs, at + n, row1)
+    xs[at + n + 1] = root1
+    row2 = simd.mul_add(simd.splat(-simd.extract(row1, 2)), row1, row2)
+    row3 = simd.mul_add(simd.splat(-simd.extract(row1, 3)), row1, row3)
+    let root2 = pivot_root(simd.extract(row2, 2), j + 2)?
+    row2 = simd.div(row2, simd.splat(root2))
+    list.set_lanes(mut xs, at + 2 * n, row2)
+    xs[at + 2 * n + 2] = root2
+    row3 = simd.mul_add(simd.splat(-simd.extract(row2, 3)), row2, row3)
+    xs[at + 3 * n + 3] = pivot_root(simd.extract(row3, 3), j + 3)?
     Ok(())
 }

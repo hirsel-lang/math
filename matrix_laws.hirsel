@@ -56,6 +56,8 @@ pub fn mul_equals_textbook_loop_bitwise() -> Result[(), String] {
         (5u64, 4u64, 8u64),
         (6u64, 7u64, 10u64),
         (7u64, 9u64, 17u64),
+        (16u64, 32u64, 24u64),
+        (31u64, 34u64, 30u64),
         (95u64, 33u64, 15u64),
         (96u64, 127u64, 16u64),
         (97u64, 128u64, 9u64),
@@ -65,8 +67,20 @@ pub fn mul_equals_textbook_loop_bitwise() -> Result[(), String] {
     ] {
         let a = fixture(m, k, 21)
         let b = fixture(k, n, 22)
-        if !all_bits_equal(mul(a, b), textbook_mul(a, b)) {
+        let want = textbook_mul(a, b)
+        if !all_bits_equal(mul(a, b), want) {
             return Error("product tile or strip boundary differs from ascending-k reference")
+        }
+        let mut reused = result.unwrap(zeros(m, n))
+        list.fill_slice(mut reused.data, 0, m * n, std.float.NAN)
+        let admitted = bound bytes 0 {
+            mul_into(mut reused, a, b)
+        }
+        if let Error(_) = admitted {
+            return Error("product into existing storage allocated")
+        }
+        if !all_bits_equal(reused, want) {
+            return Error("product used a previous output cell")
         }
     }
     for n in 5u64 .. 13 {
@@ -553,23 +567,41 @@ pub fn cholesky_factor_and_refusal() -> Result[(), String] {
     if !float.le(max_abs(delta), 7.105427357601002e-15) {
         return Error("upper Cholesky reconstruction")
     }
-    // The rows above a negative cell on the diagonal factor. It lies in turn at every place of a
-    // tile, a strip and a block.
     let half = fixture(70, 70, 31)
     let mut whole = textbook_mul(transpose(half), half)
     for k in 0u64 .. 70 {
         set(mut whole, k, k, get(whole, k, k) + 1.0)
     }
-    for k in 0u64 .. 70 {
-        let mut bad = aligned_copy(whole)
-        set(mut bad, k, k, -1.0)
-        let refused = match cholesky(take bad) {
-            Error(NotPositiveDefinite(at)) => at == k,
-            Ok(..)
-                | Error(matrix.Singular(..) | matrix.RankDeficient(..) | matrix.TooLarge) => false,
+    let mut upper_only = aligned_copy(whole)
+    for i in 0u64 .. 70 {
+        list.fill_slice(mut upper_only.data, i * 70, i, std.float.NAN)
+    }
+    let factor = result.unwrap(cholesky(take upper_only))
+    let mut expected = aligned_copy(whole)
+    textbook_cholesky(mut expected)
+    for i in 0u64 .. 70 {
+        for j in i .. 70 {
+            let want = float.to_bits64(get(expected, i, j))
+            if float.to_bits64(get(factor.factor, i, j)) != want
+                || float.to_bits64(get(factor.factor, j, i)) != want {
+                return Error("Cholesky read the unused triangle or failed to mirror a factor")
+            }
         }
-        if !refused {
-            return Error("a negative diagonal must refuse at row \(k)")
+    }
+    for invalid in [-1.0f64, std.float.INFINITY, std.float.NAN] {
+        for k in 0u64 .. 70 {
+            let mut bad = aligned_copy(whole)
+            set(mut bad, k, k, invalid)
+            let refused = match cholesky(take bad) {
+                Error(NotPositiveDefinite(at)) => at == k,
+                Ok(..)
+                    | Error(
+                        matrix.Singular(..) | matrix.RankDeficient(..) | matrix.TooLarge,
+                    ) => false,
+            }
+            if !refused {
+                return Error("an invalid diagonal must refuse at row \(k)")
+            }
         }
     }
     let bad = from_fixture(2, 2, [1.0, 2.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])

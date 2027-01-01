@@ -276,9 +276,8 @@ fn add_fours(
     let r3 = list.slice(c, c3, c3 + 8)
     let mut lo3: Simd[f64, 4] = list.lanes(r3, 0)
     let mut hi3: Simd[f64, 4] = list.lanes(r3, 4)
-    let mut k = 0u64
-    // The sums are tested for NaN once a turn, so four steps share the test.
-    while count - k >= 4 {
+    for group in 0u64 .. count / 4 {
+        let k = 4 * group
         let s = list.slice(b, 8 * k, 8 * k + 32)
         let low0: Simd[f64, 4] = list.lanes(s, 0)
         let high0: Simd[f64, 4] = list.lanes(s, 4)
@@ -336,7 +335,6 @@ fn add_fours(
         let x33: Simd[f64, 4] = simd.splat(a3[k + 3])
         lo3 = simd.mul_add(x33, low3, lo3)
         hi3 = simd.mul_add(x33, high3, hi3)
-        k += 4
     }
     [lo0, hi0, lo1, hi1, lo2, hi2, lo3, hi3]
 }
@@ -378,13 +376,11 @@ fn add_fours_apart(
     let r3 = list.slice(c, c3, c3 + 8)
     let mut lo3: Simd[f64, 4] = list.lanes(r3, 0)
     let mut hi3: Simd[f64, 4] = list.lanes(r3, 4)
-    let mut k = 0u64
-    // The sums are tested for NaN once a turn, so four steps share the test.
-    while count - k >= 4 {
-        let s0 = list.slice(b, row, row + 8)
+    for group in 0u64 .. count / 4 {
+        let k = 4 * group
+        let low0: Simd[f64, 4] = list.lanes(b, row)
+        let high0: Simd[f64, 4] = list.lanes(b, row + 4)
         row += step
-        let low0: Simd[f64, 4] = list.lanes(s0, 0)
-        let high0: Simd[f64, 4] = list.lanes(s0, 4)
         let x00: Simd[f64, 4] = simd.splat(a0[k])
         lo0 = simd.mul_add(x00, low0, lo0)
         hi0 = simd.mul_add(x00, high0, hi0)
@@ -397,10 +393,9 @@ fn add_fours_apart(
         let x30: Simd[f64, 4] = simd.splat(a3[k])
         lo3 = simd.mul_add(x30, low0, lo3)
         hi3 = simd.mul_add(x30, high0, hi3)
-        let s1 = list.slice(b, row, row + 8)
+        let low1: Simd[f64, 4] = list.lanes(b, row)
+        let high1: Simd[f64, 4] = list.lanes(b, row + 4)
         row += step
-        let low1: Simd[f64, 4] = list.lanes(s1, 0)
-        let high1: Simd[f64, 4] = list.lanes(s1, 4)
         let x01: Simd[f64, 4] = simd.splat(a0[k + 1])
         lo0 = simd.mul_add(x01, low1, lo0)
         hi0 = simd.mul_add(x01, high1, hi0)
@@ -413,10 +408,9 @@ fn add_fours_apart(
         let x31: Simd[f64, 4] = simd.splat(a3[k + 1])
         lo3 = simd.mul_add(x31, low1, lo3)
         hi3 = simd.mul_add(x31, high1, hi3)
-        let s2 = list.slice(b, row, row + 8)
+        let low2: Simd[f64, 4] = list.lanes(b, row)
+        let high2: Simd[f64, 4] = list.lanes(b, row + 4)
         row += step
-        let low2: Simd[f64, 4] = list.lanes(s2, 0)
-        let high2: Simd[f64, 4] = list.lanes(s2, 4)
         let x02: Simd[f64, 4] = simd.splat(a0[k + 2])
         lo0 = simd.mul_add(x02, low2, lo0)
         hi0 = simd.mul_add(x02, high2, hi0)
@@ -429,10 +423,9 @@ fn add_fours_apart(
         let x32: Simd[f64, 4] = simd.splat(a3[k + 2])
         lo3 = simd.mul_add(x32, low2, lo3)
         hi3 = simd.mul_add(x32, high2, hi3)
-        let s3 = list.slice(b, row, row + 8)
+        let low3: Simd[f64, 4] = list.lanes(b, row)
+        let high3: Simd[f64, 4] = list.lanes(b, row + 4)
         row += step
-        let low3: Simd[f64, 4] = list.lanes(s3, 0)
-        let high3: Simd[f64, 4] = list.lanes(s3, 4)
         let x03: Simd[f64, 4] = simd.splat(a0[k + 3])
         lo0 = simd.mul_add(x03, low3, lo0)
         hi0 = simd.mul_add(x03, high3, hi0)
@@ -445,7 +438,6 @@ fn add_fours_apart(
         let x33: Simd[f64, 4] = simd.splat(a3[k + 3])
         lo3 = simd.mul_add(x33, low3, lo3)
         hi3 = simd.mul_add(x33, high3, hi3)
-        k += 4
     }
     [lo0, hi0, lo1, hi1, lo2, hi2, lo3, hi3]
 }
@@ -486,10 +478,9 @@ fn set_fours(
     let mut k = 0u64
     // The sums are tested for NaN once a turn, so four steps share the test.
     while count - k >= 4 {
-        let s0 = list.slice(b, row, row + 8)
+        let low0: Simd[f64, 4] = list.lanes(b, row)
+        let high0: Simd[f64, 4] = list.lanes(b, row + 4)
         row += step
-        let low0: Simd[f64, 4] = list.lanes(s0, 0)
-        let high0: Simd[f64, 4] = list.lanes(s0, 4)
         let x00: Simd[f64, 4] = simd.splat(a0[k])
         lo0 = simd.mul_add(x00, low0, lo0)
         hi0 = simd.mul_add(x00, high0, hi0)
@@ -502,10 +493,9 @@ fn set_fours(
         let x30: Simd[f64, 4] = simd.splat(a3[k])
         lo3 = simd.mul_add(x30, low0, lo3)
         hi3 = simd.mul_add(x30, high0, hi3)
-        let s1 = list.slice(b, row, row + 8)
+        let low1: Simd[f64, 4] = list.lanes(b, row)
+        let high1: Simd[f64, 4] = list.lanes(b, row + 4)
         row += step
-        let low1: Simd[f64, 4] = list.lanes(s1, 0)
-        let high1: Simd[f64, 4] = list.lanes(s1, 4)
         let x01: Simd[f64, 4] = simd.splat(a0[k + 1])
         lo0 = simd.mul_add(x01, low1, lo0)
         hi0 = simd.mul_add(x01, high1, hi0)
@@ -518,10 +508,9 @@ fn set_fours(
         let x31: Simd[f64, 4] = simd.splat(a3[k + 1])
         lo3 = simd.mul_add(x31, low1, lo3)
         hi3 = simd.mul_add(x31, high1, hi3)
-        let s2 = list.slice(b, row, row + 8)
+        let low2: Simd[f64, 4] = list.lanes(b, row)
+        let high2: Simd[f64, 4] = list.lanes(b, row + 4)
         row += step
-        let low2: Simd[f64, 4] = list.lanes(s2, 0)
-        let high2: Simd[f64, 4] = list.lanes(s2, 4)
         let x02: Simd[f64, 4] = simd.splat(a0[k + 2])
         lo0 = simd.mul_add(x02, low2, lo0)
         hi0 = simd.mul_add(x02, high2, hi0)
@@ -534,10 +523,9 @@ fn set_fours(
         let x32: Simd[f64, 4] = simd.splat(a3[k + 2])
         lo3 = simd.mul_add(x32, low2, lo3)
         hi3 = simd.mul_add(x32, high2, hi3)
-        let s3 = list.slice(b, row, row + 8)
+        let low3: Simd[f64, 4] = list.lanes(b, row)
+        let high3: Simd[f64, 4] = list.lanes(b, row + 4)
         row += step
-        let low3: Simd[f64, 4] = list.lanes(s3, 0)
-        let high3: Simd[f64, 4] = list.lanes(s3, 4)
         let x03: Simd[f64, 4] = simd.splat(a0[k + 3])
         lo0 = simd.mul_add(x03, low3, lo0)
         hi0 = simd.mul_add(x03, high3, hi0)
