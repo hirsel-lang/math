@@ -351,12 +351,31 @@ pub fn rfft(mut p: Plan, x: List[f64], mut re: List[f64], mut im: List[f64]) {
         fail("real FFT input length mismatch")
     }
     if n % 2 == 0 {
-        if p.half.n == p.half.m && p.half.stages.odd {
-            part_pairs(x, half, mut p.work.re, mut p.work.im)
-            run_stages(p.roots, p.half.stages, half, mut p.work.re, mut p.work.im, mut re, mut im)
-        } else {
+        if p.half.n != p.half.m {
             part_pairs(x, half, mut re, mut im)
-            transform(p.roots, p.half, mut p.work, mut p.wave, mut re, mut im)
+            convolve(p.roots, p.half, mut p.work, mut p.wave, mut re, mut im)
+        } else if p.half.stages.odd {
+            real_stages(
+                p.roots,
+                p.half.stages,
+                half,
+                x,
+                mut p.work.re,
+                mut p.work.im,
+                mut re,
+                mut im,
+            )
+        } else {
+            real_stages(
+                p.roots,
+                p.half.stages,
+                half,
+                x,
+                mut re,
+                mut im,
+                mut p.work.re,
+                mut p.work.im,
+            )
         }
         let (r, i) = (re[0], im[0])
         re[0] = r + i

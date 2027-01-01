@@ -1382,7 +1382,10 @@ fn four_in_place(
     }
 }
 
-fn run_five(
+// A long run steps through a row four roots at a time (Column = u8). Short runs step
+// down columns of a fixed stride (Column = Step). Finish each opposing pair, then the
+// real outputs before the imaginary ones, to keep each four-lane value in one register.
+fn run_five[Column, Step](
     root_cos: List[f64],
     root_tan: List[f64],
     factors: List[f64],
@@ -1398,84 +1401,125 @@ fn run_five(
     mut im: List[f64],
 ) noalloc {
     let part = stride * count
-    for p in 0u64 .. count {
-        let from_0 = at + first + stride * p
-        let from_1 = at + first + stride * p + part
-        let from_2 = at + first + stride * p + 2 * part
-        let from_3 = at + first + stride * p + 3 * part
-        let from_4 = at + first + stride * p + 4 * part
-        let to_0 = at + first + 5 * stride * p
-        let to_1 = at + first + 5 * stride * p + stride
-        let to_2 = at + first + 5 * stride * p + 2 * stride
-        let to_3 = at + first + 5 * stride * p + 3 * stride
-        let to_4 = at + first + 5 * stride * p + 4 * stride
+    let columns = bytes[Column] > 1
+    let groups = if columns {
+        bytes[Column] / 4
+    } else {
+        count
+    }
+    let span = if columns {
+        part
+    } else {
+        width
+    }
+    let distance = if columns {
+        bytes[Column]
+    } else {
+        stride
+    }
+    let root_step = if columns {
+        0u64
+    } else {
+        4u64
+    }
+    let out_step = if columns {
+        5u64
+    } else {
+        1u64
+    }
+    for p in 0u64 .. groups {
+        let from_0 = if columns {
+            at + 4 * p
+        } else {
+            at + first + stride * p
+        }
+        let from_1 = from_0 + part
+        let from_2 = from_0 + 2 * part
+        let from_3 = from_0 + 3 * part
+        let from_4 = from_0 + 4 * part
+        let to_0 = if columns {
+            from_0
+        } else {
+            at + first + 5 * stride * p
+        }
+        let to_1 = to_0 + distance
+        let to_2 = to_0 + 2 * distance
+        let to_3 = to_0 + 3 * distance
+        let to_4 = to_0 + 4 * distance
+        let table = if columns {
+            turn + 16 * p
+        } else {
+            turn
+        }
         let mut q = 0u64
-        while q + 4 <= width {
-            let ar: Lanes = list.lanes(from_re, from_0 + q)
-            let ai: Lanes = list.lanes(from_im, from_0 + q)
+        while q + bytes[Step] <= span {
+            let root = table + root_step * q
+            let out = out_step * q
             let c_r: Lanes = list.lanes(from_re, from_2 + q)
             let c_i: Lanes = list.lanes(from_im, from_2 + q)
-            let cr = simd.mul_add(simd.neg(c_i), list.lanes(root_tan, turn + 4 * q + 4), c_r)
-            let ci = simd.mul_add(c_r, list.lanes(root_tan, turn + 4 * q + 4), c_i)
-            let g_i = simd.mul(ci, list.lanes(root_cos, turn + 4 * q + 4))
-            let g_r = simd.mul(cr, list.lanes(root_cos, turn + 4 * q + 4))
+            let cr = simd.mul_add(simd.neg(c_i), list.lanes(root_tan, root + 4), c_r)
+            let ci = simd.mul_add(c_r, list.lanes(root_tan, root + 4), c_i)
+            let g_i = simd.mul(ci, list.lanes(root_cos, root + 4))
+            let g_r = simd.mul(cr, list.lanes(root_cos, root + 4))
             let d_r: Lanes = list.lanes(from_re, from_3 + q)
-            let b_r: Lanes = list.lanes(from_re, from_1 + q)
             let d_i: Lanes = list.lanes(from_im, from_3 + q)
-            let dr = simd.mul_add(simd.neg(d_i), list.lanes(root_tan, turn + 4 * q + 8), d_r)
-            let di = simd.mul_add(d_r, list.lanes(root_tan, turn + 4 * q + 8), d_i)
-            let gi = simd.mul_add(di, list.lanes(root_cos, turn + 4 * q + 8), g_i)
-            let ni = simd.mul_add(simd.neg(di), list.lanes(root_cos, turn + 4 * q + 8), g_i)
-            let gr = simd.mul_add(dr, list.lanes(root_cos, turn + 4 * q + 8), g_r)
-            let nr = simd.mul_add(simd.neg(dr), list.lanes(root_cos, turn + 4 * q + 8), g_r)
+            let dr = simd.mul_add(simd.neg(d_i), list.lanes(root_tan, root + 8), d_r)
+            let di = simd.mul_add(d_r, list.lanes(root_tan, root + 8), d_i)
+            let gi = simd.mul_add(di, list.lanes(root_cos, root + 8), g_i)
+            let ni = simd.mul_add(simd.neg(di), list.lanes(root_cos, root + 8), g_i)
+            let gr = simd.mul_add(dr, list.lanes(root_cos, root + 8), g_r)
+            let nr = simd.mul_add(simd.neg(dr), list.lanes(root_cos, root + 8), g_r)
+            let b_r: Lanes = list.lanes(from_re, from_1 + q)
+            let b_i: Lanes = list.lanes(from_im, from_1 + q)
+            let br = simd.mul_add(simd.neg(b_i), list.lanes(root_tan, root), b_r)
+            let bi = simd.mul_add(b_r, list.lanes(root_tan, root), b_i)
+            let f_i = simd.mul(bi, list.lanes(root_cos, root))
+            let f_r = simd.mul(br, list.lanes(root_cos, root))
             let e_r: Lanes = list.lanes(from_re, from_4 + q)
             let e_i: Lanes = list.lanes(from_im, from_4 + q)
-            let er = simd.mul_add(simd.neg(e_i), list.lanes(root_tan, turn + 4 * q + 12), e_r)
-            let ei = simd.mul_add(e_r, list.lanes(root_tan, turn + 4 * q + 12), e_i)
-            let b_i: Lanes = list.lanes(from_im, from_1 + q)
-            let br = simd.mul_add(simd.neg(b_i), list.lanes(root_tan, turn + 4 * q), b_r)
-            let bi = simd.mul_add(b_r, list.lanes(root_tan, turn + 4 * q), b_i)
-            let f_i = simd.mul(bi, list.lanes(root_cos, turn + 4 * q))
-            let f_r = simd.mul(br, list.lanes(root_cos, turn + 4 * q))
-            let mi = simd.mul_add(simd.neg(ei), list.lanes(root_cos, turn + 4 * q + 12), f_i)
-            let fi = simd.mul_add(ei, list.lanes(root_cos, turn + 4 * q + 12), f_i)
-            let fr = simd.mul_add(er, list.lanes(root_cos, turn + 4 * q + 12), f_r)
-            let mr = simd.mul_add(simd.neg(er), list.lanes(root_cos, turn + 4 * q + 12), f_r)
+            let er = simd.mul_add(simd.neg(e_i), list.lanes(root_tan, root + 12), e_r)
+            let ei = simd.mul_add(e_r, list.lanes(root_tan, root + 12), e_i)
+            let mi = simd.mul_add(simd.neg(ei), list.lanes(root_cos, root + 12), f_i)
+            let fi = simd.mul_add(ei, list.lanes(root_cos, root + 12), f_i)
+            let fr = simd.mul_add(er, list.lanes(root_cos, root + 12), f_r)
+            let mr = simd.mul_add(simd.neg(er), list.lanes(root_cos, root + 12), f_r)
             let ro = simd.mul_add(ni, list.lanes(factors, RATIO), mi)
             let rz = simd.mul_add(mi, list.lanes(factors, RATIO), simd.neg(ni))
-            let iz = simd.mul_add(mr, list.lanes(factors, RATIO), simd.neg(nr))
-            let io = simd.mul_add(nr, list.lanes(factors, RATIO), mr)
-            let id = simd.sub(fi, gi)
-            let it = simd.add(fi, gi)
-            let iu = simd.mul_add(simd.neg(it), list.lanes(factors, QUARTER), ai)
-            let i0 = simd.add(ai, it)
-            let il = simd.mul_add(simd.neg(id), list.lanes(factors, ROOT), iu)
-            let ik = simd.mul_add(id, list.lanes(factors, ROOT), iu)
             let rd = simd.sub(fr, gr)
             let rt = simd.add(fr, gr)
+            let ar: Lanes = list.lanes(from_re, from_0 + q)
             let r0 = simd.add(ar, rt)
             let ru = simd.mul_add(simd.neg(rt), list.lanes(factors, QUARTER), ar)
+            list.set_lanes(mut re, to_0 + out, r0)
             let rl = simd.mul_add(simd.neg(rd), list.lanes(factors, ROOT), ru)
             let rk = simd.mul_add(rd, list.lanes(factors, ROOT), ru)
             let r1 = simd.mul_add(ro, list.lanes(factors, WIDE), rk)
             let r4 = simd.mul_add(simd.neg(ro), list.lanes(factors, WIDE), rk)
+            list.set_lanes(mut re, to_1 + out, r1)
+            list.set_lanes(mut re, to_4 + out, r4)
             let r3 = simd.mul_add(simd.neg(rz), list.lanes(factors, WIDE), rl)
             let r2 = simd.mul_add(rz, list.lanes(factors, WIDE), rl)
+            list.set_lanes(mut re, to_2 + out, r2)
+            list.set_lanes(mut re, to_3 + out, r3)
+            let iz = simd.mul_add(mr, list.lanes(factors, RATIO), simd.neg(nr))
+            let io = simd.mul_add(nr, list.lanes(factors, RATIO), mr)
+            let id = simd.sub(fi, gi)
+            let it = simd.add(fi, gi)
+            let ai: Lanes = list.lanes(from_im, from_0 + q)
+            let i0 = simd.add(ai, it)
+            let iu = simd.mul_add(simd.neg(it), list.lanes(factors, QUARTER), ai)
+            list.set_lanes(mut im, to_0 + out, i0)
+            let il = simd.mul_add(simd.neg(id), list.lanes(factors, ROOT), iu)
+            let ik = simd.mul_add(id, list.lanes(factors, ROOT), iu)
             let i4 = simd.mul_add(io, list.lanes(factors, WIDE), ik)
             let i1 = simd.mul_add(simd.neg(io), list.lanes(factors, WIDE), ik)
+            list.set_lanes(mut im, to_4 + out, i4)
+            list.set_lanes(mut im, to_1 + out, i1)
             let i2 = simd.mul_add(simd.neg(iz), list.lanes(factors, WIDE), il)
             let i3 = simd.mul_add(iz, list.lanes(factors, WIDE), il)
-            list.set_lanes(mut im, to_3 + q, i3)
-            list.set_lanes(mut re, to_0 + q, r0)
-            list.set_lanes(mut im, to_4 + q, i4)
-            list.set_lanes(mut re, to_2 + q, r2)
-            list.set_lanes(mut im, to_2 + q, i2)
-            list.set_lanes(mut re, to_4 + q, r4)
-            list.set_lanes(mut im, to_1 + q, i1)
-            list.set_lanes(mut re, to_3 + q, r3)
-            list.set_lanes(mut re, to_1 + q, r1)
-            list.set_lanes(mut im, to_0 + q, i0)
-            q += 4
+            list.set_lanes(mut im, to_3 + out, i3)
+            list.set_lanes(mut im, to_2 + out, i2)
+            q += bytes[Step]
         }
     }
 }
@@ -1561,112 +1605,6 @@ fn columns_four[S](
     }
 }
 
-fn columns_five[S](
-    root_cos: List[f64],
-    root_tan: List[f64],
-    factors: List[f64],
-    table: u64,
-    count: u64,
-    at: u64,
-    from_re: List[f64],
-    from_im: List[f64],
-    mut re: List[f64],
-    mut im: List[f64],
-) noalloc {
-    let part = bytes[S] * count
-    let mut q = 0u64
-    while q < bytes[S] {
-        let turn = table + 4 * q
-        let c1: Lanes = list.lanes(root_cos, turn)
-        let t1: Lanes = list.lanes(root_tan, turn)
-        let c2: Lanes = list.lanes(root_cos, turn + 4)
-        let t2: Lanes = list.lanes(root_tan, turn + 4)
-        let c3: Lanes = list.lanes(root_cos, turn + 8)
-        let t3: Lanes = list.lanes(root_tan, turn + 8)
-        let c4: Lanes = list.lanes(root_cos, turn + 12)
-        let t4: Lanes = list.lanes(root_tan, turn + 12)
-        let from_0 = at + q
-        let from_1 = at + q + part
-        let from_2 = at + q + 2 * part
-        let from_3 = at + q + 3 * part
-        let from_4 = at + q + 4 * part
-        let to_0 = at + q
-        let to_1 = at + q + bytes[S]
-        let to_2 = at + q + 2 * bytes[S]
-        let to_3 = at + q + 3 * bytes[S]
-        let to_4 = at + q + 4 * bytes[S]
-        let mut group = 0u64
-        while group + bytes[S] <= part {
-            let c_r: Lanes = list.lanes(from_re, from_2 + group)
-            let ar: Lanes = list.lanes(from_re, from_0 + group)
-            let c_i: Lanes = list.lanes(from_im, from_2 + group)
-            let cr = simd.mul_add(simd.neg(c_i), t2, c_r)
-            let ci = simd.mul_add(c_r, t2, c_i)
-            let g_i = simd.mul(ci, c2)
-            let g_r = simd.mul(cr, c2)
-            let e_i: Lanes = list.lanes(from_im, from_4 + group)
-            let b_i: Lanes = list.lanes(from_im, from_1 + group)
-            let d_i: Lanes = list.lanes(from_im, from_3 + group)
-            let e_r: Lanes = list.lanes(from_re, from_4 + group)
-            let ei = simd.mul_add(e_r, t4, e_i)
-            let er = simd.mul_add(simd.neg(e_i), t4, e_r)
-            let d_r: Lanes = list.lanes(from_re, from_3 + group)
-            let di = simd.mul_add(d_r, t3, d_i)
-            let dr = simd.mul_add(simd.neg(d_i), t3, d_r)
-            let nr = simd.mul_add(simd.neg(dr), c3, g_r)
-            let gr = simd.mul_add(dr, c3, g_r)
-            let gi = simd.mul_add(di, c3, g_i)
-            let ni = simd.mul_add(simd.neg(di), c3, g_i)
-            let b_r: Lanes = list.lanes(from_re, from_1 + group)
-            let bi = simd.mul_add(b_r, t1, b_i)
-            let br = simd.mul_add(simd.neg(b_i), t1, b_r)
-            let f_i = simd.mul(bi, c1)
-            let f_r = simd.mul(br, c1)
-            let fi = simd.mul_add(ei, c4, f_i)
-            let mi = simd.mul_add(simd.neg(ei), c4, f_i)
-            let mr = simd.mul_add(simd.neg(er), c4, f_r)
-            let fr = simd.mul_add(er, c4, f_r)
-            let io = simd.mul_add(nr, list.lanes(factors, RATIO), mr)
-            let iz = simd.mul_add(mr, list.lanes(factors, RATIO), simd.neg(nr))
-            let rz = simd.mul_add(mi, list.lanes(factors, RATIO), simd.neg(ni))
-            let ro = simd.mul_add(ni, list.lanes(factors, RATIO), mi)
-            let rd = simd.sub(fr, gr)
-            let rt = simd.add(fr, gr)
-            let it = simd.add(fi, gi)
-            let id = simd.sub(fi, gi)
-            let r0 = simd.add(ar, rt)
-            let ru = simd.mul_add(simd.neg(rt), list.lanes(factors, QUARTER), ar)
-            list.set_lanes(mut re, to_0 + 5 * group, r0)
-            let rk = simd.mul_add(rd, list.lanes(factors, ROOT), ru)
-            let rl = simd.mul_add(simd.neg(rd), list.lanes(factors, ROOT), ru)
-            let r2 = simd.mul_add(rz, list.lanes(factors, WIDE), rl)
-            list.set_lanes(mut re, to_2 + 5 * group, r2)
-            let r3 = simd.mul_add(simd.neg(rz), list.lanes(factors, WIDE), rl)
-            list.set_lanes(mut re, to_3 + 5 * group, r3)
-            let r4 = simd.mul_add(simd.neg(ro), list.lanes(factors, WIDE), rk)
-            let r1 = simd.mul_add(ro, list.lanes(factors, WIDE), rk)
-            list.set_lanes(mut re, to_1 + 5 * group, r1)
-            list.set_lanes(mut re, to_4 + 5 * group, r4)
-            let ai: Lanes = list.lanes(from_im, from_0 + group)
-            let iu = simd.mul_add(simd.neg(it), list.lanes(factors, QUARTER), ai)
-            let i0 = simd.add(ai, it)
-            list.set_lanes(mut im, to_0 + 5 * group, i0)
-            let ik = simd.mul_add(id, list.lanes(factors, ROOT), iu)
-            let il = simd.mul_add(simd.neg(id), list.lanes(factors, ROOT), iu)
-            let i4 = simd.mul_add(io, list.lanes(factors, WIDE), ik)
-            list.set_lanes(mut im, to_4 + 5 * group, i4)
-            let i1 = simd.mul_add(simd.neg(io), list.lanes(factors, WIDE), ik)
-            list.set_lanes(mut im, to_1 + 5 * group, i1)
-            let i2 = simd.mul_add(simd.neg(iz), list.lanes(factors, WIDE), il)
-            let i3 = simd.mul_add(iz, list.lanes(factors, WIDE), il)
-            list.set_lanes(mut im, to_3 + 5 * group, i3)
-            list.set_lanes(mut im, to_2 + 5 * group, i2)
-            group += bytes[S]
-        }
-        q += 4
-    }
-}
-
 fn run_stage(
     roots: Roots,
     stage: Stage,
@@ -1713,7 +1651,7 @@ fn run_stage(
         ),
         _ => {
             let factors = list.slice(roots.cos, table, table + FACTORS)
-            run_five(
+            run_five::[u8, Inline[u8, 4]](
                 roots.cos,
                 roots.tan,
                 factors,
@@ -1747,13 +1685,16 @@ fn columns[S](
     } else {
         let from = stage.turn + FACTORS
         let factors = list.slice(roots.cos, stage.turn, from)
-        columns_five::[S](
+        run_five::[S, S](
             roots.cos,
             roots.tan,
             factors,
             from,
             count,
+            bytes[S],
             at,
+            0,
+            bytes[S],
             from_re,
             from_im,
             mut re,
@@ -1850,6 +1791,19 @@ fn run_stages(
     } else {
         first_blocks(stages, n, re, im, mut other_re, mut other_im)
     }
+    rest_stages(roots, stages, n, mut re, mut im, mut other_re, mut other_im)
+}
+
+fn rest_stages(
+    roots: Roots,
+    stages: Stages,
+    n: u64,
+    mut re: List[f64],
+    mut im: List[f64],
+    mut other_re: List[f64],
+    mut other_im: List[f64],
+) noalloc {
+    let size = stages.size
     let mut at = 0u64
     while at < n {
         for j in 1u64 .. stages.inner {
@@ -1875,4 +1829,227 @@ fn run_stages(
             j += 1
         }
     }
+}
+
+// Two groups at once, each adjacent pair of samples a complex value. Swapping the
+// lanes of each pair and applying turns multiplies by -i. Split the real and imaginary
+// parts while putting the bins of each group together.
+fn first_real_four[S](
+    count: u64,
+    first: u64,
+    step: u64,
+    times: u64,
+    to: u64,
+    next: u64,
+    x: List[f64],
+    mut re: List[f64],
+    mut im: List[f64],
+) noalloc {
+    let span = step * (times - 1) + 4
+    let x0 = list.slice(x, first, first + span)
+    let x1 = list.slice(x, first + count, first + count + span)
+    let x2 = list.slice(x, first + 2 * count, first + 2 * count + span)
+    let x3 = list.slice(x, first + 3 * count, first + 3 * count + span)
+    let turns: Lanes = simd.from([1.0, -1.0, 1.0, -1.0])
+    let end = bytes[S] * times
+    let mut at = 0u64
+    let mut p = 0u64
+    while at + bytes[S] <= end {
+        let a: Lanes = list.lanes(x0, p)
+        let c: Lanes = list.lanes(x2, p)
+        let s0 = simd.add(a, c)
+        let s1 = simd.sub(a, c)
+        let b: Lanes = list.lanes(x1, p)
+        let d: Lanes = list.lanes(x3, p)
+        let t0 = simd.add(b, d)
+        let m = simd.sub(b, d)
+        let t1 = simd.shuffle(m, m, [1, 0, 3, 2])
+        let y0 = simd.add(s0, t0)
+        let y2 = simd.sub(s0, t0)
+        let y1 = simd.mul_add(t1, turns, s1)
+        let y3 = simd.mul_add(simd.neg(t1), turns, s1)
+        let r0 = simd.shuffle(y0, y1, [0, 4, 2, 6])
+        let i0 = simd.shuffle(y0, y1, [1, 5, 3, 7])
+        let r2 = simd.shuffle(y2, y3, [0, 4, 2, 6])
+        let i2 = simd.shuffle(y2, y3, [1, 5, 3, 7])
+        list.set_lanes(mut re, to + at, simd.shuffle(r0, r2, [0, 1, 4, 5]))
+        list.set_lanes(mut im, to + at, simd.shuffle(i0, i2, [0, 1, 4, 5]))
+        list.set_lanes(mut re, next + at, simd.shuffle(r0, r2, [2, 3, 6, 7]))
+        list.set_lanes(mut im, next + at, simd.shuffle(i0, i2, [2, 3, 6, 7]))
+        p += step
+        at += bytes[S]
+    }
+}
+
+fn first_real_eight[S](
+    count: u64,
+    first: u64,
+    step: u64,
+    times: u64,
+    to: u64,
+    next: u64,
+    x: List[f64],
+    mut re: List[f64],
+    mut im: List[f64],
+) noalloc {
+    let span = step * (times - 1) + 4
+    let x0 = list.slice(x, first, first + span)
+    let x1 = list.slice(x, first + count, first + count + span)
+    let x2 = list.slice(x, first + 2 * count, first + 2 * count + span)
+    let x3 = list.slice(x, first + 3 * count, first + 3 * count + span)
+    let x4 = list.slice(x, first + 4 * count, first + 4 * count + span)
+    let x5 = list.slice(x, first + 5 * count, first + 5 * count + span)
+    let x6 = list.slice(x, first + 6 * count, first + 6 * count + span)
+    let x7 = list.slice(x, first + 7 * count, first + 7 * count + span)
+    let turns: Lanes = simd.from([1.0, -1.0, 1.0, -1.0])
+    let eighths: Lanes = simd.splat(SIN_EIGHTH)
+    let end = bytes[S] * times
+    let mut at = 0u64
+    let mut p = 0u64
+    while at + bytes[S] <= end {
+        let b: Lanes = list.lanes(x1, p)
+        let f: Lanes = list.lanes(x5, p)
+        let bf = simd.add(b, f)
+        let bf_diff = simd.sub(b, f)
+        let d: Lanes = list.lanes(x3, p)
+        let h: Lanes = list.lanes(x7, p)
+        let dh = simd.add(d, h)
+        let dh_diff = simd.sub(d, h)
+        let sum = simd.add(bf_diff, dh_diff)
+        let diff = simd.sub(bf_diff, dh_diff)
+        let rotated = simd.mul(simd.shuffle(sum, sum, [1, 0, 3, 2]), turns)
+        let t1 = simd.add(rotated, diff)
+        let t3 = simd.sub(rotated, diff)
+        let t0 = simd.add(bf, dh)
+        let odd = simd.sub(bf, dh)
+        let t2 = simd.shuffle(odd, odd, [1, 0, 3, 2])
+        let a: Lanes = list.lanes(x0, p)
+        let e: Lanes = list.lanes(x4, p)
+        let ae = simd.add(a, e)
+        let ae_diff = simd.sub(a, e)
+        let c: Lanes = list.lanes(x2, p)
+        let g: Lanes = list.lanes(x6, p)
+        let cg = simd.add(c, g)
+        let cg_diff = simd.sub(c, g)
+        let turn = simd.shuffle(cg_diff, cg_diff, [1, 0, 3, 2])
+        let s0 = simd.add(ae, cg)
+        let s2 = simd.sub(ae, cg)
+        let s1 = simd.mul_add(turn, turns, ae_diff)
+        let s3 = simd.mul_add(simd.neg(turn), turns, ae_diff)
+        let y0 = simd.add(s0, t0)
+        let y4 = simd.sub(s0, t0)
+        let y1 = simd.mul_add(t1, eighths, s1)
+        let y5 = simd.mul_add(simd.neg(t1), eighths, s1)
+        let y2 = simd.mul_add(t2, turns, s2)
+        let y6 = simd.mul_add(simd.neg(t2), turns, s2)
+        let y3 = simd.mul_add(t3, eighths, s3)
+        let y7 = simd.mul_add(simd.neg(t3), eighths, s3)
+        let r0 = simd.shuffle(y0, y1, [0, 4, 2, 6])
+        let i0 = simd.shuffle(y0, y1, [1, 5, 3, 7])
+        let r2 = simd.shuffle(y2, y3, [0, 4, 2, 6])
+        let i2 = simd.shuffle(y2, y3, [1, 5, 3, 7])
+        list.set_lanes(mut re, to + at, simd.shuffle(r0, r2, [0, 1, 4, 5]))
+        list.set_lanes(mut im, to + at, simd.shuffle(i0, i2, [0, 1, 4, 5]))
+        list.set_lanes(mut re, next + at, simd.shuffle(r0, r2, [2, 3, 6, 7]))
+        list.set_lanes(mut im, next + at, simd.shuffle(i0, i2, [2, 3, 6, 7]))
+        let r4 = simd.shuffle(y4, y5, [0, 4, 2, 6])
+        let i4 = simd.shuffle(y4, y5, [1, 5, 3, 7])
+        let r6 = simd.shuffle(y6, y7, [0, 4, 2, 6])
+        let i6 = simd.shuffle(y6, y7, [1, 5, 3, 7])
+        list.set_lanes(mut re, to + at + 4, simd.shuffle(r4, r6, [0, 1, 4, 5]))
+        list.set_lanes(mut im, to + at + 4, simd.shuffle(i4, i6, [0, 1, 4, 5]))
+        list.set_lanes(mut re, next + at + 4, simd.shuffle(r4, r6, [2, 3, 6, 7]))
+        list.set_lanes(mut im, next + at + 4, simd.shuffle(i4, i6, [2, 3, 6, 7]))
+        p += step
+        at += bytes[S]
+    }
+}
+
+// A single block advances by two groups. With four or more blocks the two groups
+// go into separate blocks, each advancing by the radix.
+fn first_real(
+    radix: u64,
+    groups: u64,
+    index: u64,
+    advance: u64,
+    times: u64,
+    to: u64,
+    next: u64,
+    x: List[f64],
+    mut re: List[f64],
+    mut im: List[f64],
+) noalloc {
+    let count = 2 * groups
+    let first = 2 * index
+    let step = 2 * advance
+    if radix == 4 {
+        if advance == 2 {
+            first_real_four::[Inline[u8, 8]](count, first, step, times, to, next, x, mut re, mut im)
+        } else {
+            first_real_four::[Inline[u8, 4]](count, first, step, times, to, next, x, mut re, mut im)
+        }
+    } else if advance == 2 {
+        first_real_eight::[Inline[u8, 16]](count, first, step, times, to, next, x, mut re, mut im)
+    } else {
+        first_real_eight::[Inline[u8, 8]](count, first, step, times, to, next, x, mut re, mut im)
+    }
+}
+
+fn first_real_groups(
+    stages: Stages,
+    half: u64,
+    x: List[f64],
+    mut re: List[f64],
+    mut im: List[f64],
+) noalloc {
+    let radix = stages.all[0].radix
+    let count = half / radix
+    if stages.size == half {
+        first_real(radix, count, 0, 2, count / 2, 0, radix, x, mut re, mut im)
+        if count % 2 != 0 {
+            let at = (count - 2) * radix
+            first_real(radix, count, count - 2, 2, 1, at, at + radix, x, mut re, mut im)
+        }
+    } else {
+        let blocks = half / stages.size
+        let mut done = 0u64
+        while done < blocks {
+            let first = order.min(done, blocks - 2)
+            let to = block_place(stages, first)
+            let next = block_place(stages, first + 1)
+            first_real(
+                radix,
+                count,
+                first,
+                blocks,
+                stages.size / radix,
+                to,
+                next,
+                x,
+                mut re,
+                mut im,
+            )
+            done += 2
+        }
+    }
+}
+
+fn real_stages(
+    roots: Roots,
+    stages: Stages,
+    half: u64,
+    x: List[f64],
+    mut re: List[f64],
+    mut im: List[f64],
+    mut other_re: List[f64],
+    mut other_im: List[f64],
+) noalloc {
+    let radix = stages.all[0].radix
+    if half < 8 || (radix != 4 && radix != 8) {
+        part_pairs(x, half, mut re, mut im)
+        run_stages(roots, stages, half, mut re, mut im, mut other_re, mut other_im)
+        return
+    }
+    first_real_groups(stages, half, x, mut other_re, mut other_im)
+    rest_stages(roots, stages, half, mut re, mut im, mut other_re, mut other_im)
 }
