@@ -4,8 +4,8 @@ pkg_v1.Lock(
         ("hirsel.ai/gfx@1", LockRow(
             kind: Published(
                 version: "1.8.0",
-                root: "sha256:3b352f2be9c08dfa10a7e583fddad5b8f7d7ff92409d8dfc6ad90eb8ca663de4",
-                source: Git(url: "https://github.com/hirsel-lang/gfx", rev: "b7f517ec39fcae5954892c70c58885657ab9b916"),
+                root: "sha256:c7ccff8ee0116e43c273b3c052a13a2cc569e9804dc929fe81142829c42d835e",
+                source: Git(url: "https://github.com/hirsel-lang/gfx", rev: "0ca1880148b2baaf898dfdae935b3b7cad8711b8"),
             ),
             edges: ["hirsel.ai/gfx/shader@1", "std@1"],
         )),

@@ -703,6 +703,15 @@ fn readback_boundaries(f: Foreign[gfx.Gfx], clock: Clock, cfg: Config) -> Result
     for i in 0u64 .. n {
         data[i] = float.from_int(i)
     }
+    data[0] = -0.0f32
+    data[7] = float.from_bits32(0x7f800000)
+    data[8] = float.from_bits32(0xff800000)
+    data[16383] = float.from_bits32(0x00000001)
+    data[16384] = float.from_bits32(0x007fffff)
+    data[16385] = float.from_bits32(0x7fc00042)
+    data[n - 5] = float.from_bits32(0x00800000)
+    data[n - 4] = float.from_bits32(0x80000001)
+    data[n - 1] = -0.0f32
     feed(mut p, "empty", [])?
     feed(mut p, "marker", [-10.0f32, -20.0f32, -30.0f32])?
     feed(mut p, "x", data)?
@@ -712,22 +721,25 @@ fn readback_boundaries(f: Foreign[gfx.Gfx], clock: Clock, cfg: Config) -> Result
     assert(stats.download_chunks == 2 && stats.submissions == 3)
     assert(list.is_empty(output(p, results, 2)?))
     assert(float.eq(output(p, results, 1)?[2], -30.0f32))
-    let words = output(p, results, 0)?
-    assert(list.len(words) == n)
-    for i in 0u64 .. n {
-        assert(float.to_bits32(words[i]) == float.to_bits32(data[i]))
-    }
+    let owned = into_values(p, take results)?
     let zero = run(mut p, clock, [2])?
     assert(transfers(zero).submissions == 0 && transfers(zero).download_bytes == 0)
     assert(list.is_empty(output(p, zero, 2)?))
     let none = run(mut p, clock, [])?
     assert(transfers(none).submissions == 0 && transfers(none).download_chunks == 0)
+    feed(mut p, "marker", [17.0f32, 18.0f32, 19.0f32])?
     let ids = all_indices(list.len(outputs))
     let aliases = run(mut p, clock, list.slice(ids, 3, list.len(ids)))?
     assert(transfers(aliases).download_chunks == 2 && transfers(aliases).submissions == 2)
     for i in 3u64 .. list.len(ids) {
         let v = output(p, aliases, i)?
-        assert(float.eq(v[0], -10.0f32) && float.eq(v[1], -20.0f32) && float.eq(v[2], -30.0f32))
+        assert(float.eq(v[0], 17.0f32) && float.eq(v[1], 18.0f32) && float.eq(v[2], 19.0f32))
+    }
+    assert(list.len(owned) == 3 && list.is_empty(owned[1]))
+    assert(list.len(owned[0]) == 3 && list.len(owned[2]) == n)
+    assert(float.eq(owned[0][0], -10.0f32) && float.eq(owned[0][2], -30.0f32))
+    for i in 0u64 .. n {
+        assert(float.to_bits32(owned[2][i]) == float.to_bits32(data[i]))
     }
     Ok(())
 }

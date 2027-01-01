@@ -134,13 +134,16 @@ fn encode_reads(p: Plan, mut enc: gfx.gfx_core_cmd.Encoder, chunk: Chunk) {
 }
 
 fn collect_reads(mut p: Plan, chunk: Chunk, mut results: Results) -> Result[(), String] {
-    let mut raw: Bytes = list.filled(4 * chunk.words, 0)
-    gfx.download_u8(mut p.ctx, p.download, 0, mut raw) ?=> map_gfx
     for span in chunk.copies {
-        for j in 0u64 .. span.words {
-            results.values[span.result][span.first + j] =
-                float.from_bits32(list.word_le(raw, 4 * (span.offset + j)))
-        }
+        gfx.download_f32(
+            mut p.ctx,
+            p.download,
+            4 * span.offset,
+            mut results.values[span.result],
+            span.first,
+            span.words,
+        )
+            ?=> map_gfx
     }
     results.stats.download_bytes += 4 * chunk.words
     results.stats.download_chunks += 1

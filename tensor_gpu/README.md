@@ -75,8 +75,9 @@ This moves out the host lists without copying their contents.
 Input copies share the first dispatch submission when they fit. Requested
 copies share the last dispatch submission, including a barrier before the
 copies. A readback chunk holds at most 4 MiB and 8 KiB of copy commands.
-The executor waits for completion and collects each chunk before reusing
-the buffer. A plan with no uploads, dispatches or nonempty reads submits
+The executor waits for completion, then uses Gfx's bounded binary32
+transfer into each final list at the corresponding word offset. It reuses
+the readback buffer only after collecting the entire chunk. A plan with no uploads, dispatches or nonempty reads submits
 nothing. `transfers(batch)` reports the completed generation, submissions,
 upload bytes, download bytes and download chunks for that step. Only
 profiled runs split dispatches at 32 for the 64 timestamp slots.
