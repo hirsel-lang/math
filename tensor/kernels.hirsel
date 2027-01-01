@@ -433,7 +433,18 @@ fn take_slices(mut out: List[f32], x: List[f32], q: Slices, mut s: Scratch) {
     }
 }
 
-// Four rows taken straight from a tensor view. Only the right factor needs packing.
+fn update_row(
+    mut low: Simd[f32, 8],
+    mut high: Simd[f32, 8],
+    left: f32,
+    b0: Simd[f32, 8],
+    b1: Simd[f32, 8],
+) {
+    let v: Simd[f32, 8] = simd.splat(left)
+    low = simd.add(low, simd.mul(v, b0))
+    high = simd.add(high, simd.mul(v, b1))
+}
+
 fn row_tile(
     mut out: List[f32],
     at: u64,
@@ -443,15 +454,43 @@ fn row_tile(
     start: u64,
     k: u64,
     panel: List[f32],
+    col: u64,
+    row: u64,
+    narrow: bool,
 ) {
+    // The checked spans of both slices include the last lane, so the two advancing
+    // offsets cannot wrap before any access.
+    let span = (k - 1) * col + 1
     let p0 = start + rows[0]
-    let a0 = list.slice(x, p0, p0 + k)
+    let a0 = list.slice(x, p0, p0 + span)
     let p1 = start + rows[1]
-    let a1 = list.slice(x, p1, p1 + k)
+    let a1 = list.slice(x, p1, p1 + span)
     let p2 = start + rows[2]
-    let a2 = list.slice(x, p2, p2 + k)
+    let a2 = list.slice(x, p2, p2 + span)
     let p3 = start + rows[3]
-    let a3 = list.slice(x, p3, p3 + k)
+    let a3 = list.slice(x, p3, p3 + span)
+    if narrow {
+        let mut c0: Simd[f32, 8] = simd.splat(0.0f32)
+        let mut c1: Simd[f32, 8] = simd.splat(0.0f32)
+        let mut c2: Simd[f32, 8] = simd.splat(0.0f32)
+        let mut c3: Simd[f32, 8] = simd.splat(0.0f32)
+        let mut p = 0u64
+        let mut q = 0u64
+        for _ in 0u64 .. k {
+            let v: Simd[f32, 8] = list.lanes(panel, q)
+            c0 = simd.add(c0, simd.mul(simd.splat(a0[p]), v))
+            c1 = simd.add(c1, simd.mul(simd.splat(a1[p]), v))
+            c2 = simd.add(c2, simd.mul(simd.splat(a2[p]), v))
+            c3 = simd.add(c3, simd.mul(simd.splat(a3[p]), v))
+            p = int.wrapping_add(p, col)
+            q = int.wrapping_add(q, row)
+        }
+        list.set_lanes(mut out, at, c0)
+        list.set_lanes(mut out, at + n, c1)
+        list.set_lanes(mut out, at + 2 * n, c2)
+        list.set_lanes(mut out, at + 3 * n, c3)
+        return
+    }
     let mut c00: Simd[f32, 8] = simd.splat(0.0f32)
     let mut c01: Simd[f32, 8] = simd.splat(0.0f32)
     let mut c10: Simd[f32, 8] = simd.splat(0.0f32)
@@ -460,22 +499,30 @@ fn row_tile(
     let mut c21: Simd[f32, 8] = simd.splat(0.0f32)
     let mut c30: Simd[f32, 8] = simd.splat(0.0f32)
     let mut c31: Simd[f32, 8] = simd.splat(0.0f32)
-    for p in 0u64 .. k {
-        let b = list.slice(panel, p * 16, p * 16 + 16)
-        let b0: Simd[f32, 8] = list.lanes(b, 0)
-        let b1: Simd[f32, 8] = list.lanes(b, 8)
-        let s0: Simd[f32, 8] = simd.splat(a0[p])
-        c00 = simd.add(c00, simd.mul(s0, b0))
-        c01 = simd.add(c01, simd.mul(s0, b1))
-        let s1: Simd[f32, 8] = simd.splat(a1[p])
-        c10 = simd.add(c10, simd.mul(s1, b0))
-        c11 = simd.add(c11, simd.mul(s1, b1))
-        let s2: Simd[f32, 8] = simd.splat(a2[p])
-        c20 = simd.add(c20, simd.mul(s2, b0))
-        c21 = simd.add(c21, simd.mul(s2, b1))
-        let s3: Simd[f32, 8] = simd.splat(a3[p])
-        c30 = simd.add(c30, simd.mul(s3, b0))
-        c31 = simd.add(c31, simd.mul(s3, b1))
+    if col == 1 && row == 16 {
+        for p in 0u64 .. span {
+            let b = list.slice(panel, p * 16, p * 16 + 16)
+            let b0: Simd[f32, 8] = list.lanes(b, 0)
+            let b1: Simd[f32, 8] = list.lanes(b, 8)
+            update_row(mut c00, mut c01, a0[p], b0, b1)
+            update_row(mut c10, mut c11, a1[p], b0, b1)
+            update_row(mut c20, mut c21, a2[p], b0, b1)
+            update_row(mut c30, mut c31, a3[p], b0, b1)
+        }
+    } else {
+        let mut p = 0u64
+        let mut q = 0u64
+        for _ in 0u64 .. k {
+            let b = list.slice(panel, q, q + 16)
+            let b0: Simd[f32, 8] = list.lanes(b, 0)
+            let b1: Simd[f32, 8] = list.lanes(b, 8)
+            update_row(mut c00, mut c01, a0[p], b0, b1)
+            update_row(mut c10, mut c11, a1[p], b0, b1)
+            update_row(mut c20, mut c21, a2[p], b0, b1)
+            update_row(mut c30, mut c31, a3[p], b0, b1)
+            p = int.wrapping_add(p, col)
+            q = int.wrapping_add(q, row)
+        }
     }
     list.set_lanes(mut out, at, c00)
     list.set_lanes(mut out, at + 8, c01)
@@ -498,27 +545,63 @@ fn multiply(
     let m = list.len(q.a.rows)
     let n = list.len(q.b.cols)
     let k = list.len(q.a.cols)
-    let direct = m % 4 == 0 && n % 16 == 0 && consecutive(q.a.cols)
+    let dx = q.left_step
+    let dy = q.right_step
+    let (direct, strided) = product_reads(q)
+    if !direct {
+        list.fill_slice(mut out, 0, list.len(q.a.at) * m * n, 0.0f32)
+    }
     let mut held = NONE
     for i in 0u64 .. list.len(q.a.at) {
         let (to, a, b) = (i * m * n, q.a.at[i], q.b.at[i])
-        if !q.packed && held != b {
-            math.dense_f32.pack_gathered(mut panels, 0, y, b, q.b.rows, q.b.cols)
+        if !strided && !q.packed && held != b {
+            // The final tile may overlap its neighbour. Each tile overwrites from zero
+            // in the same reduction order. Pack exactly the columns it will store.
+            if direct && n % 8 != 0 {
+                let whole = n / 16 * 16
+                let tail = if n % 16 <= 8 {
+                    8u64
+                } else {
+                    16u64
+                }
+                let left = list.slice(q.b.cols, 0, whole)
+                let edge = list.slice(q.b.cols, n - tail, n)
+                math.dense_f32.pack_gathered(mut panels, 0, y, b, q.b.rows, left)
+                math.dense_f32.pack_gathered(mut panels, whole * k, y, b, q.b.rows, edge)
+            } else {
+                math.dense_f32.pack_gathered(mut panels, 0, y, b, q.b.rows, q.b.cols)
+            }
             held = b
         }
-        let right: View[List[f32]] = if q.packed {
+        let right: View[List[f32]] = if q.packed || strided {
             list.slice(y, b, list.len(y))
         } else {
             panels
         }
         if direct {
-            for block in 0u64 .. m / 4 {
-                let r = block * 4
+            for block in 0u64 .. (m + 3) / 4 {
+                let r = std.order.min(block * 4, m - 4)
                 let four = list.slice(q.a.rows, r, r + 4)
-                for j in 0u64 .. n / 16 {
-                    let from = j * 16 * k
-                    let panel = list.slice(right, from, from + 16 * k)
-                    row_tile(mut out, to + r * n + j * 16, n, x, four, a, k, panel)
+                for t in 0u64 .. (n + 15) / 16 {
+                    let narrow = n - t * 16 <= 8
+                    let width = if narrow {
+                        8u64
+                    } else {
+                        16u64
+                    }
+                    let j = std.order.min(t * 16, n - width)
+                    let row = if strided {
+                        dy
+                    } else {
+                        width
+                    }
+                    let from = if strided {
+                        j
+                    } else {
+                        t * 16 * k
+                    }
+                    let panel = list.slice(right, from, from + (k - 1) * row + width)
+                    row_tile(mut out, to + r * n + j, n, x, four, a, k, panel, dx, row, narrow)
                 }
             }
         } else {

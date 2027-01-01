@@ -23,10 +23,13 @@ type Factor: shareable + cross {
     cols: List[u64]
 }
 
-// `packed` when the right operand already lies as the kernel reads it.
+// Reduction strides are NONE for irregular left rows or right panels that need packing.
+// Workers may also pack a shared right panel before splitting the rows.
 type Product: shareable + cross {
     a: Factor,
     b: Factor,
+    left_step: u64,
+    right_step: u64,
     packed: bool
 }
 
@@ -212,26 +215,17 @@ fn factor(g: Graph, u: Usage, x: Value, dims: List[u64]) -> Factor {
     )
 }
 
-fn consecutive(cols: List[u64]) -> bool {
-    for i in 0u64 .. list.len(cols) {
-        if cols[i] != i {
-            return false
+fn uniform_step(offsets: List[u64], singleton: u64) -> u64 {
+    if list.len(offsets) < 2 {
+        return singleton
+    }
+    let stride = offsets[1]
+    for i in 2u64 .. list.len(offsets) {
+        if offsets[i] != stride * i {
+            return NONE
         }
     }
-    true
-}
-
-fn laid(f: Factor) -> bool {
-    let n = list.len(f.cols)
-    if (n != 8 && n != 16) || !consecutive(f.cols) {
-        return false
-    }
-    for i in 0u64 .. list.len(f.rows) {
-        if f.rows[i] != i * n {
-            return false
-        }
-    }
-    true
+    stride
 }
 
 // The reverse of a pooling maximum over windows that do not overlap: every element of the
@@ -549,16 +543,24 @@ fn compile(g: Graph, u: Usage, key: u64) -> Step {
             let n = s.dims[r - 1]
             let k = a[list.len(a) - 1]
             let mut out = step([], s.count, key)
-            out.start = Some(0.0f32)
-            if s.count != 0 && k != 0 {
+            if s.count == 0 || k == 0 {
+                out.start = Some(0.0f32)
+            } else {
                 let batch = list.slice(s.dims, 0, r - 2)
                 let mut left = clone(batch)
                 list.extend(mut left, [m, k])
                 let mut right = clone(batch)
                 list.extend(mut right, [k, n])
+                let a = factor(g, u, x, left)
                 let b = factor(g, u, y, right)
-                let packed = laid(b)
-                let q = Product(a: factor(g, u, x, left), b: take b, packed: packed)
+                let left_step = uniform_step(a.cols, 1)
+                let right_step = if uniform_step(b.cols, 1) == 1 {
+                    uniform_step(b.rows, n)
+                } else {
+                    NONE
+                }
+                let packed = (n == 8 || n == 16) && right_step == n
+                let q = Product(a: take a, b: take b, left_step, right_step, packed)
                 list.push(mut out.works, Multiply(take q))
             }
             take out
@@ -678,14 +680,44 @@ fn held(w: Work) -> u64 {
     }
 }
 
+// Read the left rows directly? Read the right panels directly too? Reevaluate
+// for split jobs whose row count and shared panel layout may differ from the plan.
+fn product_reads(q: Product) -> (bool, bool) {
+    let m = list.len(q.a.rows)
+    let n = list.len(q.b.cols)
+    let k = list.len(q.a.cols)
+    let dx = q.left_step
+    let dy = q.right_step
+    let aligned = m % 4 == 0 && n % 16 == 0 && dx == 1
+    // Keep packing for large, widely spaced operands. The right matrix budget is
+    // 128 KiB for short left strides and 32 KiB for the scattered case.
+    let direct = aligned
+        || (
+            m >= 4
+                && n >= 16
+                && dx != NONE
+                && (!q.packed || n % 8 == 0)
+                && (dx <= 4 && n * k <= 32768 || dy != NONE && n * k <= 8192)
+        )
+    let strided = direct && !aligned && !q.packed && dy <= 128 && (m <= 16 || k * dy <= 16384)
+    (direct, strided)
+}
+
+fn panel_room(q: Product) -> u64 {
+    math.dense_f32.panel_len(list.len(q.b.rows), list.len(q.b.cols))
+}
+
 // How many scratch numbers a work needs: best values so far, or a packed right operand.
 fn room_for(w: Work) -> u64 {
     match w {
         FirstOf(_, count) => count,
-        Multiply(q) => if q.packed {
-            0
-        } else {
-            math.dense_f32.panel_len(list.len(q.b.rows), list.len(q.b.cols))
+        Multiply(q) => {
+            let (_, strided) = product_reads(q)
+            if q.packed || strided {
+                0
+            } else {
+                panel_room(q)
+            }
         },
         Nest(_) | Fold(_) | Take(_) | Send(_) => 0,
     }

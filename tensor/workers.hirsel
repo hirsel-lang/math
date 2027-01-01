@@ -306,7 +306,7 @@ fn packed_right(step: Step, buffers: List[Buffer]) -> Shared[List[f32]] {
     let Multiply(q) = step.works[0] else {
         fail("only products are packed")
     }
-    let mut panels = list.filled(room_for(step.works[0]), 0.0f32)
+    let mut panels = list.filled(panel_room(q), 0.0f32)
     let y = data(buffers[q.b.slot])
     math.dense_f32.pack_gathered(mut panels, 0, y, q.b.at[0], q.b.rows, q.b.cols)
     shared.new(take panels)
