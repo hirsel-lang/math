@@ -34,11 +34,11 @@ fn checked_plan(
     config: Config,
 ) -> Result[Plan, String] {
     let ctx = make_context(f, config.require_gpu)?
-    let s = schedule(ctx, g, outputs, false)?
+    let s = build_schedule(g, outputs, false)?
     for module in s.modules {
-        assert(string.contains(module.metal, "kernel void"))
-        let mut line = "spirv \(module.entry) "
-        string.push_base64(mut line, shader.bytes_le(module))
+        assert(string.contains(shader.msl(module), "kernel void"))
+        let mut line = "spirv \(shader.layout(module).entry) "
+        string.push_base64(mut line, shader.spirv_bytes(module))
         report(out, line)
     }
     allocate(take ctx, g, outputs, config, s)
@@ -239,6 +239,10 @@ pub fn tiles_tail_and_carry(
     ] {
         list.push(mut outputs, value)
     }
+    for rows in [255u64, 256u64, 257u64] {
+        let boundary = tensor.slice(mut h, tiled_long, 0, 0, rows, 1)?
+        list.push(mut outputs, tensor.reduce(mut h, tensor.Sum, boundary, [1], false)?)
+    }
     let output_count = list.len(outputs)
     let gpu_graph = clone(h)
     let mut cpu = tensor.plan(h, clone(outputs))?
@@ -260,7 +264,7 @@ pub fn tiles_tail_and_carry(
     }
     let mut tiled_long_data = list.filled(260 * 520, 0.0f32)
     for i in 0u64 .. 260 * 520 {
-        tiled_long_data[i] = float.from_int(i % 9) * 0.125f32
+        tiled_long_data[i] = float.from_int(i / 520 + i % 9) * 0.125f32
     }
     tensor.feed(mut cpu, "rows", row_data)?
     tensor.feed(mut cpu, "offset", offset_data)?
@@ -473,6 +477,26 @@ pub fn exact_views_and_winners(
         for k in 0u64 .. list.len(expected[j]) {
             assert(float.to_bits32(got[k]) == float.to_bits32(expected[j][k]))
         }
+    }
+    Ok(())
+}
+
+@test
+fn generated_workgroups() -> Result[(), String] {
+    for rows in [255u64, 256u64, 257u64] {
+        let mut g = tensor.new()
+        let a = tensor.input(mut g, "rows", [rows, 520])?
+        let b = tensor.input(mut g, "weights", [520, 1])?
+        let product = tensor.matmul(mut g, a, b)?
+        let sum = tensor.reduce(mut g, tensor.Sum, a, [1], false)?
+        let s = build_schedule(g, [product, sum], false)?
+        let narrow = shader.layout(s.modules[0])
+        let wide = shader.layout(s.modules[1])
+        assert(narrow.local_size == [8, 1, 1] && narrow.shared_bytes == 0)
+        assert(wide.local_size == [64, 1, 1])
+        assert((wide.shared_bytes > 0) == (rows >= 256))
+        assert(s.commands[0].groups == (rows + 7) / 8)
+        assert(s.commands[1].groups == (rows + 63) / 64)
     }
     Ok(())
 }

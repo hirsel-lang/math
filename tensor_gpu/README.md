@@ -59,8 +59,9 @@ so the usual loss read does not submit a second command stream.
 
 The plan checks complete strided spans, immutable index tables (checked by
 the graph), 32-bit coordinates and device limits. Workgroups use
-64 lanes. On Vulkan, small outputs with long contractions use eight, and the
-device-independent `lower` always uses 64. Matrix products stage a panel of
+64 lanes except for small outputs with long contractions, which use eight
+on both Vulkan and Metal. The device-independent `lower` uses the same
+dimensions. Matrix products stage a panel of
 each operand in shared memory, at most 256 rows or columns by 16 terms, and
 each lane accumulates 1 to 32 independent cells, more for larger outputs. A
 panel pass covers at most 8192 terms, and one group transfers at most about a

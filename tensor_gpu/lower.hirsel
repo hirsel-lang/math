@@ -30,7 +30,7 @@ pub type Dispatch {
 type Schedule {
     spans: List[u64],
     commands: List[Dispatch],
-    modules: List[shader.Compiled]
+    modules: List[shader.Artifact]
 }
 
 // At most 2^30-1 words in a Vulkan storage range. The cap also leaves room
@@ -245,7 +245,6 @@ fn build_schedule(
     g: tensor.Graph,
     outputs: List[tensor.Value],
     fast_products: bool,
-    small_groups: bool,
 ) -> Result[Schedule, String] {
     let nodes = tensor.nodes(g)
     let n = list.len(nodes)
@@ -292,7 +291,7 @@ fn build_schedule(
     }
     let mut spans = list.filled(2 * n, 0u64)
     let mut commands: List[Dispatch] = []
-    let mut modules: List[shader.Compiled] = []
+    let mut modules: List[shader.Artifact] = []
     let mut pending = list.filled(2 * n, false)
     for i in 0u64 .. n {
         if !live[i] {
@@ -321,7 +320,7 @@ fn build_schedule(
         }
         let (lanes, contract) = if let tensor.Matmul(x, _) = node.op {
             let dims = tensor.nodes(g)[x.id].shape.dims
-            let narrow = small_groups && dims[list.len(dims) - 1] >= 512 && node.shape.count < 1024
+            let narrow = dims[list.len(dims) - 1] >= 512 && node.shape.count < 1024
             (
                 if narrow {
                     8u64
@@ -364,7 +363,7 @@ fn build_schedule(
             } else {
                 shader.strict(p)
             }
-            let module = match shader.compile(program) {
+            let module = match shader.artifact(program) {
                 Ok(take compiled) => take compiled,
                 Error(e) => return Error("tensor_gpu: \(kind) shader rejected at \(e.instruction)")
             }
@@ -385,8 +384,8 @@ fn build_schedule(
     Ok(Schedule(spans: take spans, commands: take commands, modules: take modules))
 }
 
-/// Device-independent schedule using the portable workgroup width.
+/// Device-independent schedule with the same per-kernel dimensions used for execution.
 pub fn lower(g: tensor.Graph, outputs: List[tensor.Value]) -> Result[List[Dispatch], String] {
-    let s = build_schedule(g, outputs, false, false)?
+    let s = build_schedule(g, outputs, false)?
     Ok(clone(s.commands))
 }

@@ -104,17 +104,6 @@ fn input_node(op: tensor.Op) -> bool {
     false
 }
 
-fn schedule(
-    ctx: gfx.Context,
-    g: tensor.Graph,
-    outputs: List[tensor.Value],
-    fast_products: bool,
-) -> Result[Schedule, String] {
-    let caps = gfx.compute_capabilities(ctx) ?=> map_gfx
-    // The Metal encoder dispatches exactly 64 threads per group.
-    build_schedule(g, outputs, fast_products, caps.backend_id != gfx.BACKEND_METAL)
-}
-
 fn allocate(
     take context: gfx.Context,
     g: tensor.Graph,
@@ -205,15 +194,15 @@ fn allocate(
         }
     }
     let mut pipelines: List[gfx.Pipeline] = []
-    if caps.backend_id == gfx.BACKEND_METAL {
+    if caps.backend_id == gfx.BACKEND_METAL && !list.is_empty(s.modules) {
         let mut library = ""
         for m in s.modules {
-            string.push(mut library, m.metal)
+            string.push(mut library, shader.msl(m))
         }
         gfx.load_shader_library(mut ctx, string.as_bytes(library)) ?=> map_gfx
     }
     for m in s.modules {
-        let pipeline = gfx.create_checked_compute_pipeline(mut ctx, shader.bytes_le(m)) ?=> map_gfx
+        let pipeline = gfx.create_checked_compute_pipeline(mut ctx, m) ?=> map_gfx
         list.push(mut pipelines, take pipeline)
     }
     let group_limit = std.order.min(65535u64, int.widen(caps.max_workgroup_count[0]))
@@ -263,7 +252,7 @@ pub fn plan(
     config: Config,
 ) -> Result[Plan, String] {
     let ctx = make_context(f, config.require_gpu)?
-    let s = schedule(ctx, g, outputs, false)?
+    let s = build_schedule(g, outputs, false)?
     allocate(take ctx, g, outputs, config, s)
 }
 
@@ -276,7 +265,7 @@ pub fn plan_fast_products(
     config: Config,
 ) -> Result[Plan, String] {
     let ctx = make_context(f, config.require_gpu)?
-    let s = schedule(ctx, g, outputs, true)?
+    let s = build_schedule(g, outputs, true)?
     allocate(take ctx, g, outputs, config, s)
 }
 
