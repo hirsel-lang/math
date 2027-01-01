@@ -197,11 +197,10 @@ fn gpu_sample(
         device: 0,
     )
     for i in 0u64 .. WARM + REPS {
-        let before = gpu.submissions(p)
         let begin = host.mono_ns(clock)
-        gpu.run(mut p, clock)?
+        let results = gpu.run(mut p, clock, [0])?
         let ran = host.mono_ns(clock)
-        let values = gpu.output(mut p, clock, 0)?
+        let values = gpu.output(p, results, 0)?
         let end = host.mono_ns(clock)
         verify(data.expected, values)?
         if i == 0 {
@@ -210,12 +209,12 @@ fn gpu_sample(
         if i >= WARM {
             timing.dispatch += ran - begin
             timing.read += end - ran
-            timing.submissions += gpu.submissions(p) - before
+            timing.submissions += gpu.transfers(results).submissions
         }
     }
     gpu.profile(mut p, true)
-    gpu.run(mut p, clock)?
-    verify(data.expected, gpu.output(mut p, clock, 0)?)?
+    let results = gpu.run(mut p, clock, [0])?
+    verify(data.expected, gpu.output(p, results, 0)?)?
     let Some(duration) = gpu.compute_ns(p) else {
         return Error("missing device timestamp")
     }
@@ -223,8 +222,8 @@ fn gpu_sample(
     gpu.profile(mut p, false)
     let begin = host.mono_ns(clock)
     gpu.feed(mut p, "x", data.changed)?
-    gpu.run(mut p, clock)?
-    let updated = gpu.output(mut p, clock, 0)?
+    let results = gpu.run(mut p, clock, [0])?
+    let updated = gpu.output(p, results, 0)?
     timing.changed = host.mono_ns(clock) - begin
     verify(data.changed_expected, updated)?
     Ok(timing)

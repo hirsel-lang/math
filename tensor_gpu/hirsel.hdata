@@ -4,7 +4,7 @@ pkg_v1.Package(
     min_hirsel: "0.6.0",
     description: Some("GPU execution of hirsel.ai/tensor graphs through hirsel.ai/gfx."),
     charge: ChargeV1,
-    sources: [("tensor_gpu.hirsel", "tensor_gpu"), ("expressions.hirsel", "tensor_gpu"), ("tiles.hirsel", "tensor_gpu"), ("regions.hirsel", "tensor_gpu"), ("lower.hirsel", "tensor_gpu")],
+    sources: [("tensor_gpu.hirsel", "tensor_gpu"), ("readback.hirsel", "tensor_gpu"), ("expressions.hirsel", "tensor_gpu"), ("tiles.hirsel", "tensor_gpu"), ("regions.hirsel", "tensor_gpu"), ("lower.hirsel", "tensor_gpu")],
     dependencies: [
         ("tensor", Path(package: "hirsel.ai/tensor", major: 1, path: "../tensor", authority: [])),
         ("gfx", Published(

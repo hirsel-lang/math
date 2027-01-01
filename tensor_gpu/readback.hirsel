@@ -1,0 +1,137 @@
+const STAGE_BYTES: u64 = 4194304
+
+const COPY_BYTES: u64 = 8192
+
+pub type Transfers {
+    generation: u64,
+    submissions: u64,
+    upload_bytes: u64,
+    download_bytes: u64,
+    download_chunks: u64
+}
+
+pub opaque type Results {
+    owner: Unique,
+    stats: Transfers,
+    indices: List[u64],
+    values: List[List[f32]]
+}
+
+pub fn transfers(results: Results) -> Transfers {
+    results.stats
+}
+
+pub fn indices(results: Results) -> View[List[u64]] in results {
+    results.indices
+}
+
+pub fn output(p: Plan, results: Results, index: u64) -> Result[View[List[f32]] in results, String] {
+    if !p.ready || p.lost || results.owner != gfx.context_owner(p.ctx)
+        || results.stats.generation != p.completed {
+        return Error("tensor_gpu: stale results")
+    }
+    for i in 0u64 .. list.len(results.indices) {
+        if results.indices[i] == index {
+            return Ok(list.slice(results.values[i], 0, list.len(results.values[i])))
+        }
+    }
+    Error("tensor_gpu: output \(index) was not requested")
+}
+
+type Read {
+    id: u64,
+    result: u64,
+    first: u64,
+    offset: u64,
+    words: u64
+}
+
+type Chunk {
+    copies: List[Read],
+    words: u64
+}
+
+fn plan_reads(p: Plan, requested: List[u64]) -> Result[List[Chunk], String] {
+    let capacity = gfx.buffer_size(p.download) / 4
+    if capacity == 0 || capacity > STAGE_BYTES / 4 {
+        return Error("tensor_gpu: invalid readback capacity")
+    }
+    let mut seen = list.filled(list.len(p.outputs), false)
+    let mut chunks: List[Chunk] = []
+    let mut copies: List[Read] = []
+    let mut used = 0u64
+    for i in 0u64 .. list.len(requested) {
+        let index = requested[i]
+        if index >= list.len(p.outputs) || seen[index] {
+            return Error("tensor_gpu: invalid or duplicate output \(index)")
+        }
+        seen[index] = true
+        let o = p.outputs[index]
+        if o.shape.count > o.words || o.shape.count > MAX_WORDS {
+            return Error("tensor_gpu: output \(index) exceeds storage")
+        }
+        let mut first = 0u64
+        while first < o.shape.count {
+            if used == capacity || list.len(copies) == COPY_BYTES / gfx.gfx_core_cmd.COPY_BUFFER_BYTES {
+                list.push(mut chunks, Chunk(copies: take copies, words: used))
+                copies = []
+                used = 0
+            }
+            let words = std.order.min(o.shape.count - first, capacity - used)
+            list.push(mut copies, Read(id: o.id, result: i, first, offset: used, words))
+            used += words
+            first += words
+        }
+    }
+    if used != 0 {
+        list.push(mut chunks, Chunk(copies: take copies, words: used))
+    }
+    Ok(take chunks)
+}
+
+fn prepare_results(p: Plan, requested: List[u64]) -> Results {
+    let mut values: List[List[f32]] = list.with_capacity(list.len(requested))
+    for index in requested {
+        list.push(mut values, list.filled(p.outputs[index].shape.count, 0.0f32))
+    }
+    Results(
+        owner: gfx.context_owner(p.ctx),
+        stats: Transfers(
+            generation: p.completed + 1,
+            submissions: 0,
+            upload_bytes: 0,
+            download_bytes: 0,
+            download_chunks: 0,
+        ),
+        indices: clone(requested),
+        values: take values,
+    )
+}
+
+fn encode_reads(p: Plan, mut enc: gfx.gfx_core_cmd.Encoder, chunk: Chunk) {
+    barrier(mut enc)
+    for span in chunk.copies {
+        gfx.gfx_core_cmd.copy_buffer(
+            mut enc,
+            p.slots[span.id],
+            gfx.buffer_id(p.download),
+            4 * span.first,
+            4 * span.offset,
+            4 * span.words,
+        )
+    }
+}
+
+fn collect_reads(mut p: Plan, chunk: Chunk, mut results: Results) -> Result[(), String] {
+    let mut raw: Bytes = list.filled(4 * chunk.words, 0)
+    gfx.download_u8(mut p.ctx, p.download, 0, mut raw) ?=> map_gfx
+    for span in chunk.copies {
+        for j in 0u64 .. span.words {
+            results.values[span.result][span.first + j] =
+                float.from_bits32(list.word_le(raw, 4 * (span.offset + j)))
+        }
+    }
+    results.stats.download_bytes += 4 * chunk.words
+    results.stats.download_chunks += 1
+    Ok(())
+}

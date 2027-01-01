@@ -44,10 +44,10 @@ by their one-based linear index.
   conversion to a host output, including pending transfers. Add plan, feed
   and first within each sample for the cost through first result.
 * Four warmups include that first run. Divide `run_sum` and `read_sum` by 16
-  for repeated execution and output conversion respectively. On the GPU,
-  `run` includes command encoding, submission, the first output's copy into
-  a readback buffer and waiting for completion. `read` converts those bytes
-  to the returned list. The CPU also returns an owned list.
+  for repeated execution and host access respectively. On the GPU,
+  `run` requests `[0]` and includes encoding, submission, waiting and
+  conversion to a host list. `read` borrows the result from that batch.
+  The CPU produces its owned list during `read`.
   Add both sums before dividing to compare resident inputs through a host
   result. `gpu_submissions_sum` counts submissions across those 16 runs.
 * `device` measures one extra profiled GPU run using device timestamps around

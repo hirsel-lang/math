@@ -60,7 +60,8 @@ type Port {
 type Output {
     id: u64,
     shape: tensor.Shape,
-    computed: bool
+    computed: bool,
+    words: u64
 }
 
 pub type Sample {
@@ -90,9 +91,7 @@ pub opaque resource type Plan {
     updates: Option[tensor.Updates],
     completed: u64,
     submissions: u64,
-    ran: bool,
     ready: bool,
-    cached: Option[u64],
     lost: bool
 }
 
@@ -119,16 +118,17 @@ fn allocate(
     let n = list.len(nodes)
     let mut ports: List[Port] = []
     let mut rows: List[Output] = []
-    let mut max_read = 1u64
+    let mut read_words = 0u64
     for o in outputs {
         let v = nodes[o.id]
-        max_read = std.order.max(max_read, v.shape.count)
+        read_words = std.order.min(STAGE_BYTES / 4, read_words + v.shape.count)
         list.push(
             mut rows,
             Output(
                 id: o.id,
                 shape: clone(v.shape),
                 computed: v.storage.id == o.id && !input_node(v.op),
+                words: s.spans[o.id],
             ),
         )
     }
@@ -158,7 +158,8 @@ fn allocate(
     }
     let staging = gfx.create_buffer(mut ctx, std.order.max(4u64, ring_bytes), gfx.USAGE_HOST_RING)
         ?=> map_gfx
-    let download = gfx.create_buffer(mut ctx, 4 * max_read, gfx.USAGE_STORAGE | gfx.USAGE_READBACK)
+    let read_bytes = std.order.min(4 * std.order.max(read_words, 1u64), caps.max_storage_buffer_bytes)
+    let download = gfx.create_buffer(mut ctx, read_bytes, gfx.USAGE_STORAGE | gfx.USAGE_READBACK)
         ?=> map_gfx
     for i in 0u64 .. n {
         if s.spans[i] == 0 {
@@ -237,9 +238,7 @@ fn allocate(
         updates: None,
         completed: 0,
         submissions: 0,
-        ran: false,
         ready: false,
-        cached: None,
         lost: false,
     ) {
         Ok(take plan) => Ok(take plan),
@@ -282,7 +281,7 @@ fn port(p: Plan, name: String) -> Result[u64, String] {
 
 pub fn carry(mut p: Plan, name: String, index: u64) -> Result[(), String] {
     let i = port(p, name)?
-    if p.ran || index >= list.len(p.outputs) || p.inputs[i].next != None {
+    if p.lost || p.completed != 0 || index >= list.len(p.outputs) || p.inputs[i].next != None {
         return Error("tensor_gpu: late, duplicate or invalid carry")
     }
     let o = p.outputs[index]
@@ -312,7 +311,11 @@ fn stage(mut p: Plan, name: String, data: List[f32]) -> Result[(), String] {
     }
     let id = p.inputs[i].id
     if !list.is_empty(data) {
-        gfx.upload_f32(mut p.ctx, p.staging, p.offsets[id], data) ?=> map_gfx
+        if let Error(e) = gfx.upload_f32(mut p.ctx, p.staging, p.offsets[id], data) {
+            p.lost = true
+            p.ready = false
+            return Error(text_error("tensor_gpu: upload", e))
+        }
         p.uploads[id] = 4 * list.len(data)
     }
     p.inputs[i].bound = true
@@ -353,7 +356,7 @@ fn submit(
     let start = host.mono_ns(clock)
     p.lost = true
     let ticket = gfx.compute_submit(mut p.ctx, gfx.gfx_core_cmd.finish(take enc)) ?=> map_gfx
-    p.frame += 1
+    p.frame = gfx.submission_id(ticket)
     p.submissions += 1
     let waited = gfx.compute_wait(
         mut p.ctx,
@@ -371,17 +374,28 @@ fn submit(
     Ok(host.mono_ns(clock) - start)
 }
 
-fn dispatch(mut p: Plan, clock: Clock) -> Result[(), String] {
+fn dispatch(
+    mut p: Plan,
+    clock: Clock,
+    chunks: List[Chunk],
+    mut results: Results,
+) -> Result[(), String] {
     let mut i = 0u64
     let mut base = 0u64
     let mut enc = gfx.gfx_core_cmd.new_encoder(8192)
     let mut queued = 0u64
     let mut used = 0u64
-    let mut copy_start = gfx.gfx_core_cmd.byte_len(enc)
+    let mut next = 0u64
     for upload in 0u64 .. list.len(p.uploads) {
         let mut at = 0u64
         while at < p.uploads[upload] {
-            let size = std.order.min(4194304u64 - queued, p.uploads[upload] - at)
+            if queued == STAGE_BYTES
+                || gfx.gfx_core_cmd.byte_len(enc) + gfx.gfx_core_cmd.COPY_BUFFER_BYTES > COPY_BYTES {
+                let _ = submit(mut p, clock, take enc)?
+                enc = gfx.gfx_core_cmd.new_encoder(8192)
+                queued = 0
+            }
+            let size = std.order.min(STAGE_BYTES - queued, p.uploads[upload] - at)
             gfx.gfx_core_cmd.copy_buffer(
                 mut enc,
                 gfx.buffer_id(p.staging),
@@ -392,18 +406,14 @@ fn dispatch(mut p: Plan, clock: Clock) -> Result[(), String] {
             )
             at += size
             queued += size
-            if queued == 4194304 || gfx.gfx_core_cmd.byte_len(enc) - copy_start >= 8192 {
-                let _ = submit(mut p, clock, take enc)?
-                enc = gfx.gfx_core_cmd.new_encoder(1024)
-                queued = 0
-                used = 0
-                copy_start = 0
-            }
+            results.stats.upload_bytes += size
         }
         p.uploads[upload] = 0
     }
-    while i < list.len(p.commands) {
-        barrier(mut enc)
+    while i < list.len(p.commands) || queued != 0 || next < list.len(chunks) {
+        if i < list.len(p.commands) {
+            barrier(mut enc)
+        }
         let mut count = 0u64
         let first = i
         let max_commands = if p.profile {
@@ -447,22 +457,20 @@ fn dispatch(mut p: Plan, clock: Clock) -> Result[(), String] {
             base = 0
             i += 1
         }
-        if i == list.len(p.commands) {
-            barrier(mut enc)
-            let first_output = p.outputs[0]
-            if first_output.shape.count != 0 {
-                gfx.gfx_core_cmd.copy_buffer(
-                    mut enc,
-                    p.slots[first_output.id],
-                    gfx.buffer_id(p.download),
-                    0,
-                    0,
-                    4 * first_output.shape.count,
-                )
-            }
+        let read = i == list.len(p.commands) && next < list.len(chunks)
+        if read {
+            encode_reads(p, mut enc, chunks[next])
         }
         let elapsed = submit(mut p, clock, take enc)?
         enc = gfx.gfx_core_cmd.new_encoder(8192)
+        queued = 0
+        if read {
+            collect_reads(mut p, chunks[next], mut results)?
+            next += 1
+        }
+        if count == 0 {
+            continue
+        }
         // Target a few tens of milliseconds. Limit growth even on undersized
         // batches. A single group has its own independent static loop bound.
         if elapsed > 25000000 {
@@ -471,7 +479,6 @@ fn dispatch(mut p: Plan, clock: Clock) -> Result[(), String] {
             p.budget = std.order.min(MAX_WORK, p.budget * 2)
         }
         used = 0
-        queued = 0
         if p.profile {
             let span = gfx.gpu_time(mut p.ctx, p.frame, 0, int.narrow(2 * count - 1)) ?=> map_gfx
             let gfx.Nanoseconds(duration) = span else {
@@ -488,22 +495,6 @@ fn dispatch(mut p: Plan, clock: Clock) -> Result[(), String] {
             }
         }
     }
-    if list.is_empty(p.commands) && (p.outputs[0].shape.count != 0 || queued != 0) {
-        barrier(mut enc)
-        let output_id = p.outputs[0].id
-        let output_count = p.outputs[0].shape.count
-        if output_count != 0 {
-            gfx.gfx_core_cmd.copy_buffer(
-                mut enc,
-                p.slots[output_id],
-                gfx.buffer_id(p.download),
-                0,
-                0,
-                4 * output_count,
-            )
-        }
-        let _ = submit(mut p, clock, take enc)?
-    }
     Ok(())
 }
 
@@ -517,16 +508,14 @@ fn bias(p: Plan) -> Result[Option[(f32, f32)], String] {
     Ok(None)
 }
 
-pub fn run(mut p: Plan, clock: Clock) -> Result[(), String] {
-    p.samples = []
-    p.compute_ns = 0.0
-    step(mut p, clock)
-}
-
-fn step(mut p: Plan, clock: Clock) -> Result[(), String] {
+pub fn run(mut p: Plan, clock: Clock, requested: List[u64]) -> Result[Results, String] {
     if p.lost {
         return Error("tensor_gpu: plan lost")
     }
+    if p.completed == int.U64_MAX {
+        return Error("tensor_gpu: step counter exhausted")
+    }
+    let chunks = plan_reads(p, requested)?
     if let Some((first, second)) = bias(p)? {
         stage(mut p, "@tensor/bc1", [first])?
         stage(mut p, "@tensor/bc2", [second])?
@@ -536,60 +525,27 @@ fn step(mut p: Plan, clock: Clock) -> Result[(), String] {
             return Error("tensor_gpu: missing input \(q.name)")
         }
     }
+    let mut results = prepare_results(p, requested)
+    let before = p.submissions
+    p.samples = []
+    p.compute_ns = 0.0
     p.ready = false
-
     for q in p.inputs {
         if let Some(id) = q.next {
-            if p.ran && p.uploads[q.id] == 0 {
+            if p.completed != 0 && p.uploads[q.id] == 0 {
                 list.swap(mut p.slots, q.id, id)
             }
         }
     }
-    if let Error(take reason) = dispatch(mut p, clock) {
+    if let Error(take reason) = dispatch(mut p, clock, chunks, mut results) {
         // A prefix may have executed. Never exchange partially updated state.
         p.lost = true
         return Error(take reason)
     }
     p.completed += 1
-    p.ran = true
     p.ready = true
-    p.cached = Some(0)
-    Ok(())
-}
-
-pub fn output(mut p: Plan, clock: Clock, index: u64) -> Result[List[f32], String] {
-    if p.lost || !p.ready || index >= list.len(p.outputs) {
-        return Error("tensor_gpu: unavailable output")
-    }
-    let n = p.outputs[index].shape.count
-    let src = p.slots[p.outputs[index].id]
-    let mut values = list.filled(n, 0.0f32)
-    let mut at = 0u64
-    while at < n {
-        let words = std.order.min(1048576u64, n - at)
-        if p.cached != Some(index) {
-            p.cached = None
-            let mut enc = gfx.gfx_core_cmd.new_encoder(128)
-            barrier(mut enc)
-            gfx.gfx_core_cmd.copy_buffer(
-                mut enc,
-                src,
-                gfx.buffer_id(p.download),
-                4 * at,
-                4 * at,
-                4 * words,
-            )
-            let _ = submit(mut p, clock, take enc)?
-        }
-        let mut raw: Bytes = list.filled(4 * words, 0)
-        gfx.download_u8(mut p.ctx, p.download, 4 * at, mut raw) ?=> map_gfx
-        for j in 0u64 .. words {
-            values[at + j] = float.from_bits32(list.word_le(raw, 4 * j))
-        }
-        at += words
-    }
-    p.cached = Some(index)
-    Ok(take values)
+    results.stats.submissions = p.submissions - before
+    Ok(take results)
 }
 
 // Connections are appended after observations, in tensor.connections order.

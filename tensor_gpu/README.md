@@ -41,21 +41,43 @@ point of 1730/1797. These criteria do not guarantee arbitrary training trajector
 
 ## Execution
 
-Use `plan(f, graph, outputs, Config(require_gpu: true, timeout_ns: 0))` with
-the gfx foreign grant. Call `feed(mut p, name, data)` for each live input,
-then `run(mut p, clock)`. Only `output(mut p, clock, index)` transfers a result
-back. A feed ends the preceding output lifetime. Before the first run,
-`carry(mut p, name, index)` connects an equal-shaped dense computed output
-to an input. Subsequent runs exchange device bindings, unless a fresh feed
-overrides that step. `lower` exposes the live dispatches and dependencies.
-Enable `profile` to collect per-dispatch timestamp `samples` and the sum of
+Choose the ordered graph values at plan creation. Feed each live input by
+name. Each call to `run` takes the indices to return for that step. For
+example, for a graph with a parameter named `"state"` and three outputs,
+
+```hirsel
+let mut p = gpu.plan(f, graph, [next, loss, logits], gpu.Config(require_gpu: true, timeout_ns: 0))?
+gpu.carry(mut p, "state", 0)?
+gpu.feed(mut p, "state", initial)?
+let resident = gpu.run(mut p, clock, [])?
+let batch = gpu.run(mut p, clock, [2, 0])?
+let logits = gpu.output(p, batch, 2)?
+let state = gpu.output(p, batch, 0)?
+```
+
+The first step downloads zero bytes. The next step uses the previous
+`next` as its input. A fresh feed overrides that exchange for one step.
+Set up each carry before running, using an equal-shaped dense computed
+output. `lower` exposes the live dispatches and dependencies. Enable
+`profile` to collect per-dispatch timestamp `samples` and the sum of
 compute submission intervals (`compute_ns`) on supporting devices.
 
-Each run keeps staging copies with the first dispatch submission when the
-bounded batch permits it. Normal execution has no artificial 32-dispatch cut,
-while profiled execution retains the cut for its 64 timestamp slots. The first
-requested output is copied into the readback buffer in the final submission,
-so the usual loss read does not submit a second command stream.
+`run` validates the complete selection before any submission. Repeated
+or out-of-range indices fail without advancing the step. The returned
+`Results` owns the host lists in `indices(batch)` order. `output` borrows
+one by its original plan index, with no transfer or submission. It rejects
+unrequested indices and results belonging to another plan, a previous run,
+or a plan that has since received a feed or failed during execution.
+A zero-length output is a valid, empty list.
+
+Input copies share the first dispatch submission when they fit. Requested
+copies share the last dispatch submission, including a barrier before the
+copies. A readback chunk holds at most 4 MiB and 8 KiB of copy commands.
+The executor waits for completion and collects each chunk before reusing
+the buffer. A plan with no uploads, dispatches or nonempty reads submits
+nothing. `transfers(batch)` reports the completed generation, submissions,
+upload bytes, download bytes and download chunks for that step. Only
+profiled runs split dispatches at 32 for the 64 timestamp slots.
 
 The plan checks complete strided spans, immutable index tables (checked by
 the graph), 32-bit coordinates and device limits. Workgroups use
@@ -90,9 +112,9 @@ and moment, initializes the optimizer state and supplies the tensor package's
 bias corrections on each run. After the observations, the output indices
 follow `tensor.connections(updates)` order. Reading them is optional.
 
-Each `run` is one ordered training step. A caller that defers observation
-feeds and runs each step normally, then reads the requested loss at its chosen
-interval.
+Each `run` is one ordered training step. Pass `[]` between observations,
+`[0]` on a loss step, or a selection containing the parameter indices
+when exporting a trained model.
 
 The fixture for the digit law also needs the example's `optdigits.bin`.
 Bind `device=examples/tensor_train` to run the ten-batch comparison on
@@ -113,7 +135,7 @@ matrix products with one or four output columns.
 
 These device medians were measured on 2026-12-29 on an Intel UHD 770 with Mesa
 26.2.4 across 11 interleaved rounds. Values are microseconds per operation.
-`tensor_gpu` is this revision, `ggml` is ggml Vulkan, and `Burn` is Burn Vulkan.
+The measurements predate explicit output selection. `ggml` and `Burn` used Vulkan.
 
 | row | tensor_gpu | ggml | Burn |
 | --- | ---: | ---: | ---: |

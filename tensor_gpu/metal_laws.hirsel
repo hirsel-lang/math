@@ -21,6 +21,8 @@ fn metal_laws(
     report(out, "pass word_spans_and_loop_limits")
     tiles_tail_and_carry(f, clock, device, out)?
     report(out, "pass tiles_tail_and_carry")
+    requested_outputs(f, clock, device, out)?
+    report(out, "pass requested_outputs")
     exact_views_and_winners(f, clock, device, out)?
     report(out, "pass exact_views_and_winners")
     momentum_and_split_batches(f, clock, device, out)?

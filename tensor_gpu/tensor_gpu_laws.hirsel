@@ -4,6 +4,14 @@ fn report(out: Stdout, text: String) {
     }
 }
 
+fn all_indices(count: u64) -> List[u64] {
+    let mut ids: List[u64] = list.with_capacity(count)
+    for i in 0u64 .. count {
+        list.push(mut ids, i)
+    }
+    take ids
+}
+
 fn mode(f: Foreign[gfx.Gfx], device: Dir, out: Stdout) -> Result[Config, String] {
     let mut raw: Bytes = []
     let _ = result.unwrap(std.file.read(device, mut raw, "mode"))
@@ -68,11 +76,11 @@ fn product_words(
     tensor.run(mut cpu)?
     let expected = tensor.output(cpu, 0)?
     let mut strict = checked_plan(f, out, g, [z], cfg)?
-    run(mut strict, clock)?
-    let actual = output(mut strict, clock, 0)?
+    let exact_results = run(mut strict, clock, [0])?
+    let actual = output(strict, exact_results, 0)?
     let mut fast = plan_fast_products(f, g, [z], cfg)?
-    run(mut fast, clock)?
-    let approximate = output(mut fast, clock, 0)?
+    let fast_results = run(mut fast, clock, [0])?
+    let approximate = output(fast, fast_results, 0)?
     let rounds: f64 = float.from_int(2 * k)
     let gamma = rounds / (16777216.0 - rounds)
     for index in 0u64 .. 2 * m * n {
@@ -117,8 +125,8 @@ fn contiguous_product_words(
     tensor.run(mut cpu)?
     let expected = tensor.output(cpu, 0)?
     let mut strict = checked_plan(f, out, g, [z], cfg)?
-    run(mut strict, clock)?
-    let actual = output(mut strict, clock, 0)?
+    let exact_results = run(mut strict, clock, [0])?
+    let actual = output(strict, exact_results, 0)?
     for index in 0u64 .. m * n {
         if float.to_bits32(actual[index]) != float.to_bits32(expected[index]) {
             return Error(
@@ -170,17 +178,17 @@ pub fn tiles_tail_and_carry(
         if step == 2 {
             feed(mut p, "x", data)?
         }
-        run(mut p, clock)?
+        let results = run(mut p, clock, [1, 2])?
         let expected = if step == 1 {
             263.0f32
         } else {
             133.0f32
         }
-        let reduced = output(mut p, clock, 1)?[0]
+        let reduced = output(p, results, 1)?[0]
         if !float.eq(reduced, expected) {
             return Error("tail or carry step \(step): \(reduced) vs \(expected)")
         }
-        let product = output(mut p, clock, 2)?
+        let product = output(p, results, 2)?
         for v in product {
             if !float.eq(v, expected) {
                 return Error("tile stride step \(step): \(v) vs \(expected)")
@@ -201,9 +209,9 @@ pub fn tiles_tail_and_carry(
     values[MAX_LOOP] = -16777216.0f32
     values[MAX_LOOP + 1] = 3.0f32
     feed(mut q, "x", values)?
-    run(mut q, clock)?
+    let pairs = run(mut q, clock, [0, 1])?
     for i in 0u64 .. 2 {
-        assert(float.eq(output(mut q, clock, i)?[0], 5.0f32))
+        assert(float.eq(output(q, pairs, i)?[0], 5.0f32))
     }
     let mut h = tensor.new()
     let rows = tensor.input(mut h, "rows", [65, 19])?
@@ -281,10 +289,10 @@ pub fn tiles_tail_and_carry(
     feed(mut exact, "direct_long", direct_long_data)?
     feed(mut exact, "tiled_long", tiled_long_data)?
     tensor.run(mut cpu)?
-    run(mut exact, clock)?
+    let all = run(mut exact, clock, all_indices(output_count))?
     for j in 0u64 .. output_count {
         let expected = tensor.output(cpu, j)?
-        let actual = output(mut exact, clock, j)?
+        let actual = output(exact, all, j)?
         assert(list.len(actual) == list.len(expected))
         for k in 0u64 .. list.len(actual) {
             assert(float.to_bits32(actual[k]) == float.to_bits32(expected[k]))
@@ -390,16 +398,16 @@ fn compare(
         feed(mut p, item.name, item.data)?
     }
     tensor.run(mut cpu)?
-    run(mut p, clock)?
+    let results = run(mut p, clock, all_indices(list.len(requested)))?
     let budget = path_cost(g)
     for j in 0u64 .. 2 * n {
         let id = requested[j].id
         let expected = tensor.output(cpu, j)?
-        let actual = output(mut p, clock, j)?
+        let actual = output(p, results, j)?
         assert(p.outputs[j].shape.dims == tensor.nodes(g)[j % n].shape.dims)
         assert(list.len(actual) == list.len(expected))
         if owners[j] != j {
-            let storage = output(mut p, clock, owners[j])?
+            let storage = output(p, results, owners[j])?
             exact_view(tensor.nodes(g)[id].shape, storage, actual)
         }
         let scale: f64 = float.from_int(budget[id])
@@ -464,7 +472,7 @@ pub fn exact_views_and_winners(
     let nan = float.from_bits32(0x7fc00042)
     let inf = float.from_bits32(0x7f800000)
     feed(mut p, "x", [-inf, inf, nan, -0.0f32, 0.0f32, -inf])?
-    run(mut p, clock)?
+    let results = run(mut p, clock, [0, 1, 2, 3])?
     let views: List[
         f32,
     ] = [-inf, -0.0f32, inf, 0.0f32, nan, -inf, -inf, -0.0f32, inf, 0.0f32, nan, -inf]
@@ -473,7 +481,7 @@ pub fn exact_views_and_winners(
         List[f32],
     ] = [clone(views), clone(masks), [nan, -0.0f32], list.filled(6, 1.0f32)]
     for j in [0u64, 1u64, 2u64, 3u64, 3u64, 2u64, 1u64, 0u64] {
-        let got = output(mut p, clock, j)?
+        let got = output(p, results, j)?
         for k in 0u64 .. list.len(expected[j]) {
             assert(float.to_bits32(got[k]) == float.to_bits32(expected[j][k]))
         }
@@ -545,8 +553,8 @@ pub fn momentum_and_split_batches(
     }
     feed(mut p, "w", weight)?
     for _ in 0u64 .. 4 {
-        run(mut p, clock)?
-        let got = output(mut p, clock, 1)?
+        let results = run(mut p, clock, [1])?
+        let got = output(p, results, 1)?
         for i in 0u64 .. 137 {
             velocity[i] = 0.5f32 * velocity[i] + 2.0f32 * weight[i]
             weight[i] -= 0.125f32 * velocity[i]
@@ -571,31 +579,149 @@ pub fn padded_pool_and_deadline(
     let dx = tensor.gradients(mut g, loss, [x])?[0]
     let mut p = checked_plan(f, out, g, [y, dx], cfg)?
     feed(mut p, "x", [float.from_bits32(0xff800000)])?
-    run(mut p, clock)?
-    let values = output(mut p, clock, 0)?
+    let results = run(mut p, clock, [0, 1])?
+    let values = output(p, results, 0)?
     assert(list.len(values) == 4)
     for v in values {
         assert(float.to_bits32(v) == 0xff800000)
     }
-    assert(float.eq(output(mut p, clock, 1)?[0], 4.0f32))
+    assert(float.eq(output(p, results, 1)?[0], 4.0f32))
     // Use a nonblocking fence query. Both completion and timeout are legal.
     // In particular, a partial successor must never become readable.
     p.timeout_ns = 0
-    match run(mut p, clock) {
-        Ok(()) => {
+    match run(mut p, clock, [1]) {
+        Ok(done) => {
             p.timeout_ns = DEFAULT_TIMEOUT_NS
-            assert(float.eq(output(mut p, clock, 1)?[0], 4.0f32))
+            assert(float.eq(output(p, done, 1)?[0], 4.0f32))
+            assert(!result.is_ok(output(p, results, 1)))
             report(out, "fence completed before query")
         },
         Error(message) => {
             if message != "tensor_gpu: wait timed out, plan lost" {
                 return Error(clone(message))
             }
-            assert(!result.is_ok(output(mut p, clock, 1)))
+            assert(!result.is_ok(output(p, results, 1)))
             assert(!result.is_ok(feed(mut p, "x", [1.0f32])))
-            assert(!result.is_ok(run(mut p, clock)))
+            assert(!result.is_ok(run(mut p, clock, [])))
             report(out, "fence timed out, lost plan refused output, feed and run")
         }
+    }
+    Ok(())
+}
+
+@test
+pub fn requested_outputs(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    device: Dir,
+    out: Stdout,
+) -> Result[(), String] {
+    let cfg = mode(f, device, out)?
+    let mut g = tensor.new()
+    let x = tensor.input(mut g, "x", [65])?
+    let inc = tensor.scalar(mut g, 1.0f32)
+    let next = tensor.binary(mut g, tensor.Add, x, inc)?
+    let twice = tensor.binary(mut g, tensor.Add, next, next)?
+    let sum = tensor.reduce(mut g, tensor.Sum, next, [0], false)?
+    let mut p = checked_plan(f, out, g, [next, twice, sum, x], cfg)?
+    carry(mut p, "x", 0)?
+    assert(!result.is_ok(run(mut p, clock, [0])))
+    feed(mut p, "x", list.filled(65, 1.0f32))?
+    let resident = run(mut p, clock, [])?
+    assert(transfers(resident).generation == 1 && transfers(resident).submissions == 1)
+    assert(transfers(resident).download_bytes == 0 && transfers(resident).download_chunks == 0)
+    assert(!result.is_ok(output(p, resident, 0)))
+    let pair = run(mut p, clock, [2, 0])?
+    assert(indices(pair) == [2u64, 0u64])
+    assert(transfers(pair).download_bytes == 264 && transfers(pair).download_chunks == 1)
+    assert(transfers(pair).upload_bytes == 0 && transfers(pair).submissions == 1)
+    assert(float.eq(output(p, pair, 2)?[0], 195.0f32))
+    assert(!result.is_ok(output(p, pair, 1)))
+    assert(!result.is_ok(output(p, pair, int.U64_MAX)))
+    let before = submissions(p)
+    assert(!result.is_ok(run(mut p, clock, [1, 0, 1])))
+    assert(!result.is_ok(run(mut p, clock, [0, 4])))
+    assert(!result.is_ok(run(mut p, clock, [int.U64_MAX])))
+    p.outputs[1].words = 64
+    assert(!result.is_ok(run(mut p, clock, [0, 1])))
+    p.outputs[1].words = 65
+    assert(submissions(p) == before)
+    for value in output(p, pair, 0)? {
+        assert(float.eq(value, 3.0f32))
+    }
+    let one = run(mut p, clock, [1])?
+    assert(!result.is_ok(output(p, pair, 2)))
+    assert(transfers(one).generation == 3 && transfers(one).download_bytes == 260)
+    for value in output(p, one, 1)? {
+        assert(float.eq(value, 8.0f32))
+    }
+    feed(mut p, "x", list.filled(65, 20.0f32))?
+    assert(!result.is_ok(output(p, one, 1)))
+    let _ = run(mut p, clock, [1])?
+    let last = run(mut p, clock, [3, 1])?
+    for value in output(p, last, 3)? {
+        assert(float.eq(value, 21.0f32))
+    }
+    for value in output(p, last, 1)? {
+        assert(float.eq(value, 44.0f32))
+    }
+    let mut other = plan(f, g, [x], cfg)?
+    feed(mut other, "x", list.filled(65, 10.0f32))?
+    let _ = run(mut other, clock, [])?
+    let other_read = run(mut other, clock, [0])?
+    assert(!result.is_ok(output(other, pair, 0)))
+    assert(float.eq(output(other, other_read, 0)?[0], 10.0f32))
+    p.budget = 1
+    p.commands[1].groups = 0
+    let submitted = submissions(p)
+    assert(!result.is_ok(run(mut p, clock, [0])))
+    assert(submissions(p) > submitted && p.completed == 5)
+    assert(!result.is_ok(output(p, last, 1)))
+    assert(!result.is_ok(feed(mut p, "x", list.filled(65, 1.0f32))))
+    assert(!result.is_ok(run(mut p, clock, [])))
+    readback_boundaries(f, clock, cfg)
+}
+
+fn readback_boundaries(f: Foreign[gfx.Gfx], clock: Clock, cfg: Config) -> Result[(), String] {
+    let mut g = tensor.new()
+    let n = 1048577u64
+    let x = tensor.input(mut g, "x", [n])?
+    let marker = tensor.input(mut g, "marker", [3])?
+    let empty = tensor.input(mut g, "empty", [0])?
+    let mut outputs: List[tensor.Value] = [x, marker, empty]
+    for _ in 0u64 .. 205 {
+        list.push(mut outputs, marker)
+    }
+    let mut p = plan(f, g, outputs, cfg)?
+    let mut data = list.filled(n, 0.0f32)
+    for i in 0u64 .. n {
+        data[i] = float.from_int(i)
+    }
+    feed(mut p, "empty", [])?
+    feed(mut p, "marker", [-10.0f32, -20.0f32, -30.0f32])?
+    feed(mut p, "x", data)?
+    let results = run(mut p, clock, [1, 2, 0])?
+    let stats = transfers(results)
+    assert(stats.download_bytes == 4194320 && stats.upload_bytes == 4194320)
+    assert(stats.download_chunks == 2 && stats.submissions == 3)
+    assert(list.is_empty(output(p, results, 2)?))
+    assert(float.eq(output(p, results, 1)?[2], -30.0f32))
+    let words = output(p, results, 0)?
+    assert(list.len(words) == n)
+    for i in 0u64 .. n {
+        assert(float.to_bits32(words[i]) == float.to_bits32(data[i]))
+    }
+    let zero = run(mut p, clock, [2])?
+    assert(transfers(zero).submissions == 0 && transfers(zero).download_bytes == 0)
+    assert(list.is_empty(output(p, zero, 2)?))
+    let none = run(mut p, clock, [])?
+    assert(transfers(none).submissions == 0 && transfers(none).download_chunks == 0)
+    let ids = all_indices(list.len(outputs))
+    let aliases = run(mut p, clock, list.slice(ids, 3, list.len(ids)))?
+    assert(transfers(aliases).download_chunks == 2 && transfers(aliases).submissions == 2)
+    for i in 3u64 .. list.len(ids) {
+        let v = output(p, aliases, i)?
+        assert(float.eq(v[0], -10.0f32) && float.eq(v[1], -20.0f32) && float.eq(v[2], -30.0f32))
     }
     Ok(())
 }

@@ -1,7 +1,7 @@
 //! Consume the digit example itself, including its initial values, padding and shuffle.
 fn compare_step(
-    mut p: Plan,
-    clock: Clock,
+    p: Plan,
+    results: Results,
     out: Stdout,
     m: digits.main.Model,
     cpu: tensor.Training,
@@ -18,7 +18,7 @@ fn compare_step(
     for i in 0u64 .. list.len(connections) {
         let c = connections[i]
         if c.parameter {
-            let got = output(mut p, clock, i + 1)?
+            let got = output(p, results, i + 1)?
             let expected = tensor.state(cpu, c.name)?
             assert(list.len(got) == list.len(expected))
             for j in 0u64 .. list.len(got) {
@@ -45,13 +45,14 @@ fn evaluate(
     cfg: Config,
     m: digits.main.Model,
     set: digits.main.Digits,
-    mut trained: Plan,
+    trained: Plan,
+    results: Results,
 ) -> Result[u64, String] {
     let mut classifier = checked_plan(f, out, m.graph, [m.logits], cfg)?
     let connections = tensor.connections(m.updates)
     for i in 0u64 .. list.len(connections) {
         if connections[i].parameter {
-            feed(mut classifier, connections[i].name, output(mut trained, clock, i + 1)?)?
+            feed(mut classifier, connections[i].name, output(trained, results, i + 1)?)?
         }
     }
     let mut at = digits.main.TRAIN
@@ -60,8 +61,8 @@ fn evaluate(
     while at < end {
         let n = std.order.min(digits.main.BATCH, end - at)
         feed(mut classifier, "images", digits.main.images(set, digits.main.order(at, n)))?
-        run(mut classifier, clock)?
-        let logits = output(mut classifier, clock, 0)?
+        let batch = run(mut classifier, clock, [0])?
+        let logits = output(classifier, batch, 0)?
         for i in 0u64 .. n {
             let mut best = 0u64
             for j in 0u64 .. 10 {
@@ -104,7 +105,15 @@ pub fn digit_optimizer(
     }
     let mut rng = std.rand.new(3, 4)
     let mut ids = digits.main.order(0, digits.main.TRAIN)
+    let mut observed: List[u64] = [0]
+    let connections = tensor.connections(m.updates)
+    for i in 0u64 .. list.len(connections) {
+        if connections[i].parameter {
+            list.push(mut observed, i + 1)
+        }
+    }
     let mut step = 0u64
+    let mut hits = 0u64
     for epoch in 1u64 .. 21 {
         digits.main.shuffle(mut ids, mut rng)
         let mut at = 0u64
@@ -124,19 +133,23 @@ pub fn digit_optimizer(
                 cpu_ns = host.mono_ns(clock) - begin
             }
             profile(mut p, time_dispatches && step >= 10 && step < 20)
-            let before_submissions = submissions(p)
+            let last = epoch == 20 && at + n == digits.main.TRAIN
             let begin = host.mono_ns(clock)
             feed(mut p, "images", x)?
             feed(mut p, "targets", y)?
-            run(mut p, clock)?
-            let loss = output(mut p, clock, 0)?[0]
-            let run_submissions = submissions(p) - before_submissions
+            let results = if step < 10 || last {
+                run(mut p, clock, observed)?
+            } else {
+                run(mut p, clock, [0])?
+            }
+            let loss = output(p, results, 0)?[0]
+            let run_submissions = transfers(results).submissions
             let wall = host.mono_ns(clock) - begin
             if !float.is_finite(loss) {
                 return Error("nonfinite digit loss")
             }
             if step < 10 {
-                compare_step(mut p, clock, out, m, cpu, loss, step)?
+                compare_step(p, results, out, m, cpu, loss, step)?
                 report(
                     out, "wall step=\(step) cpu_ns=\(cpu_ns) device_ns=\(wall) submissions=\(run_submissions)",
                 )
@@ -147,6 +160,9 @@ pub fn digit_optimizer(
                 for sample in samples(p) {
                     report(out, "profile step=\(step) kind=\(sample.kind) ns=\(sample.ns)")
                 }
+            }
+            if last {
+                hits = evaluate(f, clock, out, cfg, m, set, p, results)?
             }
             let count: f64 = float.from_int(n)
             total += count * float.widen(loss)
@@ -159,7 +175,6 @@ pub fn digit_optimizer(
         let count: f64 = float.from_int(digits.main.TRAIN)
         report(out, "epoch \(epoch) loss \(total/count)")
     }
-    let hits = evaluate(f, clock, out, cfg, m, set, mut p)?
     report(out, "UCI correct \(hits)/\(digits.main.TEST)")
     if hits < 1713 || hits > 1747 {
         return Error("digit accuracy differs by more than one percentage point")
