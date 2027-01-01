@@ -64,6 +64,96 @@ fn stirling_error(n: f64) -> f64 {
         / n
 }
 
+const INV_SQRT_2PI: f64 = 0.39894228040143267794
+
+const INV_FACTORIAL: Inline[
+    f64,
+    65,
+] = [
+    1.0,
+    1.0,
+    0.5,
+    0.16666666666666666,
+    0.041666666666666664,
+    0.008333333333333333,
+    0.001388888888888889,
+    0.0001984126984126984,
+    2.48015873015873e-05,
+    2.7557319223985893e-06,
+    2.755731922398589e-07,
+    2.505210838544172e-08,
+    2.08767569878681e-09,
+    1.6059043836821613e-10,
+    1.1470745597729725e-11,
+    7.647163731819816e-13,
+    4.779477332387385e-14,
+    2.8114572543455206e-15,
+    1.5619206968586225e-16,
+    8.22063524662433e-18,
+    4.110317623312165e-19,
+    1.9572941063391263e-20,
+    8.896791392450574e-22,
+    3.868170170630684e-23,
+    1.6117375710961184e-24,
+    6.446950284384474e-26,
+    2.4795962632247976e-27,
+    9.183689863795546e-29,
+    3.279889237069838e-30,
+    1.1309962886447716e-31,
+    3.7699876288159054e-33,
+    1.216125041553518e-34,
+    3.8003907548547434e-36,
+    1.151633562077195e-37,
+    3.387157535521162e-39,
+    9.67759295863189e-41,
+    2.6882202662866363e-42,
+    7.265460179153071e-44,
+    1.911963205040282e-45,
+    4.902469756513544e-47,
+    1.2256174391283858e-48,
+    2.9893108271424046e-50,
+    7.117406731291439e-52,
+    1.6552108677421951e-53,
+    3.7618428812322616e-55,
+    8.359650847182804e-57,
+    1.817315401561479e-58,
+    3.866628513960594e-60,
+    8.055476070751236e-62,
+    1.643974708316579e-63,
+    3.287949416633158e-65,
+    6.446959640457172e-67,
+    1.2397999308571486e-68,
+    2.3392451525606576e-70,
+    4.331935467704922e-72,
+    7.876246304918039e-74,
+    1.4064725544496498e-75,
+    2.4674957095607893e-77,
+    4.254302947518602e-79,
+    7.2106829618959365e-81,
+    1.2017804936493226e-82,
+    1.9701319568021682e-84,
+    3.1776321883905942e-86,
+    5.043860616493007e-88,
+    7.881032213270323e-90,
+]
+
+fn central_deviance(x: f64, offset: f64) -> f64 {
+    let v = offset / (2.0 * x - offset)
+    let square = v * v
+    let mut term = 2.0 * (x * v)
+    let mut sum = offset * v
+    let mut denominator: f64 = 3.0
+    loop {
+        term *= square
+        let next = sum + term / denominator
+        if float.eq(next, sum) {
+            return sum
+        }
+        sum = next
+        denominator += 2.0
+    }
+}
+
 // Loader's deviance part. Near the mean its series avoids subtracting
 // almost equal logarithms and losing all significant digits.
 fn deviance(x: f64, target: f64) -> f64 {
@@ -73,22 +163,8 @@ fn deviance(x: f64, target: f64) -> f64 {
     if !std.float.is_finite(x) {
         return std.float.INFINITY
     }
-    let midpoint = 0.5 * x + 0.5 * target
-    if float.lt(float.abs(x - target), 0.2 * midpoint) {
-        let v = (0.5 * x - 0.5 * target) / midpoint
-        let square = v * v
-        let mut term = 2.0 * (x * v)
-        let mut sum = (x - target) * v
-        let mut denominator: f64 = 3.0
-        loop {
-            term *= square
-            let next = sum + term / denominator
-            if float.eq(next, sum) {
-                return sum
-            }
-            sum = next
-            denominator += 2.0
-        }
+    if float.lt(float.abs(x - target), 0.25 * x) {
+        return central_deviance(x, x - target)
     }
     let ratio = x / target
     let logarithm = if float.ge(ratio, 1e-300) && float.le(ratio, 1e300) {
@@ -117,12 +193,39 @@ fn nonzero(x: f64) -> f64 {
     }
 }
 
+// Integrate the gamma density about a. The odd terms of u/t, where
+// u² = 2(t - ln(1+t)), give (Q(a,a) - 1/2) divided by the density at a.
+fn gamma_center(a: f64, displacement: f64) -> f64 {
+    let r = 1.0 / a
+    let c6 = 698752.0 / 1477701225.0 + r * 0.0005901363954492598
+    let c4 = -8992.0 / 12629925.0 + r * (-334144.0 / 492567075.0 + r * c6)
+    let c2 = 8.0 / 2835.0 + r * (16.0 / 8505.0 + r * c4)
+    let center = -1.0 / 3.0 + r * (-4.0 / 135.0 + r * c2)
+    let step = -displacement * r
+    let mut previous: f64 = 1.0
+    let mut term = step
+    let mut integral = 1.0 + term * 0.5
+    let mut i: f64 = 2.0
+    while float.gt(float.abs(term) + float.abs(previous), 1e-17) {
+        let next = step * (term + displacement * previous / i)
+        integral += next / (i + 1.0)
+        previous = term
+        term = next
+        i += 1.0
+    }
+    let density = INV_SQRT_2PI * std.float.exp(-stirling_error(a)) / float.sqrt(a)
+    float.mul_add(density, center - displacement * integral, 0.5)
+}
+
 // Upper regularised incomplete gamma. Positive series on the lower side,
 // modified Lentz continued fraction on the upper side.
 fn gamma_q(a: f64, x: f64) -> f64 {
+    let difference = x - a
+    if float.ge(a, 64.0) && float.le(difference * difference, a) {
+        return gamma_center(a, difference)
+    }
     let dx = deviance(a, x)
     let factor = std.float.exp(-dx + 0.5 * std.float.ln(a) - LOG_SQRT_2PI - stirling_error(a))
-    let difference = x - a
     if float.lt(difference, 1.0) {
         if float.eq(factor, 0.0) {
             return 1.0
@@ -162,59 +265,44 @@ fn gamma_q(a: f64, x: f64) -> f64 {
     }
 }
 
-// y is 1 - x, given separately because the first denominator nearly cancels when x is near one.
-fn beta_fraction(a: f64, b: f64, x: f64, y: f64) -> f64 {
-    let ab = a + b
-    let ap = a + 1.0
-    let am = a - 1.0
-    let mut c: f64 = 1.0
-    let mut d = 1.0 / nonzero((1.0 + a * y - b * x) / ap)
-    let mut fraction = d
-    let mut i: f64 = 1.0
+// Even contraction of the incomplete beta fraction (DLMF 8.17.22).
+// Consecutive convergents bracket the answer. Accumulate only the
+// positive changes to the lower bound, tracking the width separately.
+fn beta_fraction(a: f64, b: f64, x: f64, offset: f64) -> f64 {
+    let mut lower = a * (offset + 1.0) / (a + 1.0)
+    let mut residual: f64 = 0.0
+    let mut ratio: f64 = 0.0
+    let mut width: f64 = 0.0
+    let mut index: u64 = 1
     loop {
-        let twice = 2.0 * i
-        let even = (i / (a + twice)) * ((b - i) / (am + twice)) * x
-        d = 1.0 / nonzero(1.0 + even * d)
-        c = nonzero(1.0 + even / c)
-        fraction *= d * c
-        let odd = -((a + i) / (a + twice)) * ((ab + i) / (ap + twice)) * x
-        d = 1.0 / nonzero(1.0 + odd * d)
-        c = nonzero(1.0 + odd / c)
-        let delta = d * c
-        fraction *= delta
-        if float.le(float.abs(delta - 1.0), 2.0 * std.float.EPSILON) {
-            return fraction
+        let i: f64 = float.from_int(index)
+        let t = a + 2.0 * i
+        let v = (b - i) * x / (t - 1.0)
+        let numerator = i * (a + i - 1.0) * ((a + b + i - 1.0) / (t - 1.0)) * v * x
+        let denominator = i * (1.0 + v) + (a + i) * (offset + 1.0 + i * (2.0 - x)) / (t + 1.0)
+        ratio = 1.0 / (denominator + numerator * ratio)
+        if index == 1 {
+            width = numerator * ratio
+        } else {
+            let weight = denominator * ratio
+            if (index & 1) == 0 {
+                let change = float.mul_add(width, weight, residual)
+                let next = lower + change
+                residual = (lower - next) + change
+                lower = next
+            }
+            width = float.mul_add(-width, weight, width)
         }
-        i += 1.0
-    }
-}
-
-// The complementary argument is supplied separately so a tiny tail near one
-// stays representable even when subtracting it from one rounds to one.
-fn beta_i(a: f64, b: f64, x: f64, y: f64) -> f64 {
-    let total = a + b
-    let log_factor = 0.5 * (std.float.ln(a) + std.float.ln(b) - std.float.ln(total)) -
-        LOG_SQRT_2PI
-        + stirling_error(total) -
-        stirling_error(a) -
-        stirling_error(b) -
-        deviance(a, total * x) -
-        deviance(b, total * y)
-    let factor = std.float.exp(log_factor)
-    if float.lt(x, (a + 1.0) / (total + 2.0)) {
-        if float.eq(factor, 0.0) {
-            return 0.0
+        if float.le(width, 1e-17 * lower) || float.ge(i, b) {
+            return lower
         }
-        return probability(factor * (beta_fraction(a, b, x, y) / a))
+        index += 1
     }
-    if float.eq(factor, 0.0) {
-        return 1.0
-    }
-    probability(1.0 - factor * (beta_fraction(b, a, y, x) / b))
 }
 
 // Port of libm's SunPro erfc. The split exponent preserves relative tail accuracy.
-fn erfc(x: f64) -> f64 {
+fn normal_erfc(standard: f64) -> f64 {
+    let x = standard * INV_SQRT_2
     if std.float.is_nan(x) {
         return x
     }
@@ -264,7 +352,7 @@ fn erfc(x: f64) -> f64 {
             0.5 - (x - 0.5 + correction)
         }
     }
-    let tail = erfc_positive_tail(ax)
+    let tail = erfc_positive_tail(ax, standard)
     if float.lt(x, 0.0) {
         2.0 - tail
     } else {
@@ -272,7 +360,7 @@ fn erfc(x: f64) -> f64 {
     }
 }
 
-fn erfc_positive_tail(x: f64) -> f64 {
+fn erfc_positive_tail(x: f64, z: f64) -> f64 {
     if float.ge(x, 28.0) {
         return 0.0
     }
@@ -452,8 +540,9 @@ fn erfc_positive_tail(x: f64) -> f64 {
         )
         numerator / denominator
     }
-    let high = float.from_bits64(float.to_bits64(x) & 0xffffffff00000000)
-    std.float.exp(-high * high - 0.5625) * std.float.exp((high - x) * (high + x) + correction) / x
+    let high = (-0.5 * z) * z
+    let low = float.mul_add(-0.5 * z, z, -high)
+    std.float.exp(high) * std.float.exp(low + correction - 0.5625) / x
 }
 
 // Wichura, Algorithm AS 241 (1988), PPND16. Coefficients tabulated in the paper.

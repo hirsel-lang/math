@@ -29,10 +29,27 @@ pub fn poisson_ln_pmf(d: Poisson, k: u64) -> f64 {
 }
 
 pub fn poisson_pmf(d: Poisson, k: u64) -> f64 {
-    std.float.exp(poisson_ln_pmf(d, k))
+    let x: f64 = float.from_int(k)
+    if k <= 64 && float.le(d.rate, 512.0) {
+        return std.float.exp(-d.rate) * std.float.pow(d.rate, x) * INV_FACTORIAL[k]
+    }
+    if k == 0 {
+        return std.float.exp(-d.rate)
+    }
+    let exponent = -deviance(x, d.rate) - stirling_error(x)
+    INV_SQRT_2PI * std.float.exp(exponent) / float.sqrt(x)
 }
 
 pub fn poisson_cdf(d: Poisson, k: u64) -> f64 {
+    if k <= 64 && float.le(d.rate, 512.0) {
+        let mut sum = INV_FACTORIAL[k]
+        let mut i = k
+        while i > 0 {
+            i -= 1
+            sum = float.mul_add(sum, d.rate, INV_FACTORIAL[i])
+        }
+        return probability(std.float.exp(-d.rate) * sum)
+    }
     let x: f64 = float.from_int(k)
     gamma_q(x + 1.0, d.rate)
 }

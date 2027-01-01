@@ -27,15 +27,27 @@ pub fn normal_ln_pdf(d: Normal, x: f64) -> f64 {
 }
 
 pub fn normal_pdf(d: Normal, x: f64) -> f64 {
-    std.float.exp(normal_ln_pdf(d, x))
+    let z = standardize(d, x)
+    if float.ge(float.abs(z), 55.0) {
+        return 0.0
+    }
+    let high = (-0.5 * z) * z
+    let low = float.mul_add(-0.5 * z, z, -high)
+    if float.ge(float.abs(z), 37.0) {
+        let part = std.float.exp(0.25 * high)
+        let scaled = INV_SQRT_2PI * part / d.stddev
+        return float.mul_add(scaled, low, scaled) * part * part * part
+    }
+    let e = std.float.exp(high)
+    INV_SQRT_2PI * float.mul_add(e, low, e) / d.stddev
 }
 
 pub fn normal_cdf(d: Normal, x: f64) -> f64 {
-    0.5 * erfc(-standardize(d, x) * INV_SQRT_2)
+    0.5 * normal_erfc(-standardize(d, x))
 }
 
 pub fn normal_sf(d: Normal, x: f64) -> f64 {
-    0.5 * erfc(standardize(d, x) * INV_SQRT_2)
+    0.5 * normal_erfc(standardize(d, x))
 }
 
 pub fn normal_quantile(d: Normal, p: f64) -> f64 {
