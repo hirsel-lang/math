@@ -4,14 +4,48 @@ const WARM: u64 = 4
 
 const REPS: u64 = 16
 
+fn shapes(crossover: bool) -> List[(u64, u64)] {
+    let mut cases: List[(u64, u64)] = []
+    for columns in [0u64, 1u64, 4u64] {
+        for rows in 255u64 .. 258 {
+            list.push(mut cases, (rows, columns))
+        }
+    }
+    if crossover {
+        for n in [32u64, 64u64, 96u64, 128u64, 192u64, 256u64, 384u64, 512u64, 768u64] {
+            list.push(mut cases, (n, n))
+        }
+        for rows in [512u64, 1024u64, 2048u64, 4096u64, 8192u64] {
+            list.push(mut cases, (rows, 4))
+        }
+        list.push(mut cases, (4, 4096))
+        list.push(mut cases, (257, 259))
+        list.push(mut cases, (513, 511))
+    }
+    take cases
+}
+
+fn reverse_rows(xs: List[f32], width: u64) -> List[f32] {
+    let rows = list.len(xs) / width
+    let mut ys: List[f32] = list.with_capacity(list.len(xs))
+    for r in 0u64 .. rows {
+        let start = (rows - 1 - r) * width
+        for c in 0u64 .. width {
+            list.push(mut ys, xs[start + c])
+        }
+    }
+    take ys
+}
+
 type Case {
     graph: tensor.Graph,
     result: tensor.Value,
-    rows: u64,
     columns: u64,
     values: List[f32],
     weights: List[f32],
     expected: List[f32],
+    changed: List[f32],
+    changed_expected: List[f32],
     checksum: u64
 }
 
@@ -61,8 +95,9 @@ fn workload(rows: u64, columns: u64, salt: u64) -> Result[Case, String] {
     Ok(Case(
         graph: take g,
         result: z,
-        rows,
         columns,
+        changed: reverse_rows(values, TERMS),
+        changed_expected: reverse_rows(expected, width),
         values: take values,
         weights: take weights,
         expected: take expected,
@@ -70,15 +105,13 @@ fn workload(rows: u64, columns: u64, salt: u64) -> Result[Case, String] {
     ))
 }
 
-fn verify(data: Case, actual: List[f32]) -> Result[(), String] {
-    if list.len(actual) != list.len(data.expected) {
+fn verify(expected: List[f32], actual: List[f32]) -> Result[(), String] {
+    if list.len(actual) != list.len(expected) {
         return Error("wrong result length")
     }
     for i in 0u64 .. list.len(actual) {
-        if !float.eq(actual[i], data.expected[i]) {
-            return Error(
-                "rows \(data.rows), columns \(data.columns), word \(i): \(actual[i]) vs \(data.expected[i])",
-            )
+        if !float.eq(actual[i], expected[i]) {
+            return Error("word \(i): \(actual[i]) vs \(expected[i])")
         }
     }
     Ok(())
@@ -90,6 +123,8 @@ type Timing {
     first: u64,
     dispatch: u64,
     read: u64,
+    changed: u64,
+    submissions: u64,
     device: u64
 }
 
@@ -108,6 +143,8 @@ fn cpu_sample(clock: Clock, data: Case) -> Result[Timing, String] {
         first: 0,
         dispatch: 0,
         read: 0,
+        changed: 0,
+        submissions: 0,
         device: 0,
     )
     for i in 0u64 .. WARM + REPS {
@@ -116,7 +153,7 @@ fn cpu_sample(clock: Clock, data: Case) -> Result[Timing, String] {
         let ran = host.mono_ns(clock)
         let values = tensor.output(p, 0)?
         let end = host.mono_ns(clock)
-        verify(data, values)?
+        verify(data.expected, values)?
         if i == 0 {
             timing.first = end - begin
         }
@@ -125,6 +162,12 @@ fn cpu_sample(clock: Clock, data: Case) -> Result[Timing, String] {
             timing.read += end - ran
         }
     }
+    let begin = host.mono_ns(clock)
+    tensor.feed(mut p, "x", data.changed)?
+    tensor.run(mut p)?
+    let updated = tensor.output(p, 0)?
+    timing.changed = host.mono_ns(clock) - begin
+    verify(data.changed_expected, updated)?
     Ok(timing)
 }
 
@@ -149,30 +192,41 @@ fn gpu_sample(
         first: 0,
         dispatch: 0,
         read: 0,
+        changed: 0,
+        submissions: 0,
         device: 0,
     )
     for i in 0u64 .. WARM + REPS {
+        let before = gpu.submissions(p)
         let begin = host.mono_ns(clock)
         gpu.run(mut p, clock)?
         let ran = host.mono_ns(clock)
         let values = gpu.output(mut p, clock, 0)?
         let end = host.mono_ns(clock)
-        verify(data, values)?
+        verify(data.expected, values)?
         if i == 0 {
             timing.first = end - begin
         }
         if i >= WARM {
             timing.dispatch += ran - begin
             timing.read += end - ran
+            timing.submissions += gpu.submissions(p) - before
         }
     }
     gpu.profile(mut p, true)
     gpu.run(mut p, clock)?
-    verify(data, gpu.output(mut p, clock, 0)?)?
+    verify(data.expected, gpu.output(mut p, clock, 0)?)?
     let Some(duration) = gpu.compute_ns(p) else {
         return Error("missing device timestamp")
     }
     timing.device = result.unwrap(float.to_int(duration))
+    gpu.profile(mut p, false)
+    let begin = host.mono_ns(clock)
+    gpu.feed(mut p, "x", data.changed)?
+    gpu.run(mut p, clock)?
+    let updated = gpu.output(mut p, clock, 0)?
+    timing.changed = host.mono_ns(clock) - begin
+    verify(data.changed_expected, updated)?
     Ok(timing)
 }
 
@@ -189,6 +243,12 @@ pub fn main(argv: Args, out: Stdout, clock: Clock, f: Foreign[gpu.Gfx]) -> Resul
     if !hardware && mode != "software" {
         return Error("expected gpu or software")
     }
+    let crossover = match args.get(argv, 1) {
+        None => false,
+        Some("crossover") if args.len(argv) == 2 => true,
+        Some(..) => return Error("optional second argument is crossover"),
+    }
+    let cases = shapes(crossover)
     let adapter = gpu.adapter(f, hardware)?
     if !hardware && adapter.device_type != 4 {
         return Error("expected a software device")
@@ -198,26 +258,19 @@ pub fn main(argv: Args, out: Stdout, clock: Clock, f: Foreign[gpu.Gfx]) -> Resul
     )?
     line(
         out,
-        "round,rows,columns,lanes,shared_bytes,groups,checksum,cpu_plan,cpu_feed,cpu_first,cpu_run_sum,cpu_read_sum,gpu_plan,gpu_feed,gpu_first,gpu_run_sum,gpu_read_sum,device",
+        "round,rows,columns,lanes,shared_bytes,groups,checksum,cpu_plan,cpu_feed,cpu_first,cpu_run_sum,cpu_read_sum,gpu_plan,gpu_feed,gpu_first,gpu_run_sum,gpu_read_sum,device,cpu_changed,gpu_changed,gpu_submissions_sum",
     )?
     for round in 0u64 .. 11 {
-        for j in 0u64 .. 9 {
-            let index = (round * 5 + j) % 9
-            let rows = 255 + index % 3
-            let columns = if index < 3 {
-                0u64
-            } else if index < 6 {
-                1u64
-            } else {
-                4u64
-            }
+        for j in 0u64 .. list.len(cases) {
+            let index = (round * 5 + j) % list.len(cases)
+            let (rows, columns) = cases[index]
             let data = workload(rows, columns, round)?
             let commands = gpu.lower(data.graph, [data.result])?
             if list.len(commands) != 1 {
                 return Error("expected one generated kernel")
             }
             let d = commands[0]
-            let (cpu, device) = if (round + j) % 2 == 0 {
+            let (cpu, device) = if (round + index) % 2 == 0 {
                 let cpu = cpu_sample(clock, data)?
                 (cpu, gpu_sample(f, clock, data, hardware)?)
             } else {
@@ -225,7 +278,7 @@ pub fn main(argv: Args, out: Stdout, clock: Clock, f: Foreign[gpu.Gfx]) -> Resul
                 (cpu_sample(clock, data)?, device)
             }
             line(
-                out, "\(round),\(rows),\(columns),\(d.local_size[0]),\(d.shared_bytes),\(d.groups),\(data.checksum),\(cpu.setup),\(cpu.feed),\(cpu.first),\(cpu.dispatch),\(cpu.read),\(device.setup),\(device.feed),\(device.first),\(device.dispatch),\(device.read),\(device.device)",
+                out, "\(round),\(rows),\(columns),\(d.local_size[0]),\(d.shared_bytes),\(d.groups),\(data.checksum),\(cpu.setup),\(cpu.feed),\(cpu.first),\(cpu.dispatch),\(cpu.read),\(device.setup),\(device.feed),\(device.first),\(device.dispatch),\(device.read),\(device.device),\(cpu.changed),\(device.changed),\(device.submissions)",
             )?
         }
     }

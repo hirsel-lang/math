@@ -1,7 +1,10 @@
 @test
 fn geometry_and_answers() -> Result[(), String] {
-    for rows in [255u64, 256u64, 257u64] {
-        for columns in [0u64, 1u64, 4u64] {
+    let cases = shapes(true)
+    assert(list.len(shapes(false)) == 9)
+    assert(list.len(cases) == 26)
+    for (rows, columns) in cases {
+        if rows * columns <= 16384 || (rows == 257 && columns == 259) {
             let data = workload(rows, columns, 7)?
             let commands = gpu.lower(data.graph, [data.result])?
             assert(list.len(commands) == 1)
@@ -13,7 +16,7 @@ fn geometry_and_answers() -> Result[(), String] {
                 64u32
             }
             assert(command.local_size == [lanes, 1, 1])
-            assert((command.shared_bytes > 0) == (!narrow && rows >= 256))
+            assert((command.shared_bytes > 0) == (!narrow && (columns != 0 || rows >= 256)))
             let mut p = tensor.plan(data.graph, [data.result])?
             tensor.feed(mut p, "x", data.values)?
             if columns != 0 {
@@ -21,9 +24,19 @@ fn geometry_and_answers() -> Result[(), String] {
             }
             tensor.run(mut p)?
             let mut actual = tensor.output(p, 0)?
-            verify(data, actual)?
+            verify(data.expected, actual)?
+            assert(!result.is_ok(verify(data.changed_expected, actual)))
             actual[list.len(actual) - 1] += 1.0f32
-            assert(!result.is_ok(verify(data, actual)))
+            assert(!result.is_ok(verify(data.expected, actual)))
+            tensor.feed(mut p, "x", data.changed)?
+            tensor.run(mut p)?
+            let updated = tensor.output(p, 0)?
+            verify(data.changed_expected, updated)?
+            let width = std.order.max(columns, 1u64)
+            for i in 0u64 .. list.len(updated) {
+                let source = (rows - 1 - i / width) * width + i % width
+                assert(float.eq(updated[i], data.expected[source]))
+            }
         }
     }
     Ok(())
