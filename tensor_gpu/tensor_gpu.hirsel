@@ -1,5 +1,7 @@
 //! Checked GPU execution for tensor graphs.
 
+pub type Gfx = gfx.Gfx
+
 pub type Config {
     require_gpu: bool,
     timeout_ns: u64

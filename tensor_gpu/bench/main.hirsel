@@ -1,0 +1,233 @@
+const TERMS: u64 = 520
+
+const WARM: u64 = 4
+
+const REPS: u64 = 16
+
+type Case {
+    graph: tensor.Graph,
+    result: tensor.Value,
+    rows: u64,
+    columns: u64,
+    values: List[f32],
+    weights: List[f32],
+    expected: List[f32],
+    checksum: u64
+}
+
+fn input_value(i: u64, salt: u64) -> u64 {
+    (i * 13 + i / 17 + salt * 7) % 31
+}
+
+fn coefficient(i: u64, salt: u64) -> u64 {
+    (i * 7 + i / 11 + salt * 3) % 17
+}
+
+fn workload(rows: u64, columns: u64, salt: u64) -> Result[Case, String] {
+    let mut g = tensor.new()
+    let x = tensor.input(mut g, "x", [rows, TERMS])?
+    let z = if columns == 0 {
+        tensor.reduce(mut g, tensor.Sum, x, [1], false)?
+    } else {
+        let w = tensor.input(mut g, "w", [TERMS, columns])?
+        tensor.matmul(mut g, x, w)?
+    }
+    let mut values: List[f32] = list.with_capacity(rows * TERMS)
+    for i in 0u64 .. rows * TERMS {
+        list.push(mut values, float.from_int(input_value(i, salt)))
+    }
+    let mut weights: List[f32] = list.with_capacity(TERMS * columns)
+    for i in 0u64 .. TERMS * columns {
+        list.push(mut weights, float.from_int(coefficient(i, salt)))
+    }
+    let width = std.order.max(columns, 1u64)
+    let mut expected: List[f32] = list.with_capacity(rows * width)
+    let mut checksum = 0u64
+    for r in 0u64 .. rows {
+        for c in 0u64 .. width {
+            let mut sum = 0u64
+            for k in 0u64 .. TERMS {
+                let factor = if columns == 0 {
+                    1u64
+                } else {
+                    coefficient(k * columns + c, salt)
+                }
+                sum += input_value(r * TERMS + k, salt) * factor
+            }
+            checksum += (1 + r * width + c) * sum
+            list.push(mut expected, float.from_int(sum))
+        }
+    }
+    Ok(Case(
+        graph: take g,
+        result: z,
+        rows,
+        columns,
+        values: take values,
+        weights: take weights,
+        expected: take expected,
+        checksum,
+    ))
+}
+
+fn verify(data: Case, actual: List[f32]) -> Result[(), String] {
+    if list.len(actual) != list.len(data.expected) {
+        return Error("wrong result length")
+    }
+    for i in 0u64 .. list.len(actual) {
+        if !float.eq(actual[i], data.expected[i]) {
+            return Error(
+                "rows \(data.rows), columns \(data.columns), word \(i): \(actual[i]) vs \(data.expected[i])",
+            )
+        }
+    }
+    Ok(())
+}
+
+type Timing {
+    setup: u64,
+    feed: u64,
+    first: u64,
+    dispatch: u64,
+    read: u64,
+    device: u64
+}
+
+fn cpu_sample(clock: Clock, data: Case) -> Result[Timing, String] {
+    let start = host.mono_ns(clock)
+    let mut p = tensor.plan(data.graph, [data.result])?
+    let planned = host.mono_ns(clock)
+    tensor.feed(mut p, "x", data.values)?
+    if data.columns != 0 {
+        tensor.feed(mut p, "w", data.weights)?
+    }
+    let fed = host.mono_ns(clock)
+    let mut timing = Timing(
+        setup: planned - start,
+        feed: fed - planned,
+        first: 0,
+        dispatch: 0,
+        read: 0,
+        device: 0,
+    )
+    for i in 0u64 .. WARM + REPS {
+        let begin = host.mono_ns(clock)
+        tensor.run(mut p)?
+        let ran = host.mono_ns(clock)
+        let values = tensor.output(p, 0)?
+        let end = host.mono_ns(clock)
+        verify(data, values)?
+        if i == 0 {
+            timing.first = end - begin
+        }
+        if i >= WARM {
+            timing.dispatch += ran - begin
+            timing.read += end - ran
+        }
+    }
+    Ok(timing)
+}
+
+fn gpu_sample(
+    f: Foreign[gpu.Gfx],
+    clock: Clock,
+    data: Case,
+    hardware: bool,
+) -> Result[Timing, String] {
+    let config = gpu.Config(require_gpu: hardware, timeout_ns: 0)
+    let start = host.mono_ns(clock)
+    let mut p = gpu.plan(f, data.graph, [data.result], config)?
+    let planned = host.mono_ns(clock)
+    gpu.feed(mut p, "x", data.values)?
+    if data.columns != 0 {
+        gpu.feed(mut p, "w", data.weights)?
+    }
+    let fed = host.mono_ns(clock)
+    let mut timing = Timing(
+        setup: planned - start,
+        feed: fed - planned,
+        first: 0,
+        dispatch: 0,
+        read: 0,
+        device: 0,
+    )
+    for i in 0u64 .. WARM + REPS {
+        let begin = host.mono_ns(clock)
+        gpu.run(mut p, clock)?
+        let ran = host.mono_ns(clock)
+        let values = gpu.output(mut p, clock, 0)?
+        let end = host.mono_ns(clock)
+        verify(data, values)?
+        if i == 0 {
+            timing.first = end - begin
+        }
+        if i >= WARM {
+            timing.dispatch += ran - begin
+            timing.read += end - ran
+        }
+    }
+    gpu.profile(mut p, true)
+    gpu.run(mut p, clock)?
+    verify(data, gpu.output(mut p, clock, 0)?)?
+    let Some(duration) = gpu.compute_ns(p) else {
+        return Error("missing device timestamp")
+    }
+    timing.device = result.unwrap(float.to_int(duration))
+    Ok(timing)
+}
+
+fn line(out: Stdout, text: String) -> Result[(), String] {
+    stdout.write_line(out, text) ?=> |_| "cannot write benchmark"
+    Ok(())
+}
+
+pub fn main(argv: Args, out: Stdout, clock: Clock, f: Foreign[gpu.Gfx]) -> Result[(), String] {
+    let Some(mode) = args.get(argv, 0) else {
+        return Error("expected gpu or software")
+    }
+    let hardware = mode == "gpu"
+    if !hardware && mode != "software" {
+        return Error("expected gpu or software")
+    }
+    let adapter = gpu.adapter(f, hardware)?
+    if !hardware && adapter.device_type != 4 {
+        return Error("expected a software device")
+    }
+    line(
+        out, "adapter=\(adapter.name) vendor=\(adapter.vendor_id) driver=\(adapter.driver_version) type=\(adapter.device_type) warmup=\(WARM) iterations=\(REPS)",
+    )?
+    line(
+        out,
+        "round,rows,columns,lanes,shared_bytes,groups,checksum,cpu_plan,cpu_feed,cpu_first,cpu_run_sum,cpu_read_sum,gpu_plan,gpu_feed,gpu_first,gpu_run_sum,gpu_read_sum,device",
+    )?
+    for round in 0u64 .. 11 {
+        for j in 0u64 .. 9 {
+            let index = (round * 5 + j) % 9
+            let rows = 255 + index % 3
+            let columns = if index < 3 {
+                0u64
+            } else if index < 6 {
+                1u64
+            } else {
+                4u64
+            }
+            let data = workload(rows, columns, round)?
+            let commands = gpu.lower(data.graph, [data.result])?
+            if list.len(commands) != 1 {
+                return Error("expected one generated kernel")
+            }
+            let d = commands[0]
+            let (cpu, device) = if (round + j) % 2 == 0 {
+                let cpu = cpu_sample(clock, data)?
+                (cpu, gpu_sample(f, clock, data, hardware)?)
+            } else {
+                let device = gpu_sample(f, clock, data, hardware)?
+                (cpu_sample(clock, data)?, device)
+            }
+            line(
+                out, "\(round),\(rows),\(columns),\(d.local_size[0]),\(d.shared_bytes),\(d.groups),\(data.checksum),\(cpu.setup),\(cpu.feed),\(cpu.first),\(cpu.dispatch),\(cpu.read),\(device.setup),\(device.feed),\(device.first),\(device.dispatch),\(device.read),\(device.device)",
+            )?
+        }
+    }
+    Ok(())
+}

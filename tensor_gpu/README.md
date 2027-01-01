@@ -101,6 +101,14 @@ write `software-full` or `gpu` to `mode` without a newline. Both settings train
 for 20 epochs and evaluate on the selected device. Steps 1–10 compare losses
 and all parameters to the CPU, and steps 11–20 collect device timestamps where supported.
 
+## Measuring generated kernels
+
+The [tensor benchmark](bench/README.md) runs CPU and GPU plans on the same
+inputs. It checks every output against an integer reference and times setup,
+first use, repeated dispatch, readback and a separate device timestamp.
+It covers the 255, 256 and 257 row boundaries for 520-term reductions and
+matrix products with one or four output columns.
+
 ## Reference measurements
 
 These device medians were measured on 2026-12-29 on an Intel UHD 770 with Mesa

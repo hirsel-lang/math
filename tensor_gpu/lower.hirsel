@@ -23,6 +23,8 @@ pub type Dispatch {
     destination: u64,
     sources: List[u64],
     groups: u64,
+    local_size: Inline[u32, 3],
+    shared_bytes: u64,
     work: u64,
     barrier: bool
 }
@@ -367,6 +369,7 @@ fn build_schedule(
                 Ok(take compiled) => take compiled,
                 Error(e) => return Error("tensor_gpu: \(kind) shader rejected at \(e.instruction)")
             }
+            let layout = shader.layout(module)
             list.push(mut modules, take module)
             list.push(
                 mut commands,
@@ -375,6 +378,8 @@ fn build_schedule(
                     destination: i,
                     sources: take reads,
                     groups,
+                    local_size: layout.local_size,
+                    shared_bytes: layout.shared_bytes,
                     work,
                     barrier,
                 ),

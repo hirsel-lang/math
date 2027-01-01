@@ -52,6 +52,13 @@ pkg_v1.Lock(
             ),
             edges: ["hirsel.ai/math@1", "std@1"],
         )),
+        ("local/tensor_gpu_bench@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "tensor_gpu/bench",
+            ),
+            edges: ["hirsel.ai/tensor@1", "hirsel.ai/tensor_gpu@1", "std@1"],
+        )),
         ("local/tensor_train@1", LockRow(
             kind: Member(
                 version: "1.0.0",

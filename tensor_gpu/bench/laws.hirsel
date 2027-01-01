@@ -1,0 +1,30 @@
+@test
+fn geometry_and_answers() -> Result[(), String] {
+    for rows in [255u64, 256u64, 257u64] {
+        for columns in [0u64, 1u64, 4u64] {
+            let data = workload(rows, columns, 7)?
+            let commands = gpu.lower(data.graph, [data.result])?
+            assert(list.len(commands) == 1)
+            let command = commands[0]
+            let narrow = columns == 1 || (columns == 4 && rows == 255)
+            let lanes = if narrow {
+                8u32
+            } else {
+                64u32
+            }
+            assert(command.local_size == [lanes, 1, 1])
+            assert((command.shared_bytes > 0) == (!narrow && rows >= 256))
+            let mut p = tensor.plan(data.graph, [data.result])?
+            tensor.feed(mut p, "x", data.values)?
+            if columns != 0 {
+                tensor.feed(mut p, "w", data.weights)?
+            }
+            tensor.run(mut p)?
+            let mut actual = tensor.output(p, 0)?
+            verify(data, actual)?
+            actual[list.len(actual) - 1] += 1.0f32
+            assert(!result.is_ok(verify(data, actual)))
+        }
+    }
+    Ok(())
+}
