@@ -1,6 +1,6 @@
 const STAGE_BYTES: u64 = 4194304
 
-const COPY_BYTES: u64 = 8192
+const COMMAND_BYTES: u64 = 8192
 
 pub type Transfers {
     generation: u64,
@@ -26,7 +26,9 @@ pub fn indices(results: Results) -> View[List[u64]] in results {
 }
 
 fn current(p: Plan, results: Results) -> Result[(), String] {
-    if !p.ready || p.lost || results.owner != gfx.context_owner(p.ctx)
+    if !p.ready
+        || p.lost
+        || results.owner != gfx.context_owner(p.ctx)
         || results.stats.generation != p.completed {
         return Error("tensor_gpu: stale results")
     }
@@ -83,7 +85,8 @@ fn plan_reads(p: Plan, requested: List[u64]) -> Result[List[Chunk], String] {
         }
         let mut first = 0u64
         while first < o.shape.count {
-            if used == capacity || list.len(copies) == COPY_BYTES / gfx.gfx_core_cmd.COPY_BUFFER_BYTES {
+            if used == capacity
+                || list.len(copies) == COMMAND_BYTES / gfx.gfx_core_cmd.COPY_BUFFER_BYTES {
                 list.push(mut chunks, Chunk(copies: take copies, words: used))
                 copies = []
                 used = 0
@@ -100,7 +103,7 @@ fn plan_reads(p: Plan, requested: List[u64]) -> Result[List[Chunk], String] {
     Ok(take chunks)
 }
 
-fn prepare_results(p: Plan, requested: List[u64]) -> Results {
+fn prepare_results(p: Plan, requested: List[u64], generation: u64) -> Results {
     let mut values: List[List[f32]] = list.with_capacity(list.len(requested))
     for index in requested {
         list.push(mut values, list.filled(p.outputs[index].shape.count, 0.0f32))
@@ -108,7 +111,7 @@ fn prepare_results(p: Plan, requested: List[u64]) -> Results {
     Results(
         owner: gfx.context_owner(p.ctx),
         stats: Transfers(
-            generation: p.completed + 1,
+            generation,
             submissions: 0,
             upload_bytes: 0,
             download_bytes: 0,

@@ -735,11 +735,181 @@ fn readback_boundaries(f: Foreign[gfx.Gfx], clock: Clock, cfg: Config) -> Result
         let v = output(p, aliases, i)?
         assert(float.eq(v[0], 17.0f32) && float.eq(v[1], 18.0f32) && float.eq(v[2], 19.0f32))
     }
+    let remaining = int.U64_MAX - transfers(aliases).generation
+    let final = run_steps(mut p, clock, remaining, [2])?
+    assert(transfers(final).generation == int.U64_MAX && transfers(final).submissions == 0)
+    assert(!result.is_ok(run(mut p, clock, [])))
+    assert(list.is_empty(output(p, final, 2)?))
     assert(list.len(owned) == 3 && list.is_empty(owned[1]))
     assert(list.len(owned[0]) == 3 && list.len(owned[2]) == n)
     assert(float.eq(owned[0][0], -10.0f32) && float.eq(owned[0][2], -30.0f32))
     for i in 0u64 .. n {
         assert(float.to_bits32(owned[2][i]) == float.to_bits32(data[i]))
+    }
+    Ok(())
+}
+
+@test
+pub fn resident_steps(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    device: Dir,
+    out: Stdout,
+) -> Result[(), String] {
+    let cfg = mode(f, device, out)?
+    let mut g = tensor.new()
+    let x = tensor.input(mut g, "x", [65])?
+    let y = tensor.input(mut g, "y", [65])?
+    let next = tensor.binary(mut g, tensor.Add, x, y)?
+    let mut p = checked_plan(f, out, g, [next, x], cfg)?
+    let mut cpu = tensor.plan(g, [next, x])?
+    carry(mut p, "x", 0)?
+    tensor.carry(mut cpu, "x", 0)?
+    let mut initial = list.filled(65, 0.0f32)
+    let mut delta = list.filled(65, 0.0f32)
+    for i in 0u64 .. 65 {
+        initial[i] = float.from_int(i)
+        delta[i] = float.from_int(1 + i % 5)
+    }
+    feed(mut p, "x", initial)?
+    tensor.feed(mut cpu, "x", initial)?
+    assert(!result.is_ok(run_steps(mut p, clock, 2, [0])))
+    feed(mut p, "y", delta)?
+    tensor.feed(mut cpu, "y", delta)?
+    let mut generation = 0u64
+    for steps in [16u64, 1u64, 2u64, 3u64, 7u64, 33u64, 65u64, 4u64] {
+        if steps == 3 {
+            feed(mut p, "x", delta)?
+            tensor.feed(mut cpu, "x", delta)?
+        }
+        if steps == 4 {
+            p.group_limit = 1
+        }
+        for _ in 0u64 .. steps {
+            tensor.run(mut cpu)?
+        }
+        let requested: List[u64] = if steps == 7 {
+            []
+        } else {
+            [1, 0]
+        }
+        let batch = run_steps(mut p, clock, steps, requested)?
+        generation += steps
+        let stats = transfers(batch)
+        assert(stats.generation == generation && indices(batch) == requested)
+        assert(stats.download_bytes == list.len(requested) * 260)
+        if steps == 16 {
+            assert(stats.submissions == 1 && stats.upload_bytes == 520)
+        } else if steps == 3 {
+            assert(stats.upload_bytes == 260)
+        } else {
+            assert(stats.upload_bytes == 0)
+        }
+        if steps == 4 || steps == 65 {
+            assert(stats.submissions > 1)
+        }
+        if steps == 7 {
+            assert(stats.download_chunks == 0 && !result.is_ok(output(p, batch, 0)))
+        }
+        let before = submissions(p)
+        assert(!result.is_ok(run_steps(mut p, clock, 0, [])))
+        assert(!result.is_ok(run_steps(mut p, clock, int.U64_MAX, [])))
+        assert(!result.is_ok(run_steps(mut p, clock, 2, [1, 1])))
+        assert(!result.is_ok(run_steps(mut p, clock, 3, [0, 2])))
+        assert(submissions(p) == before)
+        for id in requested {
+            let got = output(p, batch, id)?
+            let want = tensor.output(cpu, id)?
+            assert(list.len(got) == 65)
+            for i in 0u64 .. 65 {
+                assert(float.to_bits32(got[i]) == float.to_bits32(want[i]))
+            }
+        }
+    }
+    let old = run(mut p, clock, [0])?
+    let _ = run_steps(mut p, clock, 2, [])?
+    assert(!result.is_ok(output(p, old, 0)))
+    repeated_graph(f, clock, out, cfg)?
+    corrected_steps(f, clock, out, cfg)
+}
+
+fn repeated_graph(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    out: Stdout,
+    cfg: Config,
+) -> Result[(), String] {
+    let mut g = tensor.new()
+    let x = tensor.input(mut g, "x", [65])?
+    let inc = tensor.scalar(mut g, 1.0f32)
+    let next = tensor.binary(mut g, tensor.Add, x, inc)?
+    let twice = tensor.binary(mut g, tensor.Add, next, next)?
+    let sum = tensor.reduce(mut g, tensor.Sum, twice, [0], false)?
+    let mut p = checked_plan(f, out, g, [sum, next, twice], cfg)?
+    carry(mut p, "x", 1)?
+    feed(mut p, "x", list.filled(65, 0.0f32))?
+    let caps = gfx.compute_capabilities(p.ctx) ?=> map_gfx
+    let timed = caps.timestamp_valid_bits != 0 && caps.backend_id == gfx.BACKEND_VULKAN
+    let _ = run(mut p, clock, [])?
+    profile(mut p, timed)
+    let batch = run_steps(mut p, clock, 17, [2, 0])?
+    assert(float.eq(output(p, batch, 0)?[0], 2340.0f32))
+    for value in output(p, batch, 2)? {
+        assert(float.eq(value, 36.0f32))
+    }
+    if timed {
+        assert(transfers(batch).submissions == 2)
+        assert(list.len(samples(p)) == 51)
+        assert(option.is_some(compute_ns(p)))
+        for i in 0u64 .. 51 {
+            let item = samples(p)[i]
+            assert(item.generation == 2 + i / 3 && item.dispatch == i % 3)
+            assert(item.kind == p.commands[i % 3].kind && item.ns >= 0.0)
+        }
+    }
+    profile(mut p, false)
+    p.budget = 1
+    p.commands[1].groups = 0
+    let before = submissions(p)
+    assert(!result.is_ok(run_steps(mut p, clock, 3, [0])))
+    assert(submissions(p) > before && p.completed == 18)
+    assert(!result.is_ok(output(p, batch, 0)))
+    assert(!result.is_ok(run_steps(mut p, clock, 1, [])))
+    Ok(())
+}
+
+fn corrected_steps(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    out: Stdout,
+    cfg: Config,
+) -> Result[(), String] {
+    let mut g = tensor.new()
+    let w = tensor.input(mut g, "w", [1])?
+    let grad = tensor.input(mut g, "gradient", [1])?
+    let params = tensor.AdamConfig(
+        rate: 0.25f32,
+        beta1: 0.5,
+        beta2: 0.75,
+        epsilon: 1.0f32,
+        decay: 0.0f32,
+    )
+    let updates = tensor.updates(mut g, [w], [grad], tensor.AdamW(params))?
+    let mut p = checked_plan(f, out, g, training_outputs(updates, []), cfg)?
+    connect(mut p, updates, 0)?
+    feed(mut p, "w", [1.0f32])?
+    feed(mut p, "gradient", [1.0f32])?
+    let mut expected = 1.0f32
+    for steps in [3u64, 4u64] {
+        let batch = run_steps(mut p, clock, steps, [0])?
+        for _ in 0u64 .. steps {
+            expected -= 0.125f32
+        }
+        assert(float.abs(output(p, batch, 0)?[0] - expected) < 0.00001f32)
+        assert(transfers(batch).download_bytes == 4)
+        if steps == 4 {
+            assert(transfers(batch).upload_bytes == 32)
+        }
     }
     Ok(())
 }

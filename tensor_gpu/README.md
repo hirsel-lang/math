@@ -50,21 +50,25 @@ let mut p = gpu.plan(f, graph, [next, loss, logits], gpu.Config(require_gpu: tru
 gpu.carry(mut p, "state", 0)?
 gpu.feed(mut p, "state", initial)?
 let resident = gpu.run(mut p, clock, [])?
-let batch = gpu.run(mut p, clock, [2, 0])?
+assert(gpu.transfers(resident).download_bytes == 0)
+let batch = gpu.run_steps(mut p, clock, 16, [2, 0])?
 let logits = gpu.output(p, batch, 2)?
 let state = gpu.output(p, batch, 0)?
 ```
 
-The first step downloads zero bytes. The next step uses the previous
-`next` as its input. A fresh feed overrides that exchange for one step.
-Set up each carry before running, using an equal-shaped dense computed
-output. `lower` exposes the live dispatches and dependencies. Enable
-`profile` to collect per-dispatch timestamp `samples` and the sum of
-compute submission intervals (`compute_ns`) on supporting devices.
+The first step downloads zero bytes. The second call advances the graph
+16 more times on the device and returns only the requested outputs of step
+17. Each step reads the previous `next` through the `state` input. A fresh
+feed overrides this exchange for the first step of a call. Other inputs
+retain their values. Set up each carry before running, using an equal-shaped
+dense computed output. Use `run` for one step, for example when supplying
+different inputs or observing results on every step.
 
-`run` validates the complete selection before any submission. Repeated
-or out-of-range indices fail without advancing the step. The returned
-`Results` owns the host lists in `indices(batch)` order. `output` borrows
+`run_steps` checks that the step count is positive and fits the remaining
+generation range. Both calls validate the complete selection before any
+submission. Repeated or out-of-range indices fail without advancing the
+step. The returned `Results` owns the host lists in `indices(batch)` order.
+`output` borrows
 one by its original plan index, with no transfer or submission. It rejects
 unrequested indices and results belonging to another plan, a previous run,
 or a plan that has since received a feed or failed during execution.
@@ -77,10 +81,26 @@ copies share the last dispatch submission, including a barrier before the
 copies. A readback chunk holds at most 4 MiB and 8 KiB of copy commands.
 The executor waits for completion, then uses Gfx's bounded binary32
 transfer into each final list at the corresponding word offset. It reuses
-the readback buffer only after collecting the entire chunk. A plan with no uploads, dispatches or nonempty reads submits
-nothing. `transfers(batch)` reports the completed generation, submissions,
-upload bytes, download bytes and download chunks for that step. Only
-profiled runs split dispatches at 32 for the 64 timestamp slots.
+the readback buffer only after collecting the entire chunk. A plan with no
+uploads, dispatches or nonempty reads submits nothing. `transfers(batch)` reports the final generation and the total
+submissions, upload bytes, download bytes and download chunks for the call.
+
+The encoder reuses one schedule, swaps carried buffer slots and inserts a
+barrier between steps. Small steps can share one submission and completion
+wait. A full 8 KiB command window starts a new submission at the next step
+boundary. Work and group limits can split a step. Adam and AdamW refresh
+the host bias corrections between steps and wait before reusing those
+staging slots. A failure during execution invalidates the plan even if
+earlier steps completed.
+
+`lower` exposes the live dispatches and dependencies. On supporting devices,
+enable `profile` to collect timestamp `samples` for the whole call and the
+sum of compute submission intervals (`compute_ns`). Each sample identifies
+its one-based step (`generation`) and zero-based schedule index (`dispatch`).
+Split dispatches share these identifiers. Profiling uses two of the 64
+timestamp slots per dispatch and submits at most 32 at a time. Sample storage
+grows with the number of timed dispatches. With profiling off, the encoder
+does not retain intermediate steps or their results.
 
 The plan checks complete strided spans, immutable index tables (checked by
 the graph), 32-bit coordinates and device limits. Workgroups use
