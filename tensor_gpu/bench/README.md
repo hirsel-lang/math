@@ -5,7 +5,7 @@ Run from the math workspace on a machine with GPU timestamp support.
 ```sh
 hirsel test tensor_gpu/bench --frozen --exact local/tensor_gpu_bench@1/main/geometry_and_answers
 hirsel test tensor_gpu/bench --frozen --exact local/tensor_gpu_bench@1/main/changing_inputs_and_carry --grant Clock --grant Tasks --grant Cores=4
-hirsel build tensor_gpu/bench --release --frozen -o tensor-bench
+hirsel build tensor_gpu/bench --frozen -o tensor-bench
 ./tensor-bench gpu > tensor-results.csv
 ./tensor-bench gpu crossover > tensor-crossover.csv
 ./tensor-bench gpu sequence > tensor-sequence.csv

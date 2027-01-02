@@ -3,7 +3,7 @@
 Run from the repository root with Hirsel 0.6.0 or later.
 
 ```sh
-hirsel run examples/tensor_train --release --frozen
+hirsel run examples/tensor_train --frozen
 ```
 
 The program reads the [UCI Optical Recognition of Handwritten Digits
@@ -29,7 +29,7 @@ Put uncompressed training images and labels in a directory under the
 working directory. The program accepts two relative IDX paths.
 
 ```sh
-hirsel run examples/tensor_train --release --frozen -- \
+hirsel run examples/tensor_train --frozen -- \
     data/train-images-idx3-ubyte data/train-labels-idx1-ubyte
 ```
 

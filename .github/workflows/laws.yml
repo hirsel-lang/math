@@ -20,8 +20,8 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
     with:
-      seed: bootstrap-06efdfa8
-      seed-sha256: 54de663e83a3da9653875764a8c0a6f3f2a17661b27c57430b8de356114b740a
+      seed: bootstrap-87eeccef
+      seed-sha256: ba354091accf4bb0ba6eb61181e791502b0a7ad6268581381bb9bafb07c63597
       setup: |-
         sudo apt-get update -qq
         sudo apt-get install -y libvulkan1 mesa-vulkan-drivers libwayland-client0 libxkbcommon0
@@ -169,8 +169,8 @@ jobs:
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-3da3a31e
-          sha256: 1743c2989ddb2b383bf70d79d6f17dccc65b1fb7aef7f6ea4e8ca0a2ad828de0
+          seed: bootstrap-87eeccef
+          sha256: f3fb4736769f3ca3c4ac11de03c25df5cbdc7cf0263fe6fd59722e8b8bb4ebac
       - name: Run tensor GPU laws on the hosted Metal device
         shell: bash
         run: |
@@ -224,8 +224,8 @@ jobs:
         run: |
           set -euo pipefail
           curl --proto '=https' --tlsv1.2 --retry 2 --retry-all-errors -fsSL -o "$RUNNER_TEMP/seed.tar.gz" \
-            https://github.com/hirsel-lang/hirsel/releases/download/bootstrap-3da3a31e/hirsel-seed-aarch64-unknown-linux-gnu.tar.gz
-          echo "f17b8a7b5642cd2adcfe8911c922c81023ee4eefd497a245d43bd0a99cdfbe2f  $RUNNER_TEMP/seed.tar.gz" | sha256sum --check --strict
+            https://github.com/hirsel-lang/hirsel/releases/download/bootstrap-87eeccef/hirsel-seed-aarch64-unknown-linux-gnu.tar.gz
+          echo "4e4b117534829170466215d1fb8d658739c1edba994117c5b2a301e342834946  $RUNNER_TEMP/seed.tar.gz" | sha256sum --check --strict
           mkdir "$RUNNER_TEMP/hirsel"
           tar -xzf "$RUNNER_TEMP/seed.tar.gz" -C "$RUNNER_TEMP/hirsel"
           echo "$RUNNER_TEMP/hirsel" >> "$GITHUB_PATH"
@@ -249,8 +249,8 @@ jobs:
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-06efdfa8
-          sha256: 54de663e83a3da9653875764a8c0a6f3f2a17661b27c57430b8de356114b740a
+          seed: bootstrap-87eeccef
+          sha256: ba354091accf4bb0ba6eb61181e791502b0a7ad6268581381bb9bafb07c63597
       - name: Run the packed consumer and check its authority
         run: |
           cp -r source/examples/consumer consumer

@@ -102,7 +102,7 @@ available. It records 60 interleaved pairs per row.
 
 ```sh
 mkdir -p bench-out
-hirsel build tools/bench --release -o bench-out/hirsel-math
+hirsel build tools/bench -o bench-out/hirsel-math
 python3 tools/bench/ziggurat_tables.py dist/normal_tables.hirsel > bench-out/ziggurat.rs
 MATH_ZIG_TABLES="$PWD/bench-out/ziggurat.rs" rustc --edition 2024 -C opt-level=3 -C target-cpu=x86-64-v2 -C codegen-units=1 -C overflow-checks=yes tools/bench/twin.rs -o bench-out/rust-math
 python3 tools/bench/measure.py bench-out bench-out/pairs.jsonl
