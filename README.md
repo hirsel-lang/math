@@ -73,7 +73,7 @@ trains and evaluates a convolutional network on the UCI digits dataset.
 
 ## Build and verify
 
-Install Hirsel 0.5.0 or later, put it on `PATH`, and run these commands
+Install Hirsel 0.6.0 or later, put it on `PATH`, and run these commands
 from this checkout.
 
 ```sh

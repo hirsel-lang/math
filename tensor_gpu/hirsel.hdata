@@ -23,7 +23,7 @@ pkg_v1.Package(
             root: "sha256:70efbed65111aea366becab49d7a397564b2503aed1142b68518c7b6b16d9a0a",
             locator: Git(
                 url: "https://github.com/hirsel-lang/gfx",
-                rev: "7fdaf5062d34a6f928109e6765885c102e53298b",
+                rev: "6f232b1344e821d9e172fd5fdc4add7329330ed9",
                 reference: None,
                 dir: Some("shader"),
             ),

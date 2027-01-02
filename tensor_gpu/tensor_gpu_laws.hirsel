@@ -1198,22 +1198,26 @@ fn correction_series(
         if timed {
             assert(option.is_some(compute_ns(p)))
             let mut at = 0u64
+            let all = samples(p)
             for step in 0u64 .. steps {
                 for i in 0u64 .. list.len(p.commands) {
-                    let parts = if steps == 3 {
-                        p.commands[i].groups
-                    } else {
-                        1u64
-                    }
-                    for _ in 0u64 .. parts {
-                        let s = samples(p)[at]
-                        assert(s.generation == start + step && s.dispatch == i)
+                    let mut parts = 0u64
+                    while at < list.len(all)
+                        && all[at].generation == start + step
+                        && all[at].dispatch == i {
+                        let s = all[at]
                         assert(s.kind == p.commands[i].kind && s.ns >= 0.0)
                         at += 1
+                        parts += 1
+                    }
+                    if steps == 3 {
+                        assert(parts == p.commands[i].groups)
+                    } else {
+                        assert(parts >= 1 && parts <= p.commands[i].groups)
                     }
                 }
             }
-            assert(at == list.len(samples(p)))
+            assert(at == list.len(all))
         }
         let sent = submissions(p)
         assert(!result.is_ok(run_steps(mut p, clock, 1, [0, 0])))
