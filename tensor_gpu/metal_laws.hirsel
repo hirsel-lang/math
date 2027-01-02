@@ -9,12 +9,7 @@ pub fn main(f: Foreign[gfx.Gfx], clock: Clock, device: Dir, out: Stdout) -> Resu
     }
 }
 
-fn metal_laws(
-    f: Foreign[gfx.Gfx],
-    clock: Clock,
-    device: Dir,
-    out: Stdout,
-) -> Result[(), String] {
+fn metal_laws(f: Foreign[gfx.Gfx], clock: Clock, device: Dir, out: Stdout) -> Result[(), String] {
     let a = adapter(f, true)?
     assert(a.backend == gfx.BACKEND_METAL)
     word_spans_and_loop_limits()?

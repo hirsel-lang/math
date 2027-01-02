@@ -94,7 +94,12 @@ fn inputs(rows: u64, columns: u64, terms: u64, salt: u64) -> Inputs {
     Inputs(values: take values, weights: take weights, expected: take expected, checksum)
 }
 
-fn product(mut g: tensor.Graph, rows: u64, columns: u64, terms: u64) -> Result[tensor.Value, String] {
+fn product(
+    mut g: tensor.Graph,
+    rows: u64,
+    columns: u64,
+    terms: u64,
+) -> Result[tensor.Value, String] {
     let x = tensor.input(mut g, "x", [rows, terms])?
     if columns == 0 {
         return tensor.reduce(mut g, tensor.Sum, x, [1], false)
@@ -106,8 +111,12 @@ fn product(mut g: tensor.Graph, rows: u64, columns: u64, terms: u64) -> Result[t
 fn workload(rows: u64, columns: u64, salt: u64) -> Result[Case, String] {
     let mut g = tensor.new()
     let z = product(mut g, rows, columns, TERMS)?
-    let Inputs(values: take values, weights: take weights, expected: take expected, checksum) =
-        inputs(rows, columns, TERMS, salt)
+    let Inputs(
+        values: take values,
+        weights: take weights,
+        expected: take expected,
+        checksum,
+    ) = inputs(rows, columns, TERMS, salt)
     let width = std.order.max(columns, 1u64)
     Ok(Case(
         graph: take g,

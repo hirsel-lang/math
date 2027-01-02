@@ -174,9 +174,7 @@ fn check_plans(
 }
 
 @test
-pub fn random_programs_match_fp64_and_central_differences(
-    tasks: Tasks,
-) -> Result[(), String] {
+pub fn random_programs_match_fp64_and_central_differences(tasks: Tasks) -> Result[(), String] {
     let mut rng = std.rand.new(94813, 3327)
     let mut coverage = Coverage(forward: [], reverse: [], ranks: [])
     let mut programs: List[cases.Case] = []

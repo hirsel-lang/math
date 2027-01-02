@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@4d6a84e591e21dfed8276caed3fc2e6148b96cc6
     with:
       seed: bootstrap-3900f90c
       seed-sha256: cfdd37d2d1a3bd87926f7eb067554c81c79bd700d9d90eab64e09ec5915b6437
@@ -133,12 +133,14 @@ jobs:
         hirsel.ai/tensor@1/tensor/plan_reuses_live_storage_and_carries_state
         hirsel.ai/tensor@1/tensor/reductions_preserve_extrema_and_integer_cardinality
         hirsel.ai/tensor@1/tensor/refusals_identify_operation_and_shapes
+        hirsel.ai/tensor@1/tensor/products_follow_sliced_and_packed_strides
         hirsel.ai/tensor@1/tensor/strict_order_survives_panel_boundaries
         hirsel.ai/tensor@1/tensor/ten_steps_match_optimizer_and_cnn_traces
         hirsel.ai/tensor@1/tensor/tied_block_matches_gpt2_loss_and_gradients
         hirsel.ai/tensor@1/tensor/views_only_copy_across_stride_breaks
         hirsel.ai/tensor_gpu@1/tensor_gpu/digit_optimizer
         hirsel.ai/tensor_gpu@1/tensor_gpu/exact_views_and_winners
+        hirsel.ai/tensor_gpu@1/tensor_gpu/generated_workgroups
         hirsel.ai/tensor_gpu@1/tensor_gpu/momentum_and_split_batches
         hirsel.ai/tensor_gpu@1/tensor_gpu/padded_pool_and_deadline
         hirsel.ai/tensor_gpu@1/tensor_gpu/random_forward_and_reverse
@@ -146,7 +148,7 @@ jobs:
         hirsel.ai/tensor_gpu@1/tensor_gpu/resident_steps
         hirsel.ai/tensor_gpu@1/tensor_gpu/tiles_tail_and_carry
         hirsel.ai/tensor_gpu@1/tensor_gpu/word_spans_and_loop_limits
-      floors: '{".": 61, "gpt2 --grant Tasks": 1, "tensor --grant Tasks --grant Fs --fixture vectors=tensor/vectors": 15, "tensor_gpu --grant Stdout --grant Clock --grant Fs --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --fixture device=examples/tensor_train": 9}'
+      floors: '{".": 61, "gpt2 --grant Tasks": 1, "tensor --grant Tasks --grant Fs --fixture vectors=tensor/vectors": 16, "tensor_gpu --grant Stdout --grant Clock --grant Fs --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --fixture device=examples/tensor_train": 10}'
 
   metal:
     name: Tensor GPU laws on Metal
@@ -231,7 +233,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hirsel-lang/testing
-          ref: ab1bac3aa09044ffcabafc0c6d2a1cd43d622f4a
+          ref: 46569eae676cdf412873e3bb9929b8961eca07bb
           path: ci-testing
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7

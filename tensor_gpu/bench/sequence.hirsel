@@ -31,7 +31,11 @@ fn sequence(rows: u64, columns: u64, terms: u64, mixed: bool) -> Result[Sequence
     let mut outputs: List[tensor.Value] = [z]
     let mut reset: List[f32] = []
     if mixed {
-        let dims: List[u64] = if columns == 0 { [rows] } else { [rows, columns] }
+        let dims: List[u64] = if columns == 0 {
+            [rows]
+        } else {
+            [rows, columns]
+        }
         let state = tensor.input(mut g, "state", dims)?
         let next = tensor.binary(mut g, tensor.Add, state, z)?
         outputs = [next, z, state]
@@ -52,8 +56,14 @@ fn sequence(rows: u64, columns: u64, terms: u64, mixed: bool) -> Result[Sequence
         list.push(mut requests, take select)
     }
     Ok(Sequence(
-        graph: take g, outputs: take outputs, requests: take requests, reset: take reset,
-        rows, columns, terms, mixed,
+        graph: take g,
+        outputs: take outputs,
+        requests: take requests,
+        reset: take reset,
+        rows,
+        columns,
+        terms,
+        mixed,
     ))
 }
 
@@ -95,7 +105,13 @@ fn cpu_sequence(
                         WORKERS,
                         take parts,
                         fn(take q) {
-                            task.spawn_unit_on(tasks, pool, bytes tensor.part_bytes(q), take q, tensor.run_part)
+                            task.spawn_unit_on(
+                                tasks,
+                                pool,
+                                bytes tensor.part_bytes(q),
+                                take q,
+                                tensor.run_part,
+                            )
                         },
                     )
                 },
@@ -168,8 +184,10 @@ fn verify_sequence(s: Sequence, data: Inputs, trace: Trace) -> Result[(), String
         }
         if let Some(stats) = call.stats {
             let downloads = 4 * n * list.len(selection)
-            if stats.generation != i + 1 || stats.upload_bytes != 4 * uploads
-                || stats.download_bytes != downloads || stats.download_chunks != (downloads + 4194303) / 4194304 {
+            if stats.generation != i + 1
+                || stats.upload_bytes != 4 * uploads
+                || stats.download_bytes != downloads
+                || stats.download_chunks != (downloads + 4194303) / 4194304 {
                 return Error("wrong generation, byte or chunk count at step \(i+1)")
             }
         }
@@ -188,7 +206,9 @@ fn verify_sequence(s: Sequence, data: Inputs, trace: Trace) -> Result[(), String
                     state[k] + product[k]
                 }
                 if float.to_bits32(actual[k]) != float.to_bits32(expected) {
-                    return Error("step \(i+1) output \(selection[j]) word \(k): \(actual[k]) vs \(expected)")
+                    return Error(
+                        "step \(i+1) output \(selection[j]) word \(k): \(actual[k]) vs \(expected)",
+                    )
                 }
             }
         }
@@ -210,7 +230,11 @@ fn record(
     trace: Trace,
 ) -> Result[(), String] {
     verify_sequence(s, data, trace)?
-    let mode = if s.mixed { "carry" } else { "host" }
+    let mode = if s.mixed {
+        "carry"
+    } else {
+        "host"
+    }
     for i in 0u64 .. STEPS {
         let call = trace.calls[i]
         let requested = s.requests[i]
@@ -224,7 +248,9 @@ fn record(
         } else {
             ",,,"
         }
-        line(out, "\(round),\(s.rows),\(s.columns),\(s.terms),\(mode),\(engine),\(i+1),\(reads),\(trace.setup),\(call.elapsed),\(call.jobs),\(metrics),\(data.checksum)")?
+        line(
+            out, "\(round),\(s.rows),\(s.columns),\(s.terms),\(mode),\(engine),\(i+1),\(reads),\(trace.setup),\(call.elapsed),\(call.jobs),\(metrics),\(data.checksum)",
+        )?
     }
     Ok(())
 }
@@ -238,8 +264,13 @@ fn sequences(
     hardware: bool,
     adapter: gpu.Adapter,
 ) -> Result[(), String] {
-    line(out, "adapter=\(adapter.name) vendor=\(adapter.vendor_id) driver=\(adapter.driver_version) type=\(adapter.device_type) cores=\(cores.available(pool)) steps=\(STEPS)")?
-    line(out, "round,rows,columns,terms,mode,engine,step,reads,setup_ns,elapsed_ns,jobs,upload_bytes,download_bytes,chunks,submissions,checksum")?
+    line(
+        out, "adapter=\(adapter.name) vendor=\(adapter.vendor_id) driver=\(adapter.driver_version) type=\(adapter.device_type) cores=\(cores.available(pool)) steps=\(STEPS)",
+    )?
+    line(
+        out,
+        "round,rows,columns,terms,mode,engine,step,reads,setup_ns,elapsed_ns,jobs,upload_bytes,download_bytes,chunks,submissions,checksum",
+    )?
     let mut cases: List[(u64, u64, u64)] = []
     for (rows, columns) in shapes(false) {
         list.push(mut cases, (rows, columns, TERMS))
@@ -256,13 +287,26 @@ fn sequences(
             let s = sequence(rows, columns, terms, mixed)?
             for round in 0u64 .. 6 {
                 for k in 0u64 .. 3 {
-                    let engine = (j + round + if round < 3 { k } else { 2 - k }) % 3
+                    let engine = (
+                        j
+                            + round
+                            + if round < 3 {
+                                k
+                            } else {
+                                2 - k
+                            }
+                    )
+                        % 3
                     if engine == 0 {
                         let trace = gpu_sequence(f, clock, s, data, hardware)?
                         record(out, round, "gpu", s, data, trace)?
                     } else {
                         let trace = cpu_sequence(clock, tasks, pool, s, data, engine == 2)?
-                        let name = if engine == 2 { "parallel" } else { "cpu" }
+                        let name = if engine == 2 {
+                            "parallel"
+                        } else {
+                            "cpu"
+                        }
                         record(out, round, name, s, data, trace)?
                     }
                 }
