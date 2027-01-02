@@ -153,7 +153,7 @@ jobs:
   metal:
     name: Tensor GPU laws on Metal
     needs: consumer
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -162,7 +162,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: metal-packages
-          path: ${{ runner.temp }}/metal-packages
+          path: .
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
           seed: bootstrap-3900f90c
@@ -171,6 +171,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          hirsel vendor import . --archive metal.set --package-store metal-packages
           printf gpu > examples/tensor_train/mode
           python3 - <<'PY'
           from pathlib import Path
@@ -181,7 +182,7 @@ jobs:
           runner = Path("tensor_gpu/metal_laws.hirsel").read_text()
           for path in [Path("tensor_gpu/tensor_gpu_laws.hirsel"), Path("tensor_gpu/training_laws.hirsel")]:
               source = path.read_text()
-              for law in re.findall(r'@test\s+pub fn (\w+)', source):
+              for law in re.findall(r'@test\s+(?:pub )?fn (\w+)', source):
                   if f"    {law}(" not in runner:
                       raise SystemExit(f"missing Metal law {law}")
               path.write_text(source.replace("@test\n", ""))
@@ -193,8 +194,8 @@ jobs:
           package.write_text(text + '    program: Some(Program(module: Some("tensor_gpu"), grants: None)),\n'
                                     '    build: Some(Build(root_limit: Some(268435456))),\n)\n')
           PY
-          hirsel lock . --offline --package-store "$RUNNER_TEMP/metal-packages"
-          hirsel build tensor_gpu --frozen --package-store "$RUNNER_TEMP/metal-packages" \
+          hirsel lock . --offline --package-store metal-packages
+          hirsel build tensor_gpu --frozen --package-store metal-packages \
             --grant Stdout --grant Clock --grant ReadOnlyDir=. \
             --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx -o "$RUNNER_TEMP/metal-laws"
           cd examples/tensor_train
@@ -252,11 +253,11 @@ jobs:
           hirsel audit . --frozen --json > audit.json
           cd ..
           hirsel run ci-testing/tools/consumer --frozen --dir consumer -- math
-      - name: Export the locked package store for Metal
-        run: hirsel vendor source --output metal-packages
+      - name: Export the locked package closure for Metal
+        run: hirsel vendor source --archive metal.set
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: metal-packages
-          path: source/metal-packages
+          path: metal.set
           if-no-files-found: error
           retention-days: 1
