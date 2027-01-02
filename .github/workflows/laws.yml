@@ -20,8 +20,8 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
     with:
-      seed: bootstrap-87eeccef
-      seed-sha256: ba354091accf4bb0ba6eb61181e791502b0a7ad6268581381bb9bafb07c63597
+      seed: bootstrap-3900f90c
+      seed-sha256: cfdd37d2d1a3bd87926f7eb067554c81c79bd700d9d90eab64e09ec5915b6437
       setup: |-
         sudo apt-get update -qq
         sudo apt-get install -y libvulkan1 mesa-vulkan-drivers libwayland-client0 libxkbcommon0
@@ -150,45 +150,30 @@ jobs:
 
   metal:
     name: Tensor GPU laws on Metal
+    needs: consumer
     runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Read the locked gfx revision
-        id: gfx
-        run: |
-          rev=$(awk -F '"' '/source: Git.*hirsel-lang\/gfx/ {print $4; exit}' hirsel.lock)
-          test "${#rev}" = 40
-          echo "rev=$rev" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          repository: hirsel-lang/gfx
-          ref: ${{ steps.gfx.outputs.rev }}
-          path: gfx
-          persist-credentials: false
+          name: metal-packages
+          path: ${{ runner.temp }}/metal-packages
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-87eeccef
-          sha256: f3fb4736769f3ca3c4ac11de03c25df5cbdc7cf0263fe6fd59722e8b8bb4ebac
+          seed: bootstrap-3900f90c
+          sha256: 013c7be77eade2ac1d2049b0726ffb12e203aab4be52b8c6b7a9f1252fb37646
       - name: Run tensor GPU laws on the hosted Metal device
         shell: bash
         run: |
           set -euo pipefail
           printf gpu > examples/tensor_train/mode
-          # The Darwin seed cannot import the Git package store. Use the same revision locally.
           python3 - <<'PY'
           from pathlib import Path
-          workspace = Path("hirsel.hdata")
-          workspace.write_text(workspace.read_text().replace('members: [', 'members: ["gfx", "gfx/shader", ', 1))
           package = Path("tensor_gpu/hirsel.hdata")
           text = package.read_text()
-          for alias, path in (("gfx", "../gfx"), ("shader", "../gfx/shader")):
-              start = text.index('Published(', text.index(f'("{alias}", Published('))
-              end = text.index("authority:", start)
-              root = text.index("root:", start)
-              text = text[:start] + text[start:root].replace("Published(", "Path(") + f'path: "{path}", ' + text[end:]
           # Bind the identical law sources as a program. Darwin lacks the Linux test fixture shell.
           import re
           runner = Path("tensor_gpu/metal_laws.hirsel").read_text()
@@ -206,8 +191,9 @@ jobs:
           package.write_text(text + '    program: Some(Program(module: Some("tensor_gpu"), grants: None)),\n'
                                     '    build: Some(Build(root_limit: Some(268435456))),\n)\n')
           PY
-          hirsel lock .
-          hirsel build tensor_gpu --frozen --grant Stdout --grant Clock --grant ReadOnlyDir=. \
+          hirsel lock . --offline --package-store "$RUNNER_TEMP/metal-packages"
+          hirsel build tensor_gpu --frozen --package-store "$RUNNER_TEMP/metal-packages" \
+            --grant Stdout --grant Clock --grant ReadOnlyDir=. \
             --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx -o "$RUNNER_TEMP/metal-laws"
           cd examples/tensor_train
           "$RUNNER_TEMP/metal-laws" | grep -v '^spirv ' | tee "$RUNNER_TEMP/laws"
@@ -225,8 +211,8 @@ jobs:
         run: |
           set -euo pipefail
           curl --proto '=https' --tlsv1.2 --retry 2 --retry-all-errors -fsSL -o "$RUNNER_TEMP/seed.tar.gz" \
-            https://github.com/hirsel-lang/hirsel/releases/download/bootstrap-87eeccef/hirsel-seed-aarch64-unknown-linux-gnu.tar.gz
-          echo "4e4b117534829170466215d1fb8d658739c1edba994117c5b2a301e342834946  $RUNNER_TEMP/seed.tar.gz" | sha256sum --check --strict
+            https://github.com/hirsel-lang/hirsel/releases/download/bootstrap-3900f90c/hirsel-seed-aarch64-unknown-linux-gnu.tar.gz
+          echo "24e1363814d19316fe8a646152b237e74857ca4b220a2b796977a33c4dcc5eb9  $RUNNER_TEMP/seed.tar.gz" | sha256sum --check --strict
           mkdir "$RUNNER_TEMP/hirsel"
           tar -xzf "$RUNNER_TEMP/seed.tar.gz" -C "$RUNNER_TEMP/hirsel"
           echo "$RUNNER_TEMP/hirsel" >> "$GITHUB_PATH"
@@ -250,8 +236,8 @@ jobs:
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-87eeccef
-          sha256: ba354091accf4bb0ba6eb61181e791502b0a7ad6268581381bb9bafb07c63597
+          seed: bootstrap-3900f90c
+          sha256: cfdd37d2d1a3bd87926f7eb067554c81c79bd700d9d90eab64e09ec5915b6437
       - name: Run the packed consumer and check its authority
         run: |
           cp -r source/examples/consumer consumer
@@ -264,3 +250,11 @@ jobs:
           hirsel audit . --frozen --json > audit.json
           cd ..
           hirsel run ci-testing/tools/consumer --frozen --dir consumer -- math
+      - name: Export the locked package store for Metal
+        run: hirsel vendor source --output metal-packages
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: metal-packages
+          path: source/metal-packages
+          if-no-files-found: error
+          retention-days: 1
