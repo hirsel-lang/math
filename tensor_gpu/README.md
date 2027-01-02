@@ -88,14 +88,21 @@ submissions, upload bytes, download bytes and download chunks for the call.
 The encoder reuses one schedule, swaps carried buffer slots and inserts a
 barrier between steps. Small steps can share one submission and completion
 wait. A full 8 KiB command window starts a new submission at the next step
-boundary. Work and group limits can split a step. Adam and AdamW refresh
-the host bias corrections between steps and wait before reusing those
-staging slots. A failure during execution invalidates the plan even if
-earlier steps completed.
+boundary. Work and group limits can split a step. A failure during execution
+invalidates the plan even if earlier steps completed.
+
+Adam and AdamW use `tensor.corrections` at each step's absolute generation.
+The host ring holds up to 32 pairs of binary32 values (256 bytes), shrinking
+to fit the device's storage limit. Each step copies its own eight bytes into
+the graph's two scalar inputs. Barriers protect the previous step's reads
+and make the new pair visible before the next dispatch. Several steps can
+share a submission, and the host reuses the ring after the window completes.
+If there are no dispatches, only the final pair needs to reach the device.
 
 `lower` exposes the live dispatches and dependencies. On supporting devices,
-enable `profile` to collect timestamp `samples` for the whole call and the
-sum of compute submission intervals (`compute_ns`). Each sample identifies
+enable `profile` to collect timestamp `samples` for the whole call.
+`compute_ns` sums first-to-last dispatch intervals between transfers within
+each submission, excluding correction copies. Each sample identifies
 its one-based step (`generation`) and zero-based schedule index (`dispatch`).
 Split dispatches share these identifiers. Profiling uses two of the 64
 timestamp slots per dispatch and submits at most 32 at a time. Sample storage
@@ -132,12 +139,21 @@ directory. Darwin test fixtures cannot supply this directory on the CI seed.
 For training, call `training_plan(f, graph, updates, observations, config)`
 with the result of `tensor.updates`. It connects each parameter, velocity
 and moment, initializes the optimizer state and supplies the tensor package's
-bias corrections on each run. After the observations, the output indices
+bias corrections on each step. After the observations, the output indices
 follow `tensor.connections(updates)` order. Reading them is optional.
-
 Each `run` is one ordered training step. Pass `[]` between observations,
 `[0]` on a loss step, or a selection containing the parameter indices
 when exporting a trained model.
+
+The `resident_steps` law compares Adam and AdamW bit for bit with repeated
+one-step GPU calls. On a 65-element parameter it checks both moments, the
+parameter before and after the update, and the two final corrections. It
+requires fewer submissions for 33 steps, tests a replacement feed and
+one-group dispatch splits, and crosses a staging window ending at the last
+representable generation. On Intel RPL-S Vulkan with Mesa 26.2.4 and
+profiling enabled, those 33 steps took five submissions for Adam and four
+for AdamW on 2027-01-02. Both one-step loops needed 33 submissions.
+Each batched call uploaded 264 bytes.
 
 The fixture for the digit law also needs the example's `optdigits.bin`.
 Bind `device=examples/tensor_train` to run the ten-batch comparison on

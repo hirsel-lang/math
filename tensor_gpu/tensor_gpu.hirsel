@@ -11,6 +11,8 @@ pub const DEFAULT_TIMEOUT_NS: u64 = 5000000000
 
 const MAX_WORK: u64 = 16777216
 
+const BIAS_STEPS: u64 = 32
+
 pub type Adapter {
     name: String,
     backend: u32,
@@ -64,6 +66,12 @@ type Output {
     words: u64
 }
 
+type Bias {
+    updates: tensor.Updates,
+    first: u64,
+    second: u64
+}
+
 pub type Sample {
     generation: u64,
     dispatch: u64,
@@ -90,7 +98,8 @@ pub opaque resource type Plan {
     profile: bool,
     compute_ns: f64,
     samples: List[Sample],
-    updates: Option[tensor.Updates],
+    bias: Option[Bias],
+    bias_capacity: u64,
     completed: u64,
     submissions: u64,
     ready: bool,
@@ -138,6 +147,7 @@ fn allocate(
     let mut uploads = list.filled(2 * n, 0u64)
     let mut slots = list.filled(2 * n, 0u32)
     let mut buffers: List[gfx.Buffer] = []
+    let mut bias_inputs: List[u64] = []
     let mut ring_bytes = 0u64
     for i in 0u64 .. 2 * n {
         let words = s.spans[i]
@@ -150,13 +160,30 @@ fn allocate(
         let b = gfx.create_compute_storage(mut ctx, words) ?=> map_gfx
         slots[i] = gfx.storage_words(ctx, b, 0, words) ?=> map_gfx
         list.push(mut buffers, take b)
+        if i < n && words == 1 {
+            if let tensor.Input(name) = nodes[i].op {
+                if name == "@tensor/bc1" || name == "@tensor/bc2" {
+                    list.push(mut bias_inputs, i)
+                    continue
+                }
+            }
+        }
         if i >= n || input_node(nodes[i].op) {
             offsets[i] = ring_bytes
             ring_bytes += 4 * words
         }
     }
-    if ring_bytes > caps.max_storage_buffer_bytes {
+    if ring_bytes + 4 * list.len(bias_inputs) > caps.max_storage_buffer_bytes {
         return Error("tensor_gpu: host ring too large")
+    }
+    let mut bias_capacity = 0u64
+    if !list.is_empty(bias_inputs) {
+        let free = caps.max_storage_buffer_bytes - ring_bytes
+        bias_capacity = std.order.min(BIAS_STEPS, free / 4 / list.len(bias_inputs))
+        for id in bias_inputs {
+            offsets[id] = ring_bytes
+            ring_bytes += 4 * bias_capacity
+        }
     }
     let staging = gfx.create_buffer(mut ctx, std.order.max(4u64, ring_bytes), gfx.USAGE_HOST_RING)
         ?=> map_gfx
@@ -240,7 +267,8 @@ fn allocate(
         profile: false,
         compute_ns: 0.0,
         samples: [],
-        updates: None,
+        bias: None,
+        bias_capacity,
         completed: 0,
         submissions: 0,
         ready: false,
@@ -303,10 +331,6 @@ pub fn carry(mut p: Plan, name: String, index: u64) -> Result[(), String] {
 }
 
 pub fn feed(mut p: Plan, name: String, data: List[f32]) -> Result[(), String] {
-    stage(mut p, name, data)
-}
-
-fn stage(mut p: Plan, name: String, data: List[f32]) -> Result[(), String] {
     if p.lost {
         return Error("tensor_gpu: plan lost")
     }
@@ -336,8 +360,8 @@ pub fn samples(p: Plan) -> View[List[Sample]] in p {
     p.samples
 }
 
-/// Sum of first-to-last timestamp intervals per compute submission. Excludes
-/// host-side waits, staging copies and output transfers.
+/// Sum of first-to-last timestamp intervals for each run of dispatches
+/// between transfers. Excludes host-side waits, staging copies and output transfers.
 pub fn compute_ns(p: Plan) -> Option[f64] {
     if !p.ready || list.is_empty(p.samples) {
         return None
@@ -378,11 +402,71 @@ fn submit(mut p: Plan, clock: Clock, take enc: gfx.gfx_core_cmd.Encoder) -> Resu
 fn exchange(mut p: Plan) {
     for q in p.inputs {
         if let Some(id) = q.next {
+            if let Some(b) = p.bias {
+                if q.id == b.first || q.id == b.second {
+                    continue
+                }
+            }
             if p.uploads[q.id] == 0 {
                 list.swap(mut p.slots, q.id, id)
             }
         }
     }
+}
+
+fn stage_bias(mut p: Plan, start: u64, last: u64) -> Result[(), String] {
+    let Some(b) = p.bias else {
+        return Ok(())
+    }
+    let mut first: List[f32] = list.with_capacity(last - start + 1)
+    let mut second: List[f32] = list.with_capacity(last - start + 1)
+    for completed in (start - 1) .. last {
+        let (x, y) = tensor.corrections(b.updates, completed)?
+        list.push(mut first, x)
+        list.push(mut second, y)
+    }
+    gfx.upload_f32(mut p.ctx, p.staging, p.offsets[b.first], first) ?=> map_gfx
+    gfx.upload_f32(mut p.ctx, p.staging, p.offsets[b.second], second) ?=> map_gfx
+    p.uploads[b.first] = 4
+    p.uploads[b.second] = 4
+    Ok(())
+}
+
+fn interval(mut p: Plan, begin: u64, end: u64) -> Result[f64, String] {
+    let t = gfx.gpu_time(mut p.ctx, p.frame, int.narrow(2 * begin), int.narrow(2 * end + 1))
+        ?=> map_gfx
+    let gfx.Nanoseconds(ns) = t else {
+        return Error("tensor_gpu: timestamps unavailable")
+    }
+    Ok(ns)
+}
+
+fn record_samples(mut p: Plan, generation: u64, first: u64, count: u64) -> Result[(), String] {
+    let n = list.len(p.commands)
+    let mut begin = 0u64
+    for j in 0u64 .. count {
+        let index = (first + j) % n
+        let ns = interval(mut p, j, j)?
+        if j + 1 == count || (index + 1 == n && option.is_some(p.bias)) {
+            let duration = if begin == j {
+                ns
+            } else {
+                interval(mut p, begin, j)?
+            }
+            p.compute_ns += duration
+            begin = j + 1
+        }
+        list.push(
+            mut p.samples,
+            Sample(
+                generation: generation + (first + j) / n,
+                dispatch: index,
+                kind: clone(p.commands[index].kind),
+                ns,
+            ),
+        )
+    }
+    Ok(())
 }
 
 fn dispatch(
@@ -393,6 +477,7 @@ fn dispatch(
     chunks: List[Chunk],
     mut results: Results,
 ) -> Result[(), String] {
+    stage_bias(mut p, start, last)?
     if start > 1 {
         exchange(mut p)
     }
@@ -441,6 +526,32 @@ fn dispatch(
             let remaining = (p.budget - used) / cmd.work
             if remaining == 0 && used > 0 {
                 break
+            }
+            if i == 0 && base == 0 && generation > start {
+                if let Some(b) = p.bias {
+                    if queued + 8 > STAGE_BYTES
+                        || gfx.gfx_core_cmd.byte_len(enc)
+                            + gfx.gfx_core_cmd.BARRIER_BYTES
+                            + 2 * gfx.gfx_core_cmd.COPY_BUFFER_BYTES
+                            > COMMAND_BYTES {
+                        break
+                    }
+                    if count != 0 {
+                        barrier(mut enc)
+                    }
+                    for id in [b.first, b.second] {
+                        gfx.gfx_core_cmd.copy_buffer(
+                            mut enc,
+                            gfx.buffer_id(p.staging),
+                            p.slots[id],
+                            p.offsets[id] + 4 * (generation - start),
+                            0,
+                            4,
+                        )
+                    }
+                    queued += 8
+                    results.stats.upload_bytes += 8
+                }
             }
             let groups = std.order.min(
                 p.group_limit,
@@ -500,60 +611,28 @@ fn dispatch(
         }
         used = 0
         if p.profile {
-            let span = gfx.gpu_time(mut p.ctx, p.frame, 0, int.narrow(2 * count - 1)) ?=> map_gfx
-            let gfx.Nanoseconds(duration) = span else {
-                return Error("tensor_gpu: timestamps unavailable")
-            }
-            p.compute_ns += duration
-            for j in 0u64 .. count {
-                let t = gfx.gpu_time(mut p.ctx, p.frame, int.narrow(2 * j), int.narrow(2 * j + 1))
-                    ?=> map_gfx
-                let gfx.Nanoseconds(ns) = t else {
-                    return Error("tensor_gpu: timestamps unavailable")
-                }
-                let index = (first + j) % n
-                list.push(
-                    mut p.samples,
-                    Sample(
-                        generation: first_generation + (first + j) / n,
-                        dispatch: index,
-                        kind: clone(p.commands[index].kind),
-                        ns,
-                    ),
-                )
-            }
+            record_samples(mut p, first_generation, first, count)?
         }
     }
     Ok(())
 }
 
-fn stage_bias(mut p: Plan, completed: u64) -> Result[bool, String] {
-    let Some(u) = p.updates else {
-        return Ok(false)
-    }
-    if !result.is_ok(port(p, "@tensor/bc1")) {
-        return Ok(false)
-    }
-    let (first, second) = tensor.corrections(u, completed)?
-    stage(mut p, "@tensor/bc1", [first])?
-    stage(mut p, "@tensor/bc2", [second])?
-    Ok(true)
-}
-
 fn execute(
     mut p: Plan,
     clock: Clock,
-    changing_bias: bool,
     chunks: List[Chunk],
     mut results: Results,
 ) -> Result[(), String] {
     let mut start = p.completed + 1
     let last = results.stats.generation
-    if changing_bias {
-        while start < last {
-            dispatch(mut p, clock, start, start, [], mut results)?
-            let _ = stage_bias(mut p, start)?
-            start += 1
+    if option.is_some(p.bias) {
+        if list.is_empty(p.commands) {
+            start = last
+        }
+        while last - start >= p.bias_capacity {
+            let next = start + p.bias_capacity
+            dispatch(mut p, clock, start, next - 1, [], mut results)?
+            start = next
         }
     }
     dispatch(mut p, clock, start, last, chunks, mut results)
@@ -578,7 +657,6 @@ pub fn run_steps(
         return Error("tensor_gpu: invalid step count")
     }
     let chunks = plan_reads(p, requested)?
-    let changing_bias = stage_bias(mut p, completed)?
     for q in p.inputs {
         if !q.bound {
             return Error("tensor_gpu: missing input \(q.name)")
@@ -589,7 +667,7 @@ pub fn run_steps(
     p.samples = []
     p.compute_ns = 0.0
     p.ready = false
-    if let Error(take reason) = execute(mut p, clock, changing_bias, chunks, mut results) {
+    if let Error(take reason) = execute(mut p, clock, chunks, mut results) {
         p.lost = true
         return Error(take reason)
     }
@@ -621,7 +699,15 @@ fn connect(mut p: Plan, updates: tensor.Updates, first: u64) -> Result[(), Strin
             feed(mut p, c.name, list.filled(count, 0.0f32))?
         }
     }
-    p.updates = Some(clone(updates))
+    if let Ok(a) = port(p, "@tensor/bc1") {
+        let b = port(p, "@tensor/bc2")?
+        if p.inputs[a].count != 1 || p.inputs[b].count != 1 || p.bias_capacity == 0 {
+            return Error("tensor_gpu: invalid bias correction inputs")
+        }
+        p.inputs[a].bound = true
+        p.inputs[b].bound = true
+        p.bias = Some(Bias(updates: clone(updates), first: p.inputs[a].id, second: p.inputs[b].id))
+    }
     Ok(())
 }
 

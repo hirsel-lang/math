@@ -830,7 +830,17 @@ pub fn resident_steps(
     let _ = run_steps(mut p, clock, 2, [])?
     assert(!result.is_ok(output(p, old, 0)))
     repeated_graph(f, clock, out, cfg)?
-    corrected_steps(f, clock, out, cfg)
+    corrected_steps(f, clock, out, cfg)?
+    let params = tensor.AdamConfig(
+        rate: 0.03125f32,
+        beta1: 0.91,
+        beta2: 0.999,
+        epsilon: 0.001f32,
+        decay: 0.0625f32,
+    )
+    correction_series(f, clock, out, cfg, tensor.Adam(params), "Adam")?
+    correction_series(f, clock, out, cfg, tensor.AdamW(params), "AdamW")?
+    empty_corrections(f, clock, cfg, tensor.Adam(params))
 }
 
 fn repeated_graph(
@@ -906,9 +916,168 @@ fn corrected_steps(
             expected -= 0.125f32
         }
         assert(float.abs(output(p, batch, 0)?[0] - expected) < 0.00001f32)
+        assert(transfers(batch).submissions == 1)
         assert(transfers(batch).download_bytes == 4)
         if steps == 4 {
             assert(transfers(batch).upload_bytes == 32)
+        }
+    }
+    Ok(())
+}
+
+fn with_corrections(g: tensor.Graph, w: tensor.Value) -> List[tensor.Value] {
+    let mut observations: List[tensor.Value] = [w]
+    let nodes = tensor.nodes(g)
+    for name in ["@tensor/bc1", "@tensor/bc2"] {
+        for i in 0u64 .. list.len(nodes) {
+            if let tensor.Input(input) = nodes[i].op {
+                if input == name {
+                    list.push(mut observations, tensor.Value(id: i))
+                }
+            }
+        }
+    }
+    assert(list.len(observations) == 3)
+    take observations
+}
+
+fn empty_corrections(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    cfg: Config,
+    algorithm: tensor.Optimizer,
+) -> Result[(), String] {
+    let mut g = tensor.new()
+    let w = tensor.input(mut g, "w", [0])?
+    let grad = tensor.input(mut g, "gradient", [0])?
+    let updates = tensor.updates(mut g, [w], [grad], algorithm)?
+    let mut p = training_plan(f, g, updates, with_corrections(g, w), cfg)?
+    feed(mut p, "w", [])?
+    feed(mut p, "gradient", [])?
+    let batch = run_steps(mut p, clock, 33, [0, 1, 2])?
+    let (x, y) = tensor.corrections(updates, 32)?
+    assert(transfers(batch).generation == 33 && transfers(batch).submissions == 1)
+    assert(list.is_empty(output(p, batch, 0)?))
+    assert(float.to_bits32(output(p, batch, 1)?[0]) == float.to_bits32(x))
+    assert(float.to_bits32(output(p, batch, 2)?[0]) == float.to_bits32(y))
+    Ok(())
+}
+
+fn correction_series(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    out: Stdout,
+    cfg: Config,
+    algorithm: tensor.Optimizer,
+    label: String,
+) -> Result[(), String] {
+    let mut g = tensor.new()
+    let w = tensor.input(mut g, "w", [65])?
+    let grad = tensor.input(mut g, "gradient", [65])?
+    let updates = tensor.updates(mut g, [w], [grad], algorithm)?
+    let observations = with_corrections(g, w)
+    let mut p = checked_plan(f, out, g, training_outputs(updates, observations), cfg)?
+    connect(mut p, updates, 3)?
+    let mut serial = training_plan(f, g, updates, observations, cfg)?
+    let caps = gfx.compute_capabilities(p.ctx) ?=> map_gfx
+    let timed = caps.timestamp_valid_bits != 0 && caps.backend_id == gfx.BACKEND_VULKAN
+    let limit = p.group_limit
+    let mut rng = std.rand.new(77, 29)
+    let initial = tensor.uniform(mut rng, [65], -2.0f32, 2.0f32)?
+    let gradient = tensor.uniform(mut rng, [65], -1.0f32, 1.0f32)?
+    feed(mut p, "w", initial)?
+    feed(mut serial, "w", initial)?
+    assert(!result.is_ok(run_steps(mut p, clock, 33, [0])))
+    assert(submissions(p) == 0)
+    feed(mut p, "gradient", gradient)?
+    feed(mut serial, "gradient", gradient)?
+    for steps in [1u64, 33u64, 3u64, 2u64, 34u64] {
+        if steps == 3 {
+            feed(mut p, "w", gradient)?
+            feed(mut serial, "w", gradient)?
+            feed(mut p, "gradient", initial)?
+            feed(mut serial, "gradient", initial)?
+            p.group_limit = 1
+        } else {
+            p.group_limit = limit
+        }
+        if steps == 34 {
+            p.completed = int.U64_MAX - steps
+            serial.completed = p.completed
+        }
+        let start = p.completed + 1
+        let requested: List[u64] = if steps == 2 {
+            []
+        } else {
+            [5, 2, 0, 3, 1, 4]
+        }
+        let before = submissions(serial)
+        for _ in 1u64 .. steps {
+            let _ = run(mut serial, clock, [])?
+        }
+        let reference = run(mut serial, clock, requested)?
+        profile(mut p, timed)
+        let batch = run_steps(mut p, clock, steps, requested)?
+        let stats = transfers(batch)
+        assert(stats.generation == start + (steps - 1))
+        assert(stats.generation == transfers(reference).generation)
+        if steps > 1 {
+            let extra = if steps == 3 {
+                520u64
+            } else {
+                0u64
+            }
+            assert(stats.upload_bytes == steps * 8 + extra)
+        }
+        if steps == 33 {
+            let single = submissions(serial) - before
+            assert(single == steps && stats.submissions > 1 && stats.submissions < single)
+            report(
+                out, "\(label) steps=\(steps) submissions=\(stats.submissions) serial=\(single) upload=\(stats.upload_bytes)",
+            )
+        }
+        if timed {
+            assert(option.is_some(compute_ns(p)))
+            let mut at = 0u64
+            for step in 0u64 .. steps {
+                for i in 0u64 .. list.len(p.commands) {
+                    let parts = if steps == 3 {
+                        p.commands[i].groups
+                    } else {
+                        1u64
+                    }
+                    for _ in 0u64 .. parts {
+                        let s = samples(p)[at]
+                        assert(s.generation == start + step && s.dispatch == i)
+                        assert(s.kind == p.commands[i].kind && s.ns >= 0.0)
+                        at += 1
+                    }
+                }
+            }
+            assert(at == list.len(samples(p)))
+        }
+        let sent = submissions(p)
+        assert(!result.is_ok(run_steps(mut p, clock, 1, [0, 0])))
+        assert(submissions(p) == sent)
+        if steps == 2 {
+            assert(stats.download_bytes == 0 && stats.download_chunks == 0)
+            continue
+        }
+        let (x, y) = tensor.corrections(updates, stats.generation - 1)?
+        assert(float.to_bits32(output(p, batch, 1)?[0]) == float.to_bits32(x))
+        assert(float.to_bits32(output(p, batch, 2)?[0]) == float.to_bits32(y))
+        assert(stats.download_bytes == 1048 && stats.download_chunks == 1)
+        for index in requested {
+            let got = output(p, batch, index)?
+            let expected = output(serial, reference, index)?
+            assert(list.len(got) == list.len(expected))
+            for i in 0u64 .. list.len(got) {
+                if float.to_bits32(got[i]) != float.to_bits32(expected[i]) {
+                    return Error(
+                        "\(label) step \(stats.generation) output \(index)[\(i)]: \(got[i]) vs \(expected[i])",
+                    )
+                }
+            }
         }
     }
     Ok(())
