@@ -74,9 +74,10 @@ fn fold(src: V, s: tensor.Shape, c: List[V], w: tensor.Window, mut p: P) -> V {
 fn point(
     g: tensor.Graph,
     index: u64,
-    inline_nodes: List[bool],
+    fusion: List[Fusion],
     linear: V,
     mut reads: List[u64],
+    mut destinations: List[u64],
     mut p: P,
 ) -> V {
     let nodes = tensor.nodes(g)
@@ -180,12 +181,13 @@ fn point(
             expression(
                 g,
                 index,
-                inline_nodes,
+                fusion,
                 c,
                 linear,
                 1,
                 node.shape,
                 mut reads,
+                mut destinations,
                 mut cache_ids,
                 mut cache,
                 mut p,

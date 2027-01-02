@@ -140,6 +140,7 @@ jobs:
         hirsel.ai/tensor@1/tensor/views_only_copy_across_stride_breaks
         hirsel.ai/tensor_gpu@1/tensor_gpu/digit_optimizer
         hirsel.ai/tensor_gpu@1/tensor_gpu/exact_views_and_winners
+        hirsel.ai/tensor_gpu@1/tensor_gpu/fused_outputs
         hirsel.ai/tensor_gpu@1/tensor_gpu/generated_workgroups
         hirsel.ai/tensor_gpu@1/tensor_gpu/momentum_and_split_batches
         hirsel.ai/tensor_gpu@1/tensor_gpu/padded_pool_and_deadline
@@ -148,7 +149,7 @@ jobs:
         hirsel.ai/tensor_gpu@1/tensor_gpu/resident_steps
         hirsel.ai/tensor_gpu@1/tensor_gpu/tiles_tail_and_carry
         hirsel.ai/tensor_gpu@1/tensor_gpu/word_spans_and_loop_limits
-      floors: '{".": 61, "gpt2 --grant Tasks": 1, "tensor --grant Tasks --grant Fs --fixture vectors=tensor/vectors": 16, "tensor_gpu --grant Stdout --grant Clock --grant Fs --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --fixture device=examples/tensor_train": 10}'
+      floors: '{".": 61, "gpt2 --grant Tasks": 1, "tensor --grant Tasks --grant Fs --fixture vectors=tensor/vectors": 16, "tensor_gpu --grant Stdout --grant Clock --grant Fs --grant Foreign=hirsel.ai/gfx@1/gfx/Gfx --fixture device=examples/tensor_train": 11}'
 
   metal:
     name: Tensor GPU laws on Metal

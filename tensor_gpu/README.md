@@ -99,7 +99,27 @@ and make the new pair visible before the next dispatch. Several steps can
 share a submission, and the host reuses the ring after the window completes.
 If there are no dispatches, only the final pair needs to reach the device.
 
-`lower` exposes the live dispatches and dependencies. On supporting devices,
+`lower` exposes the live dispatches and dependencies. Each dispatch lists
+its input buffer IDs in `sources` and every written buffer ID in
+`destinations`. The first destination is the root of the expression.
+Requested intermediates follow in evaluation order. These IDs are independent
+of the output indices passed to `run`. A barrier precedes a dispatch that
+reads a pending write.
+
+Elementwise operations use the exact binary32 bits of a one-word constant
+directly in the shader. Such operands do not appear in `sources`. A constant
+still has a device buffer when it is a requested output or a view or other
+operation needs its storage. Scalar inputs retain their bindings.
+
+Single-use elementwise operations can share a dispatch even when the caller
+requests an intermediate. Each lane stores its result before reusing it.
+All enclosing operations must preserve that output's dense shape. Views,
+shared values and broadcasts that would write the same output more than
+once keep separate storage. Operations and additional stores together cost
+at most 29 units per element, reserving room for the group offset, root
+destination and up to one more input than operations in 32 push words.
+
+On supporting devices,
 enable `profile` to collect timestamp `samples` for the whole call.
 `compute_ns` sums first-to-last dispatch intervals between transfers within
 each submission, excluding correction copies. Each sample identifies
@@ -150,10 +170,10 @@ one-step GPU calls. On a 65-element parameter it checks both moments, the
 parameter before and after the update, and the two final corrections. It
 requires fewer submissions for 33 steps, tests a replacement feed and
 one-group dispatch splits, and crosses a staging window ending at the last
-representable generation. On Intel RPL-S Vulkan with Mesa 26.2.4 and
-profiling enabled, those 33 steps took five submissions for Adam and four
-for AdamW on 2027-01-02. Both one-step loops needed 33 submissions.
-Each batched call uploaded 264 bytes.
+representable generation. With an input gradient, AdamW writes the parameter
+and both moments in one dispatch. The `fused_outputs` law checks every
+result bit against the CPU for scalar lanes, four-word lanes and each tail
+length, including a split at the push-word limit.
 
 The fixture for the digit law also needs the example's `optdigits.bin`.
 Bind `device=examples/tensor_train` to run the ten-batch comparison on

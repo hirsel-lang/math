@@ -105,19 +105,32 @@ fn read_word(buffer: V, s: tensor.Shape, c: List[V], mut p: P) -> V {
     shader.load(buffer, address(s, c, mut p), mut p)
 }
 
-fn buffer(id: u64, mut reads: List[u64], mut p: P) -> V {
-    for i in 0u64 .. list.len(reads) {
-        if reads[i] == id {
-            return shader.push(int.narrow(2 + i), mut p)
+fn binding(id: u64, mut ids: List[u64]) -> u64 {
+    for i in 0u64 .. list.len(ids) {
+        if ids[i] == id {
+            return i
         }
     }
-    let index = 2 + list.len(reads)
-    list.push(mut reads, id)
-    shader.push(int.narrow(index), mut p)
+    let index = list.len(ids)
+    list.push(mut ids, id)
+    index
+}
+
+fn buffer(id: u64, mut reads: List[u64], mut p: P) -> V {
+    shader.push(int.narrow(2 + binding(id, mut reads)), mut p)
 }
 
 fn source(g: tensor.Graph, x: tensor.Value, mut reads: List[u64], mut p: P) -> V {
     buffer(tensor.nodes(g)[x.id].storage.id, mut reads, mut p)
+}
+
+fn scalar_literal(node: tensor.Node) -> Option[u32] {
+    if let tensor.Constant(data) = node.op {
+        if list.len(data) == 1 {
+            return Some(float.to_bits32(data[0]))
+        }
+    }
+    None
 }
 
 fn flat(s: tensor.Shape, target: tensor.Shape) -> bool {
@@ -227,17 +240,17 @@ fn combine_vec4(a: Vec4Kind, b: Vec4Kind) -> Vec4Kind {
 fn expression_vec4_kind(
     g: tensor.Graph,
     index: u64,
-    inline_nodes: List[bool],
+    fusion: List[Fusion],
     target: tensor.Shape,
 ) -> Vec4Kind {
     let node = tensor.nodes(g)[index]
-    if inline_nodes[index] {
+    if fusion[index].fused {
         match node.op {
-            tensor.Map(_, x) => return expression_vec4_kind(g, x.id, inline_nodes, target),
+            tensor.Map(_, x) => return expression_vec4_kind(g, x.id, fusion, target),
             tensor.Zip(_, x, y) => {
                 return combine_vec4(
-                    expression_vec4_kind(g, x.id, inline_nodes, target),
-                    expression_vec4_kind(g, y.id, inline_nodes, target),
+                    expression_vec4_kind(g, x.id, fusion, target),
+                    expression_vec4_kind(g, y.id, fusion, target),
                 )
             },
             tensor.Input(..)
@@ -291,29 +304,31 @@ fn select_extrema(a: V, b: V, lanes: u32, left_wins: bool, mut p: P) -> V {
 fn expression(
     g: tensor.Graph,
     index: u64,
-    inline_nodes: List[bool],
+    fusion: List[Fusion],
     c: List[V],
     position: V,
     lanes: u32,
     target: tensor.Shape,
     mut reads: List[u64],
+    mut destinations: List[u64],
     mut cache_ids: List[u64],
     mut cache: List[V],
     mut p: P,
 ) -> V {
     let node = tensor.nodes(g)[index]
-    if inline_nodes[index] {
-        match node.op {
+    if fusion[index].fused {
+        let value = match node.op {
             tensor.Map(op, x) => {
                 let v = expression(
                     g,
                     x.id,
-                    inline_nodes,
+                    fusion,
                     c,
                     position,
                     lanes,
                     target,
                     mut reads,
+                    mut destinations,
                     mut cache_ids,
                     mut cache,
                     mut p,
@@ -324,27 +339,29 @@ fn expression(
                     } else {
                         shader.splat(u(0x80000000, mut p), lanes, mut p)
                     }
-                    return shader.binary(Xor, v, sign, mut p)
+                    shader.binary(Xor, v, sign, mut p)
+                } else {
+                    let code = match op {
+                        tensor.Exp => shader.Exp,
+                        tensor.Ln => shader.Log,
+                        tensor.Sqrt => shader.Sqrt,
+                        tensor.Tanh => shader.Tanh,
+                        tensor.Neg => shader.Neg
+                    }
+                    bits(shader.unary(code, real(v, mut p), mut p), mut p)
                 }
-                let code = match op {
-                    tensor.Exp => shader.Exp,
-                    tensor.Ln => shader.Log,
-                    tensor.Sqrt => shader.Sqrt,
-                    tensor.Tanh => shader.Tanh,
-                    tensor.Neg => shader.Neg
-                }
-                return bits(shader.unary(code, real(v, mut p), mut p), mut p)
             },
             tensor.Zip(op, x, y) => {
                 let a = expression(
                     g,
                     x.id,
-                    inline_nodes,
+                    fusion,
                     c,
                     position,
                     lanes,
                     target,
                     mut reads,
+                    mut destinations,
                     mut cache_ids,
                     mut cache,
                     mut p,
@@ -352,30 +369,29 @@ fn expression(
                 let b = expression(
                     g,
                     y.id,
-                    inline_nodes,
+                    fusion,
                     c,
                     position,
                     lanes,
                     target,
                     mut reads,
+                    mut destinations,
                     mut cache_ids,
                     mut cache,
                     mut p,
                 )
-                if op == tensor.Maximum {
-                    return select_extrema(a, b, lanes, false, mut p)
+                if op == tensor.Maximum || op == tensor.LeftWins {
+                    select_extrema(a, b, lanes, op == tensor.LeftWins, mut p)
+                } else {
+                    let code = match op {
+                        tensor.Add => shader.Add,
+                        tensor.Sub => shader.Sub,
+                        tensor.Div => shader.Div,
+                        tensor.Mul => shader.Mul,
+                        tensor.Maximum | tensor.LeftWins => shader.Max
+                    }
+                    bits(shader.binary(code, real(a, mut p), real(b, mut p), mut p), mut p)
                 }
-                if op == tensor.LeftWins {
-                    return select_extrema(a, b, lanes, true, mut p)
-                }
-                let code = match op {
-                    tensor.Add => shader.Add,
-                    tensor.Sub => shader.Sub,
-                    tensor.Div => shader.Div,
-                    tensor.Mul => shader.Mul,
-                    tensor.Maximum | tensor.LeftWins => shader.Max
-                }
-                return bits(shader.binary(code, real(a, mut p), real(b, mut p), mut p), mut p)
             },
             tensor.Input(..)
                 | tensor.Constant(..)
@@ -392,22 +408,40 @@ fn expression(
                 | tensor.Copy(..)
                 | tensor.Expand(..)
                 | tensor.Windows(..)
-                | tensor.FoldWindows(..) => {},
+                | tensor.FoldWindows(..) => fail("tensor_gpu: non-elementwise expression"),
         }
+        if fusion[index].requested && index != destinations[0] {
+            let word = destination_word(binding(index, mut destinations))
+            let dest = shader.push(int.narrow(word), mut p)
+            if lanes == 1 {
+                shader.store(dest, position, value, mut p)
+            } else {
+                shader.store4(dest, position, value, mut p)
+            }
+        }
+        return value
     }
     for i in 0u64 .. list.len(cache_ids) {
         if cache_ids[i] == index {
             return cache[i]
         }
     }
-    let buf = buffer(node.storage.id, mut reads, mut p)
-    let value = if lanes == 1 {
+    let value = if let Some(word) = scalar_literal(node) {
+        let literal = shader.uint(word, mut p)
+        if lanes == 1 {
+            literal
+        } else {
+            shader.splat(literal, lanes, mut p)
+        }
+    } else if lanes == 1 {
+        let buf = buffer(node.storage.id, mut reads, mut p)
         if flat(node.shape, target) {
             shader.load(buf, position, mut p)
         } else {
             read_word(buf, node.shape, c, mut p)
         }
     } else {
+        let buf = buffer(node.storage.id, mut reads, mut p)
         let kind = leaf_vec4_kind(node.shape, target)
         if kind == FlatVec4 {
             shader.load4(buf, position, mut p)

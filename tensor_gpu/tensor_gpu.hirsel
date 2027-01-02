@@ -557,9 +557,11 @@ fn dispatch(
                 p.group_limit,
                 std.order.min(cmd.groups - base, std.order.max(1u64, remaining)),
             )
-            let mut push: Bytes = list.filled(128, 0)
+            let mut push: Bytes = list.filled(4 * PUSH_WORDS, 0)
             list.set_word_le(mut push, 0, (int.narrow(base) : u32))
-            list.set_word_le(mut push, 4, p.slots[cmd.destination])
+            for j in 0u64 .. list.len(cmd.destinations) {
+                list.set_word_le(mut push, 4 * destination_word(j), p.slots[cmd.destinations[j]])
+            }
             for j in 0u64 .. list.len(cmd.sources) {
                 list.set_word_le(mut push, 8 + 4 * j, p.slots[cmd.sources[j]])
             }

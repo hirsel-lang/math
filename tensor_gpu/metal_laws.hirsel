@@ -20,6 +20,8 @@ fn metal_laws(f: Foreign[gfx.Gfx], clock: Clock, device: Dir, out: Stdout) -> Re
     report(out, "pass tiles_tail_and_carry")
     requested_outputs(f, clock, device, out)?
     report(out, "pass requested_outputs")
+    fused_outputs(f, clock, device, out)?
+    report(out, "pass fused_outputs")
     resident_steps(f, clock, device, out)?
     report(out, "pass resident_steps")
     exact_views_and_winners(f, clock, device, out)?

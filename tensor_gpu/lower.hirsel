@@ -20,13 +20,31 @@ fn parents(op: tensor.Op) -> List[tensor.Value] {
 
 pub type Dispatch {
     kind: String,
-    destination: u64,
+    destinations: List[u64],
     sources: List[u64],
     groups: u64,
     local_size: Inline[u32, 3],
     shared_bytes: u64,
     work: u64,
     barrier: bool
+}
+
+type Fusion {
+    requested: bool,
+    fused: bool,
+    ops: u64,
+    extra_stores: u64
+}
+
+const PUSH_WORDS: u64 = 32
+
+// Base, root destination, then sources. Additional destinations grow from the end.
+fn destination_word(i: u64) -> u64 {
+    if i == 0 {
+        1
+    } else {
+        PUSH_WORDS - i
+    }
 }
 
 type Schedule {
@@ -160,11 +178,11 @@ fn passes(g: tensor.Graph, op: tensor.Op, out: tensor.Shape) -> Result[u64, Stri
 fn kernel(
     g: tensor.Graph,
     i: u64,
-    inline_nodes: List[bool],
-    size: u64,
+    fusion: List[Fusion],
     pass: u64,
     lanes: u64,
     mut reads: List[u64],
+    mut destinations: List[u64],
     mut p: P,
 ) -> Result[(String, u64, u64), String] {
     let nodes = tensor.nodes(g)
@@ -189,7 +207,8 @@ fn kernel(
         return Ok(("first-max", groups, work))
     }
     let (kind, work) = point_work(g, i)?
-    let vec4_kind = expression_vec4_kind(g, i, inline_nodes, node.shape)
+    let size = fusion[i].ops + fusion[i].extra_stores
+    let vec4_kind = expression_vec4_kind(g, i, fusion, node.shape)
     // Four-word elementwise needs at least four 64-lane groups (1024 words) so
     // wider loads saturate the device instead of serializing small dispatches.
     if element(node.op) && node.shape.count >= 1024 && vec4_kind != NoVec4 {
@@ -210,12 +229,13 @@ fn kernel(
         let value4 = expression(
             g,
             i,
-            inline_nodes,
+            fusion,
             c,
             q,
             4,
             node.shape,
             mut reads,
+            mut destinations,
             mut cache_ids,
             mut cache,
             mut p,
@@ -226,7 +246,7 @@ fn kernel(
                 shader.otherwise(mut p)
                 shader.begin_if(lt(q, u(quads + tail, mut p), mut p), mut p)
                 let at = add(u(quads * 4, mut p), sub(q, u(quads, mut p), mut p), mut p)
-                let value = point(g, i, inline_nodes, at, mut reads, mut p)
+                let value = point(g, i, fusion, at, mut reads, mut destinations, mut p)
                 shader.store(shader.push(1, mut p), at, value, mut p)
                 shader.end(mut p)
             }
@@ -237,7 +257,7 @@ fn kernel(
     }
     let at = add(grid(mut p), mul(shader.push(0, mut p), u(64, mut p), mut p), mut p)
     shader.begin_if(lt(at, u(node.shape.count, mut p), mut p), mut p)
-    let value = point(g, i, inline_nodes, at, mut reads, mut p)
+    let value = point(g, i, fusion, at, mut reads, mut destinations, mut p)
     shader.store(shader.push(1, mut p), at, value, mut p)
     shader.end(mut p)
     Ok((take kind, (node.shape.count + 63) / 64, 64 * (work + size)))
@@ -254,39 +274,50 @@ fn build_schedule(
         return Error("tensor_gpu: missing outputs")
     }
     let mut live = list.filled(n, false)
-    let mut requested = list.filled(n, false)
+    let mut fusion = list.filled(n, Fusion(requested: false, fused: false, ops: 0, extra_stores: 0))
     let mut uses = list.filled(n, 0u64)
     for o in outputs {
         if o.id >= n {
             return Error("tensor_gpu: invalid output")
         }
         live[o.id] = true
-        requested[o.id] = true
+        fusion[o.id].requested = true
     }
     let mut j = n
     while j != 0 {
         j -= 1
         if live[j] {
             for x in parents(nodes[j].op) {
+                if element(nodes[j].op) && option.is_some(scalar_literal(nodes[x.id])) {
+                    continue
+                }
                 live[x.id] = true
                 uses[x.id] += 1
             }
         }
     }
-    // Fuse only single-consumer expression trees. Each binary operation adds
-    // at most one leaf. Keep two push words for the base and destination.
-    let mut sizes = list.filled(n, 0u64)
-    let mut fused = list.filled(n, false)
+    // At most ops + 1 leaves, plus base, root and each extra store. Once a
+    // subtree stores an output, every enclosing lane must keep its shape.
     for i in 0u64 .. n {
         if live[i] && element(nodes[i].op) {
-            sizes[i] = 1
+            fusion[i].ops = 1
             for x in parents(nodes[i].op) {
-                if uses[x.id] == 1
-                    && !requested[x.id]
-                    && sizes[x.id] > 0
-                    && sizes[i] + sizes[x.id] <= 29 {
-                    fused[x.id] = true
-                    sizes[i] += sizes[x.id]
+                if uses[x.id] != 1 || fusion[x.id].ops == 0 {
+                    continue
+                }
+                let mut extra = fusion[x.id].extra_stores
+                if fusion[x.id].requested {
+                    extra += 1
+                }
+                if extra != 0 && !flat(nodes[x.id].shape, nodes[i].shape) {
+                    continue
+                }
+                let ops = fusion[i].ops + fusion[x.id].ops
+                let stores = fusion[i].extra_stores + extra
+                if ops + stores + 3 <= PUSH_WORDS {
+                    fusion[x.id].fused = true
+                    fusion[i].ops = ops
+                    fusion[i].extra_stores = stores
                 }
             }
         }
@@ -301,7 +332,7 @@ fn build_schedule(
         }
         let node = nodes[i]
         check_span(node.shape, nodes[node.storage.id].shape.count)?
-        if fused[i] || (node.storage.id != i && !requested[i]) {
+        if (fusion[i].fused || node.storage.id != i) && !fusion[i].requested {
             continue
         }
         spans[i] = std.order.max(1u64, node.shape.count)
@@ -311,7 +342,7 @@ fn build_schedule(
         if let tensor.Constant(..) = node.op {
             continue
         }
-        if node.shape.count == 0 {
+        if fusion[i].fused || node.shape.count == 0 {
             continue
         }
         if let tensor.Gather(_, _, ids) = node.op {
@@ -338,13 +369,20 @@ fn build_schedule(
             let mut p = shader.program(
                 "tensor_\(i)_\(pass)",
                 shader.Compute(x: int.narrow(lanes), y: 1, z: 1),
-                32,
+                int.narrow(PUSH_WORDS),
             )
             let mut reads: List[u64] = []
-            fused[i] = element(node.op)
-            let (kind, groups, work) = kernel(g, i, fused, sizes[i], pass, lanes, mut reads, mut p)?
-            fused[i] = false
-            if list.len(reads) > 30 || groups > MAX_WORDS {
+            let mut destinations: List[u64] = [i]
+            fusion[i].fused = element(node.op)
+            let (
+                kind,
+                groups,
+                work,
+            ) = kernel(g, i, fusion, pass, lanes, mut reads, mut destinations, mut p)?
+            fusion[i].fused = false
+            if list.len(destinations) != 1 + fusion[i].extra_stores
+                || list.len(reads) + list.len(destinations) >= PUSH_WORDS
+                || groups > MAX_WORDS {
                 return Error("tensor_gpu: dispatch layout")
             }
             let mut barrier = pass != 0
@@ -359,7 +397,12 @@ fn build_schedule(
             if barrier {
                 list.fill_slice(mut pending, 0, 2 * n, false)
             }
-            pending[i] = true
+            for id in destinations {
+                if spans[id] == 0 || list.contains(reads, id) {
+                    return Error("tensor_gpu: unbound or aliased destination")
+                }
+                pending[id] = true
+            }
             let program = if contract {
                 shader.fast(p)
             } else {
@@ -375,7 +418,7 @@ fn build_schedule(
                 mut commands,
                 Dispatch(
                     kind: take kind,
-                    destination: i,
+                    destinations: take destinations,
                     sources: take reads,
                     groups,
                     local_size: layout.local_size,

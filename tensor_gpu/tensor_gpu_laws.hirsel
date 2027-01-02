@@ -170,7 +170,7 @@ pub fn tiles_tail_and_carry(
     let prod = tensor.matmul(mut g, twice, a)?
     let mut p = checked_plan(f, out, g, [twice, sum, prod], cfg)?
     carry(mut p, "x", 0)?
-    assert(p.commands[0].destination == twice.id && p.commands[1].barrier)
+    assert(p.commands[0].destinations == [twice.id] && p.commands[1].barrier)
     let mut data = list.filled(65, 0.0f32)
     data[64] = 3.0f32
     feed(mut p, "x", data)?
@@ -468,11 +468,19 @@ pub fn exact_views_and_winners(
     let mask = tensor.first_max(mut g, z, [0, 1])?
     let max = tensor.reduce(mut g, tensor.Max, z, [1, 0], false)?
     let winners = tensor.binary(mut g, tensor.LeftWins, x, x)?
-    let mut p = checked_plan(f, out, g, [z, mask, max, winners], cfg)?
     let nan = float.from_bits32(0x7fc00042)
     let inf = float.from_bits32(0x7f800000)
+    let payload = tensor.constant(mut g, [1], [nan])?
+    let negative = tensor.unary(mut g, tensor.Neg, payload)?
+    let tiny = tensor.scalar(mut g, float.from_bits32(1))
+    let neg_tiny = tensor.unary(mut g, tensor.Neg, tiny)?
+    let values: List[tensor.Value] = [z, mask, max, winners, payload, negative, neg_tiny]
+    let mut p = checked_plan(f, out, g, values, cfg)?
     feed(mut p, "x", [-inf, inf, nan, -0.0f32, 0.0f32, -inf])?
-    let results = run(mut p, clock, [0, 1, 2, 3])?
+    let results = run(mut p, clock, all_indices(list.len(values)))?
+    assert(float.to_bits32(output(p, results, 4)?[0]) == 0x7fc00000)
+    assert(float.to_bits32(output(p, results, 5)?[0]) == 0x7fc00000)
+    assert(float.to_bits32(output(p, results, 6)?[0]) == 0x80000001)
     let views: List[
         f32,
     ] = [-inf, -0.0f32, inf, 0.0f32, nan, -inf, -inf, -0.0f32, inf, 0.0f32, nan, -inf]
@@ -750,6 +758,148 @@ fn readback_boundaries(f: Foreign[gfx.Gfx], clock: Clock, cfg: Config) -> Result
 }
 
 @test
+pub fn fused_outputs(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    device: Dir,
+    out: Stdout,
+) -> Result[(), String] {
+    let cfg = mode(f, device, out)?
+    let cases: List[(u64, u64)] = [(1, 1), (65, 2), (1024, 4), (1025, 5), (1026, 5), (1027, 5)]
+    for (n, groups) in cases {
+        let mut g = tensor.new()
+        let x = tensor.input(mut g, "x", [n])?
+        let y = tensor.input(mut g, "y", [n])?
+        let scale = tensor.scalar(mut g, float.from_bits32(0x3f7ffffe))
+        let left = tensor.binary(mut g, tensor.Mul, x, scale)?
+        let right = tensor.unary(mut g, tensor.Neg, y)?
+        let z = tensor.binary(mut g, tensor.Add, left, right)?
+        let peak = tensor.reduce(mut g, tensor.Max, z, [0], false)?
+        let values: List[tensor.Value] = [right, peak, z, left, x, y, left]
+        let commands = lower(g, values)?
+        assert(list.len(commands) == 2)
+        let c = commands[0]
+        assert(c.destinations == [z.id, left.id, right.id] && !c.barrier)
+        assert(c.sources == [x.id, y.id] && c.groups == groups)
+        let words = if n < 1024 {
+            64u64
+        } else {
+            256u64
+        }
+        assert(c.work == 6 * words)
+        assert(commands[1].barrier && commands[1].sources == [z.id])
+        let mut cpu = tensor.plan(g, values)?
+        let mut p = checked_plan(f, out, g, values, cfg)?
+        p.group_limit = 1
+        carry(mut p, "x", 3)?
+        assert(!result.is_ok(carry(mut p, "y", 6)))
+        carry(mut p, "y", 0)?
+        tensor.carry(mut cpu, "x", 3)?
+        tensor.carry(mut cpu, "y", 0)?
+        let mut rng = std.rand.new(77, 13)
+        let mut xs = tensor.uniform(mut rng, [n], -4.0f32, 4.0f32)?
+        let mut ys = tensor.uniform(mut rng, [n], -1.0f32, 1.0f32)?
+        // (1 + 2^-23) * (1 - 2^-23) must round to 1 before subtracting 1.
+        xs[n - 1] = float.from_bits32(0x3f800001)
+        ys[n - 1] = 1.0f32
+        feed(mut p, "x", xs)?
+        feed(mut p, "y", ys)?
+        tensor.feed(mut cpu, "x", xs)?
+        tensor.feed(mut cpu, "y", ys)?
+        for steps in [1u64, 2u64] {
+            for _ in 0u64 .. steps {
+                tensor.run(mut cpu)?
+            }
+            let batch = run_steps(mut p, clock, steps, [5, 3, 0, 4, 2, 1, 6])?
+            if steps == 1 {
+                assert(transfers(batch).upload_bytes == 8 * n)
+                assert(float.to_bits32(output(p, batch, 2)?[n - 1]) == 0)
+            }
+            exact_outputs(cpu, p, batch)?
+        }
+    }
+    fusion_boundaries(f, clock, out, cfg)
+}
+
+fn exact_outputs(cpu: tensor.Plan, p: Plan, batch: Results) -> Result[(), String] {
+    for id in indices(batch) {
+        let expected = tensor.output(cpu, id)?
+        let got = output(p, batch, id)?
+        assert(list.len(expected) == list.len(got))
+        for i in 0u64 .. list.len(got) {
+            if float.to_bits32(got[i]) != float.to_bits32(expected[i]) {
+                return Error("fused output \(id)[\(i)]: \(got[i]) vs \(expected[i])")
+            }
+        }
+    }
+    Ok(())
+}
+
+fn fusion_boundaries(
+    f: Foreign[gfx.Gfx],
+    clock: Clock,
+    out: Stdout,
+    cfg: Config,
+) -> Result[(), String] {
+    let mut g = tensor.new()
+    let x = tensor.input(mut g, "x", [2, 2])?
+    let a = tensor.scalar(mut g, 3.0f32)
+    let small = tensor.unary(mut g, tensor.Neg, a)?
+    let mid = tensor.unary(mut g, tensor.Neg, small)?
+    let big = tensor.binary(mut g, tensor.Add, x, mid)?
+    let widened = lower(g, [small, big])?
+    assert(list.len(widened) == 2 && widened[0].destinations == [mid.id, small.id])
+    assert(list.is_empty(widened[0].sources))
+    assert(widened[1].barrier && widened[1].sources == [x.id, mid.id])
+    let repeated = tensor.binary(mut g, tensor.Add, big, big)?
+    let shared = lower(g, [big, repeated])?
+    assert(list.len(shared) == 2 && shared[0].destinations == [big.id])
+    assert(shared[1].barrier && shared[1].sources == [big.id])
+    let transposed = tensor.transpose(mut g, big, 0, 1)?
+    let tail = tensor.unary(mut g, tensor.Neg, transposed)?
+    let expanded = tensor.expand(mut g, a, [2, 2])?
+    let values: List[tensor.Value] = [small, big, transposed, tail, repeated, expanded]
+    let commands = lower(g, values)?
+    assert(list.len(commands) == 6 && commands[2].barrier)
+    assert(commands[3].kind == "copy" && commands[3].destinations == [transposed.id])
+    assert(commands[4].sources == [big.id] && !commands[4].barrier)
+    assert(commands[5].sources == [a.id])
+    let mut p = checked_plan(f, out, g, values, cfg)?
+    assert(!result.is_ok(carry(mut p, "x", 2)))
+    let mut cpu = tensor.plan(g, values)?
+    let data: List[f32] = [0.0, 1.0, 2.0, 3.0]
+    tensor.feed(mut cpu, "x", data)?
+    feed(mut p, "x", data)?
+    tensor.run(mut cpu)?
+    let results = run(mut p, clock, all_indices(list.len(values)))?
+    assert(transfers(results).upload_bytes == 20)
+    exact_outputs(cpu, p, results)?
+
+    let mut h = tensor.new()
+    let mut last = tensor.input(mut h, "v0", [])?
+    let mut all: List[tensor.Value] = []
+    for i in 1u64 .. 17 {
+        let v = tensor.input(mut h, "v\(i)", [])?
+        last = tensor.binary(mut h, tensor.Add, last, v)?
+        list.push(mut all, last)
+    }
+    let split = lower(h, all)?
+    assert(list.len(split) == 2 && split[1].barrier && split[1].sources[0] == all[14].id)
+    assert(list.len(split[0].sources) == 16 && list.len(split[0].destinations) == 15)
+    assert(split[0].work == 1920)
+    let mut chain = checked_plan(f, out, h, all, cfg)?
+    let mut reference = tensor.plan(h, all)?
+    for i in 0u64 .. 17 {
+        let v: f32 = float.from_int(i)
+        feed(mut chain, "v\(i)", [v])?
+        tensor.feed(mut reference, "v\(i)", [v])?
+    }
+    tensor.run(mut reference)?
+    let batch = run(mut chain, clock, all_indices(list.len(all)))?
+    exact_outputs(reference, chain, batch)
+}
+
+@test
 pub fn resident_steps(
     f: Foreign[gfx.Gfx],
     clock: Clock,
@@ -977,6 +1127,15 @@ fn correction_series(
     let updates = tensor.updates(mut g, [w], [grad], algorithm)?
     let observations = with_corrections(g, w)
     let mut p = checked_plan(f, out, g, training_outputs(updates, observations), cfg)?
+    let dispatches = list.len(p.commands)
+    if let tensor.AdamW(_) = algorithm {
+        assert(dispatches == 1)
+    }
+    let writes = p.commands[dispatches - 1].destinations
+    assert(list.len(writes) == 3)
+    for c in tensor.connections(updates) {
+        assert(list.contains(writes, c.next.id))
+    }
     connect(mut p, updates, 3)?
     let mut serial = training_plan(f, g, updates, observations, cfg)?
     let caps = gfx.compute_capabilities(p.ctx) ?=> map_gfx
@@ -1033,7 +1192,7 @@ fn correction_series(
             let single = submissions(serial) - before
             assert(single == steps && stats.submissions > 1 && stats.submissions < single)
             report(
-                out, "\(label) steps=\(steps) submissions=\(stats.submissions) serial=\(single) upload=\(stats.upload_bytes)",
+                out, "\(label) steps=\(steps) dispatches_per_step=\(dispatches) submissions=\(stats.submissions) serial=\(single) upload=\(stats.upload_bytes)",
             )
         }
         if timed {

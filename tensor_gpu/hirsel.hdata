@@ -9,10 +9,10 @@ pkg_v1.Package(
         ("tensor", Path(package: "hirsel.ai/tensor", major: 1, path: "../tensor", authority: [])),
         ("gfx", Published(
             package: "hirsel.ai/gfx", major: 1,
-            root: "sha256:3db7fc818220d54232648a11f9199a89b15a783540f1b437687a016caeaafdc0",
+            root: "sha256:265fef376c79a44f89d02721d9d6b219b4e3e8819951084cbd380e80069c7608",
             locator: Git(
                 url: "https://github.com/hirsel-lang/gfx",
-                rev: "5e654fb2d962841632886f36f258fd3284bc23c5",
+                rev: "cab675bc2a1d557a4eddc6b2c14062b382b697ca",
                 reference: None,
                 dir: None,
             ),
