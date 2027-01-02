@@ -4,16 +4,16 @@ pkg_v1.Lock(
         ("hirsel.ai/gfx@1", LockRow(
             kind: Published(
                 version: "1.9.0",
-                root: "sha256:265fef376c79a44f89d02721d9d6b219b4e3e8819951084cbd380e80069c7608",
-                source: Git(url: "https://github.com/hirsel-lang/gfx", rev: "cab675bc2a1d557a4eddc6b2c14062b382b697ca"),
+                root: "sha256:98b3f47888502e70e85e905e0f661344a4a187339a8cf83ee196b97203994073",
+                source: Git(url: "https://github.com/hirsel-lang/gfx", rev: "6f232b1344e821d9e172fd5fdc4add7329330ed9"),
             ),
             edges: ["hirsel.ai/gfx/shader@1", "std@1"],
         )),
         ("hirsel.ai/gfx/shader@1", LockRow(
             kind: Published(
-                version: "1.1.0",
-                root: "sha256:dec7215c7c00e5e62d9add3624f59b97c1598417e58c6c47118fb2d36224562f",
-                source: Git(url: "https://github.com/hirsel-lang/gfx", rev: "0be67338c576acb1153ebeb1b01d5d6085d328b5", dir: Some("shader")),
+                version: "1.2.0",
+                root: "sha256:70efbed65111aea366becab49d7a397564b2503aed1142b68518c7b6b16d9a0a",
+                source: Git(url: "https://github.com/hirsel-lang/gfx", rev: "7fdaf5062d34a6f928109e6765885c102e53298b", dir: Some("shader")),
             ),
             edges: ["std@1"],
         )),
